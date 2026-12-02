@@ -1,3 +1,596 @@
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
+new file mode 100644
+index 00000000..37f41755
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
+@@ -0,0 +1,539 @@
++// HarkinianPad extras: particle system and procedural textures.
++//
++// The textures are generated at run time from small math formulas (soft glow, spark streak,
++// shock-wave ring, dust puff, leaf, sword-trail edge). No game data is used or replaced, so
++// texture packs keep working for everything else.
++
++#include "global.h"
++#include "soh/frame_interpolation.h"
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
++
++#include <math.h>
++#include <string.h>
++
++#define HPFX_TEX_DIM 32
++#define HPFX_MAX_PARTICLES 192
++
++typedef enum {
++    HPFX_TEX_GLOW,
++    HPFX_TEX_SPARK,
++    HPFX_TEX_RING,
++    HPFX_TEX_DUST,
++    HPFX_TEX_LEAF,
++    HPFX_TEX_TRAIL,
++    HPFX_TEX_MAX,
++} HPFxTexture;
++
++#define HPFX_FLAG_STRETCH (1 << 0) // stretched along its screen-space velocity (sparks)
++#define HPFX_FLAG_FLAT (1 << 1)    // lies on the ground (shock-wave rings)
++#define HPFX_FLAG_FADE_IN (1 << 2) // fades in at the start instead of starting opaque
++
++typedef struct {
++    Vec3f pos;
++    Vec3f vel;
++    f32 gravity;
++    f32 drag;
++    f32 sizeStart;
++    f32 sizeEnd;
++    s16 life;
++    s16 maxLife;
++    s16 rot;
++    s16 rotVel;
++    u8 tex;
++    u8 flags;
++    Color_RGBA8 prim;
++    Color_RGBA8 env;
++    s32 epoch;
++} HPFxParticle;
++
++typedef struct {
++    Color_RGBA8 sparkCore;
++    Color_RGBA8 sparkEdge;
++    Color_RGBA8 glow;
++    Color_RGBA8 ring;
++    Color_RGBA8 dust;
++    Color_RGBA8 dodge;
++    Color_RGBA8 trailCore;
++    Color_RGBA8 trailEnd;
++    f32 count;
++    f32 size;
++    f32 bright;
++} HPFxPalette;
++
++// Index = HPFxStyle. Matches the approved previews: original, soft (cool, BotW-inspired), very bright.
++static const HPFxPalette sHPFxPalettes[] = {
++    { { 255, 246, 208, 255 }, { 255, 179, 71, 0 }, { 255, 243, 196, 255 }, { 255, 255, 255, 255 },
++      { 201, 187, 160, 255 }, { 150, 210, 255, 255 }, { 255, 255, 255, 255 }, { 160, 210, 255, 255 }, 1.0f, 1.0f,
++      0.75f },
++    { { 233, 252, 255, 255 }, { 79, 200, 255, 0 }, { 159, 234, 255, 255 }, { 191, 243, 255, 255 },
++      { 183, 199, 194, 255 }, { 120, 220, 255, 255 }, { 232, 251, 255, 255 }, { 88, 211, 255, 255 }, 0.8f, 1.25f,
++      0.85f },
++    { { 255, 255, 255, 255 }, { 255, 210, 63, 0 }, { 255, 226, 122, 255 }, { 255, 255, 255, 255 },
++      { 224, 207, 174, 255 }, { 170, 230, 255, 255 }, { 255, 255, 255, 255 }, { 255, 122, 217, 255 }, 2.0f, 1.4f,
++      1.0f },
++};
++
++static u8 sHPFxTex[HPFX_TEX_MAX][HPFX_TEX_DIM * HPFX_TEX_DIM * 2] __attribute__((aligned(8))); // IA16: I, A
++static u8 sHPFxTexReady = false;
++static HPFxParticle sHPFxParticles[HPFX_MAX_PARTICLES];
++static s32 sHPFxEpoch = 1;
++
++// Billboard quads (100 units half-size, scaled per particle) with UVs covering the 32x32 texture.
++static Vtx sHPFxQuadXY[4] = {
++    { { { -100, -100, 0 }, 0, { 0, 1024 }, { 255, 255, 255, 255 } } },
++    { { { 100, -100, 0 }, 0, { 1024, 1024 }, { 255, 255, 255, 255 } } },
++    { { { 100, 100, 0 }, 0, { 1024, 0 }, { 255, 255, 255, 255 } } },
++    { { { -100, 100, 0 }, 0, { 0, 0 }, { 255, 255, 255, 255 } } },
++};
++static Vtx sHPFxQuadXZ[4] = {
++    { { { -100, 0, -100 }, 0, { 0, 1024 }, { 255, 255, 255, 255 } } },
++    { { { 100, 0, -100 }, 0, { 1024, 1024 }, { 255, 255, 255, 255 } } },
++    { { { 100, 0, 100 }, 0, { 1024, 0 }, { 255, 255, 255, 255 } } },
++    { { { -100, 0, 100 }, 0, { 0, 0 }, { 255, 255, 255, 255 } } },
++};
++
++s32 HPFx_GetStyle(void) {
++    return CLAMP(CVarGetInteger(CVAR_ENHANCEMENT("HPFx.Style"), HPFX_STYLE_ORIGINAL), HPFX_STYLE_ORIGINAL,
++                 HPFX_STYLE_BRIGHT);
++}
++
++s32 HPFx_ParticlesEnabled(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPParticles.Enabled"), 0) != 0;
++}
++
++static const HPFxPalette* HPFx_Palette(void) {
++    return &sHPFxPalettes[HPFx_GetStyle()];
++}
++
++// ---------------------------------------------------------------------------------------------
++// Procedural textures. x and y go from -1 to 1 across the texture; each function returns
++// intensity and alpha in 0..1.
++
++static f32 HPFx_Clamp01(f32 v) {
++    return (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
++}
++
++static void HPFx_TexelGlow(f32 x, f32 y, f32* i, f32* a) {
++    f32 d = sqrtf(x * x + y * y);
++    *a = powf(HPFx_Clamp01(1.0f - d), 2.2f);
++    *i = HPFx_Clamp01(1.0f - d * 1.6f); // white core, colored rim
++}
++
++static void HPFx_TexelSpark(f32 x, f32 y, f32* i, f32* a) {
++    f32 across = HPFx_Clamp01(1.0f - fabsf(y) * 3.0f);
++    f32 along = powf(HPFx_Clamp01(1.0f - fabsf(x)), 0.7f);
++    *a = across * across * along;
++    *i = HPFx_Clamp01(1.0f - fabsf(y) * 6.0f) * along;
++}
++
++static void HPFx_TexelRing(f32 x, f32 y, f32* i, f32* a) {
++    f32 d = sqrtf(x * x + y * y);
++    f32 band = HPFx_Clamp01(1.0f - fabsf(d - 0.75f) * 6.0f);
++    *a = powf(band, 1.5f);
++    *i = powf(band, 3.0f);
++}
++
++static void HPFx_TexelDust(f32 x, f32 y, f32* i, f32* a) {
++    f32 d = sqrtf(x * x + y * y) + 0.12f * sinf(x * 9.0f) * cosf(y * 7.0f);
++    *a = powf(HPFx_Clamp01(1.0f - d), 1.4f) * 0.8f;
++    *i = 0.6f + 0.4f * HPFx_Clamp01(1.0f - d);
++}
++
++static void HPFx_TexelLeaf(f32 x, f32 y, f32* i, f32* a) {
++    f32 halfWidth = 0.42f * (1.0f - y * y);
++    f32 inside = (fabsf(x) < halfWidth) ? 1.0f : 0.0f;
++    *a = inside * ((fabsf(x) < 0.04f) ? 0.7f : 1.0f);
++    *i = 0.7f + 0.3f * HPFx_Clamp01(1.0f - fabsf(x) / (halfWidth + 0.01f));
++}
++
++// Sword trail edge: varies only across the blade (t = 0 at the tip, 1 at the base).
++static void HPFx_TexelTrail(f32 x, f32 y, f32* i, f32* a) {
++    f32 t = (y + 1.0f) * 0.5f;
++    f32 feather = HPFx_Clamp01(t / 0.06f);
++    (void)x;
++    *a = powf(1.0f - t, 1.2f) * feather;
++    *i = expf(-(t / 0.18f) * (t / 0.18f));
++}
++
++static void HPFx_GenerateTextures(void) {
++    static void (*const sGenerators[HPFX_TEX_MAX])(f32, f32, f32*, f32*) = {
++        HPFx_TexelGlow, HPFx_TexelSpark, HPFx_TexelRing, HPFx_TexelDust, HPFx_TexelLeaf, HPFx_TexelTrail,
++    };
++    s32 t;
++    s32 px;
++    s32 py;
++
++    for (t = 0; t < HPFX_TEX_MAX; t++) {
++        for (py = 0; py < HPFX_TEX_DIM; py++) {
++            for (px = 0; px < HPFX_TEX_DIM; px++) {
++                f32 x = (px + 0.5f) / (HPFX_TEX_DIM * 0.5f) - 1.0f;
++                f32 y = (py + 0.5f) / (HPFX_TEX_DIM * 0.5f) - 1.0f;
++                f32 intensity;
++                f32 alpha;
++                u8* texel = &sHPFxTex[t][(py * HPFX_TEX_DIM + px) * 2];
++
++                sGenerators[t](x, y, &intensity, &alpha);
++                texel[0] = (u8)(HPFx_Clamp01(intensity) * 255.0f);
++                texel[1] = (u8)(HPFx_Clamp01(alpha) * 255.0f);
++            }
++        }
++    }
++    sHPFxTexReady = true;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Particle pool
++
++static HPFxParticle* HPFx_Alloc(void) {
++    HPFxParticle* best = &sHPFxParticles[0];
++    s32 i;
++
++    for (i = 0; i < HPFX_MAX_PARTICLES; i++) {
++        if (sHPFxParticles[i].life <= 0) {
++            best = &sHPFxParticles[i];
++            break;
++        }
++        if (sHPFxParticles[i].life < best->life) {
++            best = &sHPFxParticles[i]; // pool full: recycle the one closest to dying
++        }
++    }
++
++    memset(best, 0, sizeof(*best));
++    best->drag = 1.0f;
++    best->epoch = sHPFxEpoch++;
++    return best;
++}
++
++static HPFxParticle* HPFx_Spawn(Vec3f* pos, u8 tex, s16 life, f32 sizeStart, f32 sizeEnd, Color_RGBA8 prim,
++                                Color_RGBA8 env) {
++    HPFxParticle* p = HPFx_Alloc();
++
++    p->pos = *pos;
++    p->tex = tex;
++    p->life = p->maxLife = MAX(life, 1);
++    p->sizeStart = sizeStart;
++    p->sizeEnd = sizeEnd;
++    p->prim = prim;
++    p->env = env;
++    return p;
++}
++
++static s32 HPFx_Count(f32 base) {
++    s32 n = (s32)(base * HPFx_Palette()->count + 0.5f);
++    return MAX(n, 1);
++}
++
++static void HPFx_RandomDir(Vec3f* out, f32 speedMin, f32 speedMax, f32 upBias) {
++    f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
++    f32 pitch = (Rand_ZeroOne() - 0.5f + upBias) * M_PI;
++    f32 speed = speedMin + Rand_ZeroOne() * (speedMax - speedMin);
++
++    out->x = cosf(pitch) * cosf(yaw) * speed;
++    out->y = sinf(pitch) * speed;
++    out->z = cosf(pitch) * sinf(yaw) * speed;
++}
++
++void HPFx_Clear(void) {
++    memset(sHPFxParticles, 0, sizeof(sHPFxParticles));
++}
++
++void HPFx_Update(PlayState* play) {
++    s32 i;
++
++    (void)play;
++    for (i = 0; i < HPFX_MAX_PARTICLES; i++) {
++        HPFxParticle* p = &sHPFxParticles[i];
++
++        if (p->life <= 0) {
++            continue;
++        }
++        p->life--;
++        p->vel.y -= p->gravity;
++        p->vel.x *= p->drag;
++        p->vel.y *= p->drag;
++        p->vel.z *= p->drag;
++        p->pos.x += p->vel.x;
++        p->pos.y += p->vel.y;
++        p->pos.z += p->vel.z;
++        p->rot += p->rotVel;
++    }
++}
++
++void HPFx_Draw(PlayState* play) {
++    GraphicsContext* gfxCtx = play->state.gfxCtx;
++    MtxF* bb = &play->billboardMtxF;
++    s32 lastTex = -1;
++    s32 setup = false;
++    s32 i;
++
++    for (i = 0; i < HPFX_MAX_PARTICLES; i++) {
++        HPFxParticle* p = &sHPFxParticles[i];
++        MtxF mfTrans;
++        MtxF mfRot;
++        MtxF mfScale;
++        MtxF mfTemp;
++        MtxF mfTemp2;
++        MtxF mfResult;
++        Mtx* mtx;
++        f32 k;
++        f32 size;
++        f32 sx;
++        f32 sy;
++        u8 alpha;
++
++        if (p->life <= 0) {
++            continue;
++        }
++
++        if (!setup) {
++            if (!sHPFxTexReady) {
++                HPFx_GenerateTextures();
++            }
++            OPEN_DISPS(gfxCtx);
++            Gfx_SetupDL_25Xlu2(gfxCtx);
++            gDPPipeSync(POLY_XLU_DISP++);
++            gSPClearGeometryMode(POLY_XLU_DISP++, G_CULL_BOTH | G_LIGHTING | G_FOG | G_TEXTURE_GEN);
++            gDPSetRenderMode(POLY_XLU_DISP++, G_RM_ZB_CLD_SURF, G_RM_ZB_CLD_SURF2);
++            // Color: environment at the edges, primitive in the bright core. Alpha: texture * primitive.
++            gDPSetCombineLERP(POLY_XLU_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,
++                              PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
++            gSPTexture(POLY_XLU_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
++            CLOSE_DISPS(gfxCtx);
++            setup = true;
++        }
++
++        k = 1.0f - ((f32)p->life / p->maxLife); // 0 at birth, 1 at death
++        size = p->sizeStart + (p->sizeEnd - p->sizeStart) * k;
++        sx = sy = size / 100.0f;
++
++        SkinMatrix_SetTranslate(&mfTrans, p->pos.x, p->pos.y, p->pos.z);
++        if (p->flags & HPFX_FLAG_FLAT) {
++            SkinMatrix_SetScale(&mfScale, sx, 1.0f, sy);
++            SkinMatrix_MtxFMtxFMult(&mfTrans, &mfScale, &mfResult);
++        } else {
++            s16 rot = p->rot;
++
++            if (p->flags & HPFX_FLAG_STRETCH) {
++                // Screen-space direction of travel, from the camera's right and up vectors.
++                f32 vr = p->vel.x * bb->xx + p->vel.y * bb->yx + p->vel.z * bb->zx;
++                f32 vu = p->vel.x * bb->xy + p->vel.y * bb->yy + p->vel.z * bb->zy;
++                f32 speed = sqrtf(vr * vr + vu * vu);
++
++                rot = (s16)(atan2f(vu, vr) * (0x8000 / M_PI));
++                sx *= 1.0f + speed * 0.35f;
++            }
++            SkinMatrix_MtxFMtxFMult(&mfTrans, bb, &mfTemp);
++            SkinMatrix_SetRotateZYX(&mfRot, 0, 0, rot);
++            SkinMatrix_MtxFMtxFMult(&mfTemp, &mfRot, &mfTemp2);
++            SkinMatrix_SetScale(&mfScale, sx, sy, 1.0f);
++            SkinMatrix_MtxFMtxFMult(&mfTemp2, &mfScale, &mfResult);
++        }
++
++        if ((p->flags & HPFX_FLAG_FADE_IN) && (k < 0.25f)) {
++            alpha = (u8)(p->prim.a * (k / 0.25f));
++        } else {
++            alpha = (u8)(p->prim.a * MIN(1.0f, (1.0f - k) * 1.6f));
++        }
++
++        FrameInterpolation_RecordOpenChild(p, p->epoch);
++        OPEN_DISPS(gfxCtx);
++        mtx = SkinMatrix_MtxFToNewMtx(gfxCtx, &mfResult);
++        if (mtx != NULL) {
++            if (p->tex != lastTex) {
++                gDPLoadTextureBlock(POLY_XLU_DISP++, sHPFxTex[p->tex], G_IM_FMT_IA, G_IM_SIZ_16b, HPFX_TEX_DIM,
++                                    HPFX_TEX_DIM, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 5, 5,
++                                    G_TX_NOLOD, G_TX_NOLOD);
++                lastTex = p->tex;
++            }
++            gDPPipeSync(POLY_XLU_DISP++);
++            gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, p->prim.r, p->prim.g, p->prim.b, alpha);
++            gDPSetEnvColor(POLY_XLU_DISP++, p->env.r, p->env.g, p->env.b, 255);
++            gSPMatrix(POLY_XLU_DISP++, mtx, G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
++            gSPVertex(POLY_XLU_DISP++, (p->flags & HPFX_FLAG_FLAT) ? sHPFxQuadXZ : sHPFxQuadXY, 4, 0);
++            gSP2Triangles(POLY_XLU_DISP++, 0, 1, 2, 0, 0, 2, 3, 0);
++        }
++        CLOSE_DISPS(gfxCtx);
++        FrameInterpolation_RecordCloseChild();
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Spawners
++
++static Color_RGBA8 HPFx_Alpha(Color_RGBA8 c, u8 a) {
++    c.a = a;
++    return c;
++}
++
++void HP_SpawnHitSparkles(PlayState* play, Vec3f* pos) {
++    const HPFxPalette* pal = HPFx_Palette();
++    HPFxParticle* p;
++    s32 i;
++    s32 n;
++
++    if ((play == NULL) || (pos == NULL) || !HPFx_ParticlesEnabled()) {
++        return;
++    }
++
++    // Quick flash where the hit lands.
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 5, 14.0f * pal->size, 30.0f * pal->size, HPFx_Alpha(pal->glow, 200 * pal->bright),
++               pal->sparkEdge);
++
++    // Sparks flying out, stretched along their motion.
++    n = HPFx_Count(8.0f);
++    for (i = 0; i < n; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_SPARK, 7 + (s16)(Rand_ZeroOne() * 6.0f), 3.0f * pal->size, 1.5f * pal->size,
++                       pal->sparkCore, pal->sparkEdge);
++        HPFx_RandomDir(&p->vel, 4.0f, 9.0f, 0.25f);
++        p->gravity = 0.6f;
++        p->drag = 0.88f;
++        p->flags |= HPFX_FLAG_STRETCH;
++    }
++}
++
++void HP_SpawnFootDust(PlayState* play, Vec3f* pos, s32 count) {
++    const HPFxPalette* pal = HPFx_Palette();
++    HPFxParticle* p;
++    Vec3f spawnPos;
++    s32 i;
++
++    if ((play == NULL) || (pos == NULL) || !HPFx_ParticlesEnabled()) {
++        return;
++    }
++
++    for (i = 0; i < count; i++) {
++        spawnPos.x = pos->x + Rand_CenteredFloat(12.0f);
++        spawnPos.y = pos->y + 3.0f;
++        spawnPos.z = pos->z + Rand_CenteredFloat(12.0f);
++        p = HPFx_Spawn(&spawnPos, HPFX_TEX_DUST, 14 + (s16)(Rand_ZeroOne() * 6.0f), 6.0f * pal->size,
++                       16.0f * pal->size, HPFx_Alpha(pal->dust, 150), pal->dust);
++        p->vel.x = Rand_CenteredFloat(1.6f);
++        p->vel.y = 0.4f + Rand_ZeroOne() * 0.6f;
++        p->vel.z = Rand_CenteredFloat(1.6f);
++        p->drag = 0.92f;
++        p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++        p->rotVel = (s16)Rand_CenteredFloat(0x600);
++        p->flags |= HPFX_FLAG_FADE_IN;
++    }
++}
++
++void HP_SpawnDodgeSparkles(PlayState* play, Vec3f* pos) {
++    const HPFxPalette* pal = HPFx_Palette();
++    Color_RGBA8 white = { 255, 255, 255, 255 };
++    HPFxParticle* p;
++    Vec3f center;
++    s32 i;
++    s32 n;
++
++    if ((play == NULL) || (pos == NULL)) {
++        return;
++    }
++
++    // The dodge flash is part of the perfect dodge feedback, so it shows even without "More Particles".
++    center = *pos;
++    center.y += 25.0f;
++    HPFx_Spawn(&center, HPFX_TEX_GLOW, 8, 25.0f * pal->size, 50.0f * pal->size, HPFx_Alpha(pal->dodge, 210), pal->dodge);
++    p = HPFx_Spawn(pos, HPFX_TEX_RING, 9, 15.0f, 70.0f * pal->size, HPFx_Alpha(white, 200), pal->dodge);
++    p->pos.y += 2.0f;
++    p->flags |= HPFX_FLAG_FLAT;
++
++    n = HPFx_Count(6.0f);
++    for (i = 0; i < n; i++) {
++        Vec3f spawnPos = { pos->x + Rand_CenteredFloat(24.0f), pos->y + 10.0f + Rand_ZeroOne() * 30.0f,
++                           pos->z + Rand_CenteredFloat(24.0f) };
++
++        p = HPFx_Spawn(&spawnPos, HPFX_TEX_GLOW, 12 + (s16)(Rand_ZeroOne() * 6.0f), 5.0f * pal->size, 1.0f, white,
++                       pal->dodge);
++        p->vel.y = 0.8f + Rand_ZeroOne();
++        p->drag = 0.95f;
++    }
++}
++
++void HP_SpawnExplosionParticles(PlayState* play, Vec3f* pos) {
++    const HPFxPalette* pal = HPFx_Palette();
++    Color_RGBA8 smoke = { 150, 150, 150, 170 };
++    Color_RGBA8 smokeEdge = { 80, 80, 80, 0 };
++    HPFxParticle* p;
++    s32 i;
++    s32 n;
++
++    if ((play == NULL) || (pos == NULL) || !HPFx_ParticlesEnabled()) {
++        return;
++    }
++
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 6, 60.0f * pal->size, 110.0f * pal->size, HPFx_Alpha(pal->glow, 220 * pal->bright),
++               pal->sparkEdge);
++
++    p = HPFx_Spawn(pos, HPFX_TEX_RING, 10, 20.0f, 140.0f * pal->size, HPFx_Alpha(pal->ring, 200), pal->sparkEdge);
++    p->flags |= HPFX_FLAG_FLAT;
++
++    n = HPFx_Count(14.0f);
++    for (i = 0; i < n; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_SPARK, 10 + (s16)(Rand_ZeroOne() * 10.0f), 4.0f * pal->size, 2.0f * pal->size,
++                       pal->sparkCore, pal->sparkEdge);
++        HPFx_RandomDir(&p->vel, 7.0f, 14.0f, 0.3f);
++        p->gravity = 0.7f;
++        p->drag = 0.9f;
++        p->flags |= HPFX_FLAG_STRETCH;
++    }
++
++    for (i = 0; i < 6; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_DUST, 24 + (s16)(Rand_ZeroOne() * 10.0f), 20.0f * pal->size, 48.0f * pal->size,
++                       smoke, smokeEdge);
++        HPFx_RandomDir(&p->vel, 1.5f, 3.0f, 0.2f);
++        p->vel.y = 0.6f + Rand_ZeroOne() * 0.8f;
++        p->drag = 0.93f;
++        p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++        p->rotVel = (s16)Rand_CenteredFloat(0x400);
++        p->flags |= HPFX_FLAG_FADE_IN;
++    }
++}
++
++void HP_SpawnNaviGlow(PlayState* play, Vec3f* pos, Color_RGBA8* inner, Color_RGBA8* outer) {
++    const HPFxPalette* pal = HPFx_Palette();
++    HPFxParticle* p;
++    Color_RGBA8 prim;
++    Color_RGBA8 env;
++    Vec3f spawnPos;
++
++    if ((play == NULL) || (pos == NULL) || !HPFx_ParticlesEnabled()) {
++        return;
++    }
++
++    prim = *inner;
++    prim.a = (u8)(170 * pal->bright);
++    env = *outer;
++    spawnPos.x = pos->x + Rand_CenteredFloat(6.0f);
++    spawnPos.y = pos->y + Rand_CenteredFloat(6.0f);
++    spawnPos.z = pos->z + Rand_CenteredFloat(6.0f);
++    p = HPFx_Spawn(&spawnPos, HPFX_TEX_GLOW, 10, 7.0f * pal->size, 1.5f, prim, env);
++    p->vel.y = -0.15f;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Sword trail
++
++void HPFx_SetupSwordTrail(GraphicsContext* gfxCtx) {
++    const HPFxPalette* pal = HPFx_Palette();
++
++    if (!sHPFxTexReady) {
++        HPFx_GenerateTextures();
++    }
++
++    OPEN_DISPS(gfxCtx);
++    POLY_XLU_DISP = Gfx_SetupDL(POLY_XLU_DISP, 0x26);
++    gDPPipeSync(POLY_XLU_DISP++);
++    // Color: trail color (vertex shade) with a bright core along the blade edge. Alpha: soft edge * shade.
++    gDPSetCombineLERP(POLY_XLU_DISP++, PRIMITIVE, SHADE, TEXEL0, SHADE, TEXEL0, 0, SHADE, 0, PRIMITIVE, SHADE, TEXEL0,
++                      SHADE, TEXEL0, 0, SHADE, 0);
++    gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, pal->trailCore.r, pal->trailCore.g, pal->trailCore.b, 255);
++    gSPTexture(POLY_XLU_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
++    gDPLoadTextureBlock(POLY_XLU_DISP++, sHPFxTex[HPFX_TEX_TRAIL], G_IM_FMT_IA, G_IM_SIZ_16b, HPFX_TEX_DIM,
++                        HPFX_TEX_DIM, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 5, 5, G_TX_NOLOD,
++                        G_TX_NOLOD);
++    CLOSE_DISPS(gfxCtx);
++}
++
++void HPFx_GetSwordTrailEndColor(Color_RGBA8* out) {
++    *out = HPFx_Palette()->trailEnd;
++}
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
+new file mode 100644
+index 00000000..2c321a02
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
+@@ -0,0 +1,42 @@
++#ifndef HARKINIANPAD_HPFX_H
++#define HARKINIANPAD_HPFX_H
++
++// HarkinianPad extras: a small particle system with its own procedurally generated textures.
++// Nothing here runs unless one of the HarkinianPad effect settings is enabled.
++
++#include "z64.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef enum {
++    HPFX_STYLE_ORIGINAL,
++    HPFX_STYLE_SOFT,
++    HPFX_STYLE_BRIGHT,
++} HPFxStyle;
++
++s32 HPFx_GetStyle(void);
++s32 HPFx_ParticlesEnabled(void);
++
++// Engine hooks.
++void HPFx_Update(PlayState* play);
++void HPFx_Draw(PlayState* play);
++void HPFx_Clear(void);
++
++// Spawners. They return immediately when "More Particles" is off.
++void HP_SpawnHitSparkles(PlayState* play, Vec3f* pos);
++void HP_SpawnFootDust(PlayState* play, Vec3f* pos, s32 count);
++void HP_SpawnDodgeSparkles(PlayState* play, Vec3f* pos);
++void HP_SpawnExplosionParticles(PlayState* play, Vec3f* pos);
++void HP_SpawnNaviGlow(PlayState* play, Vec3f* pos, Color_RGBA8* inner, Color_RGBA8* outer);
++
++// Sword trail: textured soft edge, used by z_eff_blure.c.
++void HPFx_SetupSwordTrail(GraphicsContext* gfxCtx);
++void HPFx_GetSwordTrailEndColor(Color_RGBA8* out);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
 diff --git a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp b/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp
 index 72f238e6..645d57f8 100644
 --- a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp
@@ -107,10 +700,24 @@ index 4d6ab8fe..912c865c 100644
 +                                                               CVAR_BUNNY_HOOD_NAME, CVAR_SPEED_MODIFIER_JUMP_TOGGLE,
 +                                                               CVAR_HP_SPRINT_NAME });
 diff --git a/soh/soh/SohGui/SohMenuEnhancements.cpp b/soh/soh/SohGui/SohMenuEnhancements.cpp
-index 759e0605..46709c9a 100644
+index 759e0605..2f8da613 100644
 --- a/soh/soh/SohGui/SohMenuEnhancements.cpp
 +++ b/soh/soh/SohGui/SohMenuEnhancements.cpp
-@@ -338,6 +338,78 @@ void SohMenu::AddMenuEnhancements() {
+@@ -49,6 +49,13 @@ static std::map<int32_t, const char*> bunnyHoodEffectMap = {
+     { BUNNY_HOOD_FAST_AND_JUMP, "Faster + Longer Jump" },
+ };
+ 
++// HarkinianPad extras: effects style (HPFxStyle in soh/Enhancements/HarkinianPad/HPFx.h).
++static const std::map<int32_t, const char*> hpEffectsStyles = {
++    { 0, "Original" },
++    { 1, "Soft (BotW-inspired)" },
++    { 2, "Very Bright" },
++};
++
+ static const std::map<int32_t, const char*> dekuStickCheat = {
+     { DEKU_STICK_NORMAL, "Normal" },
+     { DEKU_STICK_UNBREAKABLE, "Unbreakable" },
+@@ -338,6 +345,93 @@ void SohMenu::AddMenuEnhancements() {
          .CVar(CVAR_ENHANCEMENT("ReworkedTargeting.Btn"))
          .Options(BtnSelectorOptions().Tooltip("Buttons to activate target switching."));
  
@@ -182,9 +789,24 @@ index 759e0605..46709c9a 100644
 +        .Options(IntSliderOptions().Min(4).Max(12).DefaultValue(7));
 +    AddWidget(path, "More Particles", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPParticles.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Sparkles when hits land, sparks and smoke on bomb explosions,\n"
-+                                           "brighter Navi with a richer sparkle trail, dust when sprinting and jumping,\n"
-+                                           "a flash of light on a perfect dodge."));
++        .Options(CheckboxOptions().Tooltip("New particles drawn with HarkinianPad's own textures:\n"
++                                           "sparks and a flash when hits land, flash, shock wave, sparks and smoke on\n"
++                                           "bomb explosions, brighter Navi with a soft glowing trail, dust when\n"
++                                           "sprinting and jumping. Texture packs are not affected."));
++    AddWidget(path, "Effects Style", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPParticles.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPFx.Style"))
++        .Options(ComboboxOptions()
++                     .ComboMap(hpEffectsStyles)
++                     .DefaultIndex(0)
++                     .Tooltip("Look of the HarkinianPad particles and sword trail:\n"
++                              "- Original: close to the N64 look, warm sparks, light blue trail\n"
++                              "- Soft: cool cyan and white, fewer but larger soft particles\n"
++                              "- Very Bright: lots of light, saturated colors, many sparks"));
 +
      AddWidget(path, "Item Count Messages", WIDGET_SEPARATOR_TEXT);
      AddWidget(path, "Gold Skulltula Tokens", WIDGET_CVAR_CHECKBOX)
@@ -347,113 +969,21 @@ index 77c5abce..39fd1daf 100644
          } else {
              dist = actor->xyzDistToPlayerSq;
 diff --git a/soh/src/code/z_collision_check.c b/soh/src/code/z_collision_check.c
-index be81fcca..3d8f1327 100644
+index be81fcca..5a5e5227 100644
 --- a/soh/src/code/z_collision_check.c
 +++ b/soh/src/code/z_collision_check.c
-@@ -1671,6 +1671,102 @@ static HitInfo sHitInfo[] = {
+@@ -1671,6 +1671,10 @@ static HitInfo sHitInfo[] = {
  /**
   * Handles hitmarks, blood, and sound effects for each AC collision, determined by the AC collider's colType
   */
-+// HarkinianPad extras: extra particles. Off unless "HPParticles.Enabled" is set.
-+#define HP_PARTICLES_ENABLED() (CVarGetInteger(CVAR_ENHANCEMENT("HPParticles.Enabled"), 0) != 0)
-+
-+static void HP_SpawnHitSparkles(PlayState* play, Vec3f* pos) {
-+    Color_RGBA8 primColor = { 255, 255, 255, 255 };
-+    Color_RGBA8 envColor = { 150, 200, 255, 0 };
-+    Vec3f accel = { 0.0f, -0.3f, 0.0f };
-+    Vec3f velocity;
-+    s32 i;
-+
-+    for (i = 0; i < 6; i++) {
-+        velocity.x = Rand_CenteredFloat(8.0f);
-+        velocity.y = 1.0f + Rand_ZeroOne() * 4.0f;
-+        velocity.z = Rand_CenteredFloat(8.0f);
-+        EffectSsKiraKira_SpawnDispersed(play, pos, &velocity, &accel, &primColor, &envColor, 1200, 10);
-+    }
-+}
-+
-+void HP_SpawnFootDust(PlayState* play, Vec3f* pos, s32 count) {
-+    Color_RGBA8 dustPrim = { 200, 190, 170, 150 };
-+    Color_RGBA8 dustEnv = { 120, 110, 100, 0 };
-+    Vec3f accel = { 0.0f, 0.1f, 0.0f };
-+    Vec3f velocity;
-+    Vec3f spawnPos;
-+    s32 i;
-+
-+    if ((play == NULL) || (pos == NULL)) {
-+        return;
-+    }
-+
-+    for (i = 0; i < count; i++) {
-+        spawnPos.x = pos->x + Rand_CenteredFloat(12.0f);
-+        spawnPos.y = pos->y + 2.0f;
-+        spawnPos.z = pos->z + Rand_CenteredFloat(12.0f);
-+        velocity.x = Rand_CenteredFloat(2.0f);
-+        velocity.y = 0.5f + Rand_ZeroOne() * 0.8f;
-+        velocity.z = Rand_CenteredFloat(2.0f);
-+        EffectSsDust_Spawn(play, 0, &spawnPos, &velocity, &accel, &dustPrim, &dustEnv, 60, 12, 14, 0);
-+    }
-+}
-+
-+void HP_SpawnDodgeSparkles(PlayState* play, Vec3f* pos) {
-+    Color_RGBA8 primColor = { 230, 250, 255, 255 };
-+    Color_RGBA8 envColor = { 80, 170, 255, 0 };
-+    Vec3f accel = { 0.0f, 0.05f, 0.0f };
-+    Vec3f velocity;
-+    Vec3f spawnPos;
-+    s32 i;
-+
-+    if ((play == NULL) || (pos == NULL)) {
-+        return;
-+    }
-+
-+    for (i = 0; i < 5; i++) {
-+        spawnPos.x = pos->x + Rand_CenteredFloat(20.0f);
-+        spawnPos.y = pos->y + 10.0f + Rand_ZeroOne() * 25.0f;
-+        spawnPos.z = pos->z + Rand_CenteredFloat(20.0f);
-+        velocity.x = Rand_CenteredFloat(1.5f);
-+        velocity.y = 0.3f + Rand_ZeroOne() * 0.7f;
-+        velocity.z = Rand_CenteredFloat(1.5f);
-+        EffectSsKiraKira_SpawnDispersed(play, &spawnPos, &velocity, &accel, &primColor, &envColor, 900, 12);
-+    }
-+}
-+
-+void HP_SpawnExplosionParticles(PlayState* play, Vec3f* pos) {
-+    Color_RGBA8 sparkPrim = { 255, 240, 180, 255 };
-+    Color_RGBA8 sparkEnv = { 255, 120, 0, 0 };
-+    Color_RGBA8 smokePrim = { 170, 170, 170, 200 };
-+    Color_RGBA8 smokeEnv = { 90, 90, 90, 0 };
-+    Vec3f sparkAccel = { 0.0f, -0.4f, 0.0f };
-+    Vec3f smokeAccel = { 0.0f, 0.15f, 0.0f };
-+    Vec3f velocity;
-+    s16 yaw;
-+    s32 i;
-+
-+    if ((play == NULL) || (pos == NULL) || !HP_PARTICLES_ENABLED()) {
-+        return;
-+    }
-+
-+    for (i = 0; i < 10; i++) {
-+        yaw = (s16)(i * (0x10000 / 10) + Rand_CenteredFloat(0x800));
-+        velocity.x = Math_SinS(yaw) * (5.0f + Rand_ZeroOne() * 4.0f);
-+        velocity.y = 3.0f + Rand_ZeroOne() * 5.0f;
-+        velocity.z = Math_CosS(yaw) * (5.0f + Rand_ZeroOne() * 4.0f);
-+        EffectSsKiraKira_SpawnDispersed(play, pos, &velocity, &sparkAccel, &sparkPrim, &sparkEnv, 2000, 18);
-+    }
-+
-+    for (i = 0; i < 6; i++) {
-+        yaw = (s16)(i * (0x10000 / 6) + Rand_CenteredFloat(0x1000));
-+        velocity.x = Math_SinS(yaw) * 3.0f;
-+        velocity.y = 0.5f + Rand_ZeroOne();
-+        velocity.z = Math_CosS(yaw) * 3.0f;
-+        EffectSsDust_Spawn(play, 0, pos, &velocity, &smokeAccel, &smokePrim, &smokeEnv, 150, 20, 18, 0);
-+    }
-+}
++// HarkinianPad extras: extra particles (soh/Enhancements/HarkinianPad/HPFx.c). Off unless "HPParticles.Enabled" is set.
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
++#define HP_PARTICLES_ENABLED() HPFx_ParticlesEnabled()
 +
  void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo,
                                 Vec3f* hitPos) {
      if (acInfo->bumperFlags & BUMP_NO_HITMARK) {
-@@ -1679,6 +1775,9 @@ void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atIn
+@@ -1679,6 +1683,9 @@ void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atIn
      if (!(atInfo->toucherFlags & TOUCH_AT_HITMARK) && atInfo->toucherFlags & TOUCH_DREW_HITMARK) {
          return;
      }
@@ -464,16 +994,41 @@ index be81fcca..3d8f1327 100644
          sBloodFuncs[sHitInfo[ac->colType].blood](play, ac, hitPos);
      }
 diff --git a/soh/src/code/z_eff_blure.c b/soh/src/code/z_eff_blure.c
-index 56e59514..e5bd4ffc 100644
+index 56e59514..810d1b9a 100644
 --- a/soh/src/code/z_eff_blure.c
 +++ b/soh/src/code/z_eff_blure.c
-@@ -323,6 +323,40 @@ s32 EffectBlure_Update(void* thisx) {
+@@ -2,8 +2,25 @@
+ #include "objects/gameplay_keep/gameplay_keep.h"
+ 
+ #include "soh/frame_interpolation.h"
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
+ #include <assert.h>
+ 
++// HarkinianPad extras: sword trails only, and only with "Better Sword Trail" on.
++static s32 HP_IsSwordTrail(EffectBlure* this) {
++    return (this->trailType == TRAIL_TYPE_SWORDS) || (this->trailType == TRAIL_TYPE_KOKIRI_SWORD) ||
++           (this->trailType == TRAIL_TYPE_MASTER_SWORD) || (this->trailType == TRAIL_TYPE_BIGGORON_SWORD);
++}
++
++static s32 HP_UseTexturedSwordTrail(EffectBlure* this) {
++    return HP_IsSwordTrail(this) && CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0);
++}
++
++// Texture coordinate across the blade for the textured trail: 0 at the tip (p1), 1 at the base (p2).
++// Has no effect on the vanilla trail, which draws without a texture.
++#define HP_TRAIL_TC_TIP 0
++#define HP_TRAIL_TC_BASE (32 << 5)
++#define HP_TRAIL_TC_MID (16 << 5)
++
+ void EffectBlure_AddVertex(EffectBlure* this, Vec3f* p1, Vec3f* p2) {
+     EffectBlureElement* elem;
+     s32 numElements;
+@@ -323,6 +340,43 @@ s32 EffectBlure_Update(void* thisx) {
          }
      }
  
 +    // HarkinianPad extras: longer, fuller sword trail that fades into a light blue edge.
-+    if ((this->trailType == TRAIL_TYPE_SWORDS) || (this->trailType == TRAIL_TYPE_KOKIRI_SWORD) ||
-+        (this->trailType == TRAIL_TYPE_MASTER_SWORD) || (this->trailType == TRAIL_TYPE_BIGGORON_SWORD)) {
++    if (HP_IsSwordTrail(this)) {
 +        static u8 hpTrailApplied = 0;
 +
 +        if (CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0)) {
@@ -485,9 +1040,13 @@ index 56e59514..e5bd4ffc 100644
 +            this->p1EndColor.a = 0;
 +            this->p2EndColor.a = 0;
 +            if (!changed) {
-+                this->p1EndColor.r = this->p2EndColor.r = 160;
-+                this->p1EndColor.g = this->p2EndColor.g = 210;
-+                this->p1EndColor.b = this->p2EndColor.b = 255;
++                // Fade color of the chosen effects style (light blue for "Original").
++                Color_RGBA8 hpEnd;
++
++                HPFx_GetSwordTrailEndColor(&hpEnd);
++                this->p1EndColor.r = this->p2EndColor.r = hpEnd.r;
++                this->p1EndColor.g = this->p2EndColor.g = hpEnd.g;
++                this->p1EndColor.b = this->p2EndColor.b = hpEnd.b;
 +            }
 +            hpTrailApplied = 1;
 +        } else if (hpTrailApplied) {
@@ -508,16 +1067,96 @@ index 56e59514..e5bd4ffc 100644
      // Vanilla code from here on
      if (this == NULL) {
          return 0;
+@@ -601,6 +655,11 @@ void EffectBlure_DrawElemNoInterpolation(EffectBlure* this, EffectBlureElement*
+         vtx[3].v.cn[2] = sp78.b;
+         vtx[3].v.cn[3] = sp78.a;
+ 
++        // HarkinianPad extras: texture coordinates for the textured sword trail.
++        vtx[0].v.tc[0] = vtx[1].v.tc[0] = vtx[2].v.tc[0] = vtx[3].v.tc[0] = HP_TRAIL_TC_MID;
++        vtx[0].v.tc[1] = vtx[3].v.tc[1] = HP_TRAIL_TC_BASE;
++        vtx[1].v.tc[1] = vtx[2].v.tc[1] = HP_TRAIL_TC_TIP;
++
+         gSPVertex(POLY_XLU_DISP++, vtx, 4, 0);
+         gSP2Triangles(POLY_XLU_DISP++, 0, 1, 2, 0, 0, 2, 3, 0);
+     }
+@@ -768,6 +827,12 @@ void EffectBlure_DrawElemHermiteInterpolation(EffectBlure* this, EffectBlureElem
+             vtx[j2].v.cn[3] = EffectSs_LerpU8(sp1A0.a, sp198.a, temp_f28);
+         }
+ 
++        // HarkinianPad extras: texture coordinates for the textured sword trail (even = tip, odd = base).
++        for (i = 0; i < 16; i++) {
++            vtx[i].v.tc[0] = HP_TRAIL_TC_MID;
++            vtx[i].v.tc[1] = (i & 1) ? HP_TRAIL_TC_BASE : HP_TRAIL_TC_TIP;
++        }
++
+         gSPVertex(POLY_XLU_DISP++, vtx, 16, 0);
+         gSP2Triangles(POLY_XLU_DISP++, 0, 1, 3, 0, 0, 3, 2, 0);
+         gSP2Triangles(POLY_XLU_DISP++, 2, 3, 5, 0, 2, 5, 4, 0);
+@@ -809,7 +874,11 @@ void EffectBlure_DrawSmooth(EffectBlure* this2, GraphicsContext* gfxCtx) {
+     this->elements[this->numElements - 1].flags |= 2;
+ 
+     FrameInterpolation_RecordOpenChild(this, epoch);
+-    EffectBlure_SetupSmooth(this, gfxCtx);
++    if (HP_UseTexturedSwordTrail(this)) {
++        HPFx_SetupSwordTrail(gfxCtx); // HarkinianPad extras: soft textured edge with a bright core
++    } else {
++        EffectBlure_SetupSmooth(this, gfxCtx);
++    }
+     SkinMatrix_SetTranslate(&spDC, this->elements[0].p2.x, this->elements[0].p2.y, this->elements[0].p2.z);
+     SkinMatrix_SetScale(&sp9C, 0.1f, 0.1f, 0.1f);
+     SkinMatrix_MtxFMtxFMult(&spDC, &sp9C, &sp5C);
+diff --git a/soh/src/code/z_effect_soft_sprite.c b/soh/src/code/z_effect_soft_sprite.c
+index ee3882f8..7a9c77c8 100644
+--- a/soh/src/code/z_effect_soft_sprite.c
++++ b/soh/src/code/z_effect_soft_sprite.c
+@@ -2,6 +2,7 @@
+ #include "vt.h"
+ 
+ #include "soh/frame_interpolation.h"
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
+ #include <assert.h>
+ 
+ EffectSsInfo sEffectSsInfo = { 0 }; // "EffectSS2Info"
+@@ -45,6 +46,9 @@ void EffectSs_ClearAll(PlayState* play) {
+     sEffectSsInfo.searchStartIndex = 0;
+     sEffectSsInfo.tableSize = 0;
+ 
++    // HarkinianPad extras: drop leftover particles when the scene changes.
++    HPFx_Clear();
++
+     // This code doesn't actually work, since table was just set to NULL and tableSize to 0
+     for (effectSs = &sEffectSsInfo.table[0]; effectSs < &sEffectSsInfo.table[sEffectSsInfo.tableSize]; effectSs++) {
+         EffectSs_Delete(effectSs);
+@@ -283,6 +287,9 @@ void EffectSs_UpdateAll(PlayState* play) {
+             EffectSs_Update(play, i);
+         }
+     }
++
++    // HarkinianPad extras: own particles (nothing to do when none are alive).
++    HPFx_Update(play);
+ }
+ 
+ void EffectSs_Draw(PlayState* play, s32 index) {
+@@ -328,6 +335,9 @@ void EffectSs_DrawAll(PlayState* play) {
+             }
+         }
+     }
++
++    // HarkinianPad extras: own particles (nothing is drawn when none are alive).
++    HPFx_Draw(play);
+ }
+ 
+ /**
 diff --git a/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c b/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c
-index 2f29f3d0..9ed6deb2 100644
+index 2f29f3d0..06f5a339 100644
 --- a/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c
 +++ b/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c
 @@ -11,6 +11,9 @@
  #include "soh/ShipUtils.h"
  #include <libultraship/bridge/consolevariablebridge.h>
  
-+// HarkinianPad extras (z_collision_check.c): extra sparks and smoke when enabled.
-+void HP_SpawnExplosionParticles(PlayState* play, Vec3f* pos);
++// HarkinianPad extras: extra sparks, flash, shock wave and smoke when enabled.
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
 +
  #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED)
  
@@ -531,15 +1170,15 @@ index 2f29f3d0..9ed6deb2 100644
              effPos.y = thisx->floorHeight;
              if (thisx->floorHeight > BGCHECK_Y_MIN) {
 diff --git a/soh/src/overlays/actors/ovl_En_Bombf/z_en_bombf.c b/soh/src/overlays/actors/ovl_En_Bombf/z_en_bombf.c
-index 68e58ee0..546c9c95 100644
+index 68e58ee0..2d6303d6 100644
 --- a/soh/src/overlays/actors/ovl_En_Bombf/z_en_bombf.c
 +++ b/soh/src/overlays/actors/ovl_En_Bombf/z_en_bombf.c
 @@ -8,6 +8,9 @@
  #include "objects/object_bombf/object_bombf.h"
  #include "overlays/effects/ovl_Effect_Ss_Dead_Sound/z_eff_ss_dead_sound.h"
  
-+// HarkinianPad extras (z_collision_check.c): extra sparks and smoke when enabled.
-+void HP_SpawnExplosionParticles(PlayState* play, Vec3f* pos);
++// HarkinianPad extras: extra sparks, flash, shock wave and smoke when enabled.
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
 +
  #define FLAGS (ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_UPDATE_CULLING_DISABLED)
  
@@ -553,10 +1192,18 @@ index 68e58ee0..546c9c95 100644
                  effPos.y = thisx->floorHeight;
                  if (thisx->floorHeight > BGCHECK_Y_MIN) {
 diff --git a/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c b/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c
-index 0465df2f..df1a96a1 100644
+index 0465df2f..421a9f28 100644
 --- a/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c
 +++ b/soh/src/overlays/actors/ovl_En_Elf/z_en_elf.c
-@@ -815,7 +815,7 @@ void EnElf_UpdateLights(EnElf* this, PlayState* play) {
+@@ -9,6 +9,7 @@
+ #include <assert.h>
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include <libultraship/bridge/consolevariablebridge.h>
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
+ 
+ #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_DRAW_CULLING_DISABLED | ACTOR_FLAG_UPDATE_DURING_OCARINA)
+ 
+@@ -815,7 +816,7 @@ void EnElf_UpdateLights(EnElf* this, PlayState* play) {
      s16 glowLightRadius;
      Player* player;
  
@@ -565,33 +1212,29 @@ index 0465df2f..df1a96a1 100644
  
      if (this->unk_2A8 == 8) {
          glowLightRadius = 0;
-@@ -1202,6 +1202,15 @@ void EnElf_SpawnSparkles(EnElf* this, PlayState* play, s32 sparkleLife) {
+@@ -1202,6 +1203,12 @@ void EnElf_SpawnSparkles(EnElf* this, PlayState* play, s32 sparkleLife) {
  
      EffectSsKiraKira_SpawnDispersed(play, &sparklePos, &sparkleVelocity, &sparkleAccel, &primColor, &envColor, 1000,
                                      sparkleLife);
 +
-+    // HarkinianPad extras: a second, slightly larger sparkle for a richer trail.
-+    if (CVarGetInteger(CVAR_ENHANCEMENT("HPParticles.Enabled"), 0)) {
-+        sparklePos.x = Rand_CenteredFloat(10.0f) + this->actor.world.pos.x;
-+        sparklePos.y = (Rand_ZeroOne() * 10.0f) + this->actor.world.pos.y - 2.0f;
-+        sparklePos.z = Rand_CenteredFloat(10.0f) + this->actor.world.pos.z;
-+        EffectSsKiraKira_SpawnDispersed(play, &sparklePos, &sparkleVelocity, &sparkleAccel, &primColor, &envColor,
-+                                        1300, sparkleLife + 6);
++    // HarkinianPad extras: a soft glow in Navi's colors for a richer trail.
++    if (HPFx_ParticlesEnabled()) {
++        primColor.a = envColor.a = 255;
++        HP_SpawnNaviGlow(play, &this->actor.world.pos, &primColor, &envColor);
 +    }
  }
  
  void func_80A04D90(EnElf* this, PlayState* play) {
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..198b71d1 100644
+index 6dc2e125..6ee69584 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-@@ -38,6 +38,21 @@
+@@ -38,6 +38,20 @@
  #include <assert.h>
  #include <libultraship/bridge/consolevariablebridge.h>
  
-+// HarkinianPad extras: effect helpers (z_collision_check.c).
-+void HP_SpawnFootDust(PlayState* play, Vec3f* pos, s32 count);
-+void HP_SpawnDodgeSparkles(PlayState* play, Vec3f* pos);
++// HarkinianPad extras: effect helpers (soh/Enhancements/HarkinianPad/HPFx.c).
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
 +
 +// HarkinianPad extras: Dark Souls style dodge. The roll marks the game frames inside its i-frame window;
 +// a hit checked on the next frame passes through Link with no damage, knockback or stun.
@@ -607,7 +1250,7 @@ index 6dc2e125..198b71d1 100644
  // Some player animations are played at this reduced speed, for reasons yet unclear.
  // This is called "adjusted" for now.
  #define PLAYER_ANIM_ADJUSTED_SPEED (2.0f / 3.0f)
-@@ -4766,6 +4781,17 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4766,6 +4780,17 @@ s32 func_808382DC(Player* this, PlayState* play) {
              Player_PlayVoiceSfx(this, NA_SE_VO_LI_TAKEN_AWAY);
              play->haltAllActors = true;
              Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
@@ -625,7 +1268,7 @@ index 6dc2e125..198b71d1 100644
          } else if ((this->knockbackType != PLAYER_KNOCKBACK_NONE) &&
                     ((this->knockbackType >= PLAYER_KNOCKBACK_LARGE) || (this->invincibilityTimer == 0))) {
              u8 knockbackResponse[] = {
-@@ -9771,7 +9797,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9796,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -650,7 +1293,7 @@ index 6dc2e125..198b71d1 100644
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -16610,3 +16652,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -16610,3 +16651,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)

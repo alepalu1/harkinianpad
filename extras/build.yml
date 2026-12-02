@@ -1,7 +1,8 @@
 # .github/workflows/build.yml
 #
 # Build PRIVATO di HarkinianPad (Ship of Harkinian per iPhone/iPad) con
-# "HarkinianPad Extras": scatto, salto, capriola con invincibilita', Z-target, scia della spada, particelle,
+# "HarkinianPad Extras": scatto, salto, capriola con invincibilita', Z-target, scia della spada con texture,
+# particelle nuove con texture generate e 3 stili,
 # mirino del lock-on migliorato. App arm64 NON firmata -> ShipOfHarkinian.ipa,
 # caricata come Artifact del repository privato.
 #
@@ -38,7 +39,7 @@ jobs:
       IPA_NAME: ShipOfHarkinian.ipa
       EXTRAS_PATCH: extras/harkinianpad-extras.patch
       # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
-      EXTRAS_SHA256: 6c70d33743d82ccd3e70d65a8711859b77c9b9e1829d465aac7099636b3e6e7a
+      EXTRAS_SHA256: 72bcb82b10f72e88c003e4062adb01b331419d8835aa5dd53d21dc4ff1bcc059
 
     steps:
       - name: Checkout (no credenziali persistenti)
