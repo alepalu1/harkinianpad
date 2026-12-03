@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..78b803ee
+index 00000000..0a414ae7
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1075 @@
+@@ -0,0 +1,1081 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -352,6 +352,12 @@ index 00000000..78b803ee
 +            Gfx_SetupDL_25Xlu2(gfxCtx);
 +            gDPPipeSync(POLY_XLU_DISP++);
 +            gSPClearGeometryMode(POLY_XLU_DISP++, G_CULL_BOTH | G_LIGHTING | G_FOG | G_TEXTURE_GEN);
++            // One-cycle drawing: the setup list above is two-cycle, where the second cycle would read
++            // TEXEL0 as the (empty) second texture. Everything is spelled out so nothing is inherited.
++            gDPSetCycleType(POLY_XLU_DISP++, G_CYC_1CYCLE);
++            gDPSetTextureLUT(POLY_XLU_DISP++, G_TT_NONE);
++            gDPSetTextureFilter(POLY_XLU_DISP++, G_TF_BILERP);
++            gDPSetAlphaCompare(POLY_XLU_DISP++, G_AC_NONE);
 +            gDPSetRenderMode(POLY_XLU_DISP++, G_RM_ZB_CLD_SURF, G_RM_ZB_CLD_SURF2);
 +            // Color: environment at the edges, primitive in the bright core. Alpha: texture * primitive.
 +            gDPSetCombineLERP(POLY_XLU_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,

@@ -41,7 +41,7 @@ jobs:
       IPA_NAME: ShipOfHarkinian.ipa
       EXTRAS_PATCH: extras/harkinianpad-extras.patch
       # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
-      EXTRAS_SHA256: 91abcb629afdf210c14b478be36be2ca89c34b1bd633f436985227a5f74c28d9
+      EXTRAS_SHA256: b9d2c61d97aa5ff1c4ef02e029b2c7c63c286bee2f8a2de1ebf17f6c478ce5da
 
     steps:
       - name: Checkout (no credenziali persistenti)
