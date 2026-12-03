@@ -1,0 +1,140 @@
+# .github/workflows/mac-build.yml
+#
+# Build PRIVATO di HarkinianPad per Mac (Apple Silicon): Ship of Harkinian con
+# gli stessi "HarkinianPad Extras" della versione iPad (stessa patch, stesso hash fissato).
+# Esce un .dmg NON firmato, caricato come Artifact del repository privato.
+#
+# Sicurezza (come la build iPad):
+#  - Solo azioni ufficiali GitHub, fissate a commit SHA immutabili.
+#  - Nessun secret, nessun certificato, permessi di sola lettura.
+#  - Sorgenti originali verificati hash-per-hash PRIMA della patch; la patch si applica
+#    solo se il suo SHA-256 coincide con quello fissato, e poi viene rimossa.
+#  - Nessuna ROM e nessun dato di gioco nel pacchetto: al primo avvio l'app chiede la tua ROM.
+#
+# Da lanciare SOLO dal repository privato (Actions -> Private Mac build -> Run workflow).
+
+name: Private Mac build (unsigned DMG + extras)
+
+on:
+  workflow_dispatch: # solo avvio manuale: i minuti macOS valgono 10x
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-mac-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Unsigned arm64 macOS DMG
+    runs-on: macos-latest
+    timeout-minutes: 150
+
+    env:
+      EXTRAS_PATCH: extras/harkinianpad-extras.patch
+      # Deve coincidere con l'hash della build iPad (shasum -a 256 della patch).
+      EXTRAS_SHA256: da76be46b7afd2360a4e90950173691803e0b9672629d4955e7b513936060ee9
+
+    steps:
+      - name: Checkout (no credenziali persistenti)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Controlli di sicurezza del repository
+        run: |
+          set -euo pipefail
+          scripts/check-repo-safety.sh
+          python3 -m unittest -v tests/source_verification_test.py
+
+      - name: Strumenti di build
+        run: |
+          set -euo pipefail
+          brew install ninja cmake pkgconf sdl2 sdl2_net libpng glew tinyxml2 nlohmann-json libzip opusfile libvorbis libogg opus
+          xcodebuild -version
+
+      - name: Sorgenti originali - verifica
+        run: |
+          set -euo pipefail
+          scripts/clone-sources.sh
+          scripts/verify-sources.py
+
+      - name: Applica HarkinianPad Extras (hash fissato)
+        run: |
+          set -euo pipefail
+          echo "$EXTRAS_SHA256  $EXTRAS_PATCH" | shasum -a 256 -c -
+          git -C sources/Shipwright apply --check "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
+          git -C sources/Shipwright apply "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
+          git -C sources/Shipwright status --short
+
+      - name: Configura (Release, arm64)
+        working-directory: sources/Shipwright
+        run: |
+          set -euo pipefail
+          cmake --no-warn-unused-cli -H. -Bbuild-cmake -GNinja \
+            -DCMAKE_BUILD_TYPE:STRING=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_PREFIX_PATH="$(brew --prefix)" \
+            -DCMAKE_CXX_FLAGS=-DFMT_CONSTEVAL=constexpr
+
+      - name: Compila (genera anche soh.o2r senza ROM)
+        working-directory: sources/Shipwright
+        run: |
+          set -euo pipefail
+          cmake --build build-cmake -j
+
+      - name: Impacchetta DMG
+        working-directory: sources/Shipwright
+        run: |
+          set -euo pipefail
+          # Spotlight che indicizza il disco appena creato impedisce a hdiutil di smontarlo
+          sudo mdutil -a -i off || true
+          (cd build-cmake && cpack)
+          mkdir -p "$RUNNER_TEMP/mac"
+          DMG="$(find . -name '*.dmg' -not -path './build-cmake/_CPack_Packages/*' | head -n 1)"
+          [ -n "$DMG" ] || { echo "Nessun .dmg prodotto" >&2; exit 1; }
+          cp "$DMG" "$RUNNER_TEMP/mac/HarkinianPad-Mac.dmg"
+          cd "$RUNNER_TEMP/mac"
+          shasum -a 256 HarkinianPad-Mac.dmg > HarkinianPad-Mac.dmg.sha256
+          {
+            echo "HarkinianPad Extras incluse in questo DMG"
+            echo "patch: $EXTRAS_PATCH"
+            echo "sha256: $EXTRAS_SHA256"
+            echo "commit: $GITHUB_SHA"
+          } > EXTRAS.txt
+          cat HarkinianPad-Mac.dmg.sha256 EXTRAS.txt
+
+      - name: Controllo assenza ROM nel pacchetto
+        run: |
+          set -euo pipefail
+          MNT="$(mktemp -d)"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$RUNNER_TEMP/mac/HarkinianPad-Mac.dmg" >/dev/null
+          if find "$MNT" \( -iname '*.z64' -o -iname '*.n64' -o -iname '*.v64' -o -iname 'oot.o2r' -o -iname 'oot-mq.o2r' \) | grep -q .; then
+            hdiutil detach "$MNT" >/dev/null
+            echo "Trovata una ROM o dati di gioco nel pacchetto" >&2
+            exit 1
+          fi
+          hdiutil detach "$MNT" >/dev/null
+
+      - name: Rimuovi la patch e ricontrolla i sorgenti originali
+        if: always()
+        run: |
+          set -euo pipefail
+          if ! git -C sources/Shipwright diff --quiet; then
+            git -C sources/Shipwright apply -R "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
+          fi
+
+      - name: Carica Artifact privato
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HarkinianPad-Mac-${{ github.run_number }}
+          path: |
+            ${{ runner.temp }}/mac/HarkinianPad-Mac.dmg
+            ${{ runner.temp }}/mac/HarkinianPad-Mac.dmg.sha256
+            ${{ runner.temp }}/mac/EXTRAS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
