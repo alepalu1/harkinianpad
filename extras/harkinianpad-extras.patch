@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..0a414ae7
+index 00000000..490700e0
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1081 @@
+@@ -0,0 +1,1079 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -352,16 +352,13 @@ index 00000000..0a414ae7
 +            Gfx_SetupDL_25Xlu2(gfxCtx);
 +            gDPPipeSync(POLY_XLU_DISP++);
 +            gSPClearGeometryMode(POLY_XLU_DISP++, G_CULL_BOTH | G_LIGHTING | G_FOG | G_TEXTURE_GEN);
-+            // One-cycle drawing: the setup list above is two-cycle, where the second cycle would read
-+            // TEXEL0 as the (empty) second texture. Everything is spelled out so nothing is inherited.
-+            gDPSetCycleType(POLY_XLU_DISP++, G_CYC_1CYCLE);
-+            gDPSetTextureLUT(POLY_XLU_DISP++, G_TT_NONE);
-+            gDPSetTextureFilter(POLY_XLU_DISP++, G_TF_BILERP);
-+            gDPSetAlphaCompare(POLY_XLU_DISP++, G_AC_NONE);
-+            gDPSetRenderMode(POLY_XLU_DISP++, G_RM_ZB_CLD_SURF, G_RM_ZB_CLD_SURF2);
++            // Same two-cycle recipe the game uses for its own textured sprites (see z_eff_ss_dust.c):
++            // the first cycle reads the texture, the second one only passes the result on (COMBINED).
++            // A second TEXEL0 read would point at a texture that is never loaded and show a solid square.
++            gDPSetRenderMode(POLY_XLU_DISP++, G_RM_PASS, G_RM_ZB_CLD_SURF2);
 +            // Color: environment at the edges, primitive in the bright core. Alpha: texture * primitive.
-+            gDPSetCombineLERP(POLY_XLU_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,
-+                              PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
++            gDPSetCombineLERP(POLY_XLU_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, PRIMITIVE, 0, TEXEL0, 0,
++                              COMBINED, 0, SHADE, 0, 0, 0, 0, COMBINED);
 +            gSPTexture(POLY_XLU_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
 +            CLOSE_DISPS(gfxCtx);
 +            setup = true;
@@ -593,8 +590,9 @@ index 00000000..0a414ae7
 +    POLY_XLU_DISP = Gfx_SetupDL(POLY_XLU_DISP, 0x26);
 +    gDPPipeSync(POLY_XLU_DISP++);
 +    // Color: trail color (vertex shade) with a bright core along the blade edge. Alpha: soft edge * shade.
-+    gDPSetCombineLERP(POLY_XLU_DISP++, PRIMITIVE, SHADE, TEXEL0, SHADE, TEXEL0, 0, SHADE, 0, PRIMITIVE, SHADE, TEXEL0,
-+                      SHADE, TEXEL0, 0, SHADE, 0);
++    // One-cycle list: the unused second cycle must not read TEXEL0 (that would select a texture never loaded).
++    gDPSetCombineLERP(POLY_XLU_DISP++, PRIMITIVE, SHADE, TEXEL0, SHADE, TEXEL0, 0, SHADE, 0, 0, 0, 0, COMBINED, 0, 0,
++                      0, COMBINED);
 +    gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, pal->trailCore.r, pal->trailCore.g, pal->trailCore.b, 255);
 +    gSPTexture(POLY_XLU_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
 +    gDPLoadTextureBlock(POLY_XLU_DISP++, sHPFxTex[HPFX_TEX_TRAIL], G_IM_FMT_IA, G_IM_SIZ_16b, HPFX_TEX_DIM,
