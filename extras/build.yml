@@ -79,6 +79,8 @@ jobs:
           git -C sources/Shipwright apply --check "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
           git -C sources/Shipwright apply "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
           git -C sources/Shipwright status --short
+          # I file nuovi della patch devono entrare nel progetto Xcode: lo rigeneriamo.
+          cmake build-ios-soh
 
       - name: Compila app arm64 iPhoneOS non firmata
         run: |
