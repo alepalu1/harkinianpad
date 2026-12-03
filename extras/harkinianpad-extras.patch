@@ -1,9 +1,9 @@
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..37f41755
+index 00000000..0fe95988
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,1057 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -33,6 +33,10 @@ index 00000000..37f41755
 +#define HPFX_FLAG_STRETCH (1 << 0) // stretched along its screen-space velocity (sparks)
 +#define HPFX_FLAG_FLAT (1 << 1)    // lies on the ground (shock-wave rings)
 +#define HPFX_FLAG_FADE_IN (1 << 2) // fades in at the start instead of starting opaque
++#define HPFX_FLAG_BLINK (1 << 3)   // pulses on and off (fireflies)
++#define HPFX_FLAG_SWAY (1 << 4)    // drifts side to side while falling (leaves)
++#define HPFX_FLAG_WANDER (1 << 5)  // random drifting (fireflies, dust motes)
++#define HPFX_FLAG_AMBIENT (1 << 6) // zone atmosphere particle (counted against the ambient cap)
 +
 +typedef struct {
 +    Vec3f pos;
@@ -239,6 +243,9 @@ index 00000000..37f41755
 +    out->z = cosf(pitch) * sinf(yaw) * speed;
 +}
 +
++static void HPFx_UpdateCombat(PlayState* play);
++static void HPFx_UpdateAtmosphere(PlayState* play);
++
 +void HPFx_Clear(void) {
 +    memset(sHPFxParticles, 0, sizeof(sHPFxParticles));
 +}
@@ -254,6 +261,15 @@ index 00000000..37f41755
 +            continue;
 +        }
 +        p->life--;
++        if (p->flags & HPFX_FLAG_WANDER) {
++            p->vel.x += Rand_CenteredFloat(0.10f);
++            p->vel.y += Rand_CenteredFloat(0.06f);
++            p->vel.z += Rand_CenteredFloat(0.10f);
++        }
++        if (p->flags & HPFX_FLAG_SWAY) {
++            p->vel.x += Math_SinS(p->life * 0x0A00) * 0.05f;
++            p->vel.z += Math_CosS(p->life * 0x0780) * 0.05f;
++        }
 +        p->vel.y -= p->gravity;
 +        p->vel.x *= p->drag;
 +        p->vel.y *= p->drag;
@@ -263,6 +279,9 @@ index 00000000..37f41755
 +        p->pos.z += p->vel.z;
 +        p->rot += p->rotVel;
 +    }
++
++    HPFx_UpdateCombat(play);
++    HPFx_UpdateAtmosphere(play);
 +}
 +
 +void HPFx_Draw(PlayState* play) {
@@ -339,6 +358,10 @@ index 00000000..37f41755
 +            alpha = (u8)(p->prim.a * (k / 0.25f));
 +        } else {
 +            alpha = (u8)(p->prim.a * MIN(1.0f, (1.0f - k) * 1.6f));
++        }
++
++        if (p->flags & HPFX_FLAG_BLINK) {
++            alpha = (u8)(alpha * (0.55f + 0.45f * Math_SinS((s16)(p->life * 0x0C00 + p->epoch * 0x3F1))));
 +        }
 +
 +        FrameInterpolation_RecordOpenChild(p, p->epoch);
@@ -543,12 +566,507 @@ index 00000000..37f41755
 +void HPFx_GetSwordTrailEndColor(Color_RGBA8* out) {
 +    *out = HPFx_Palette()->trailEnd;
 +}
++
++// ---------------------------------------------------------------------------------------------
++// Camera shake and hit stop helpers
++
++static void HPFx_Shake(PlayState* play, s32 y, s32 countdown, f32 strength) {
++    s16 idx;
++
++    if (strength <= 0.0f) {
++        return;
++    }
++    idx = Quake_Add(Play_GetCamera(play, 0), 3);
++    Quake_SetSpeed(idx, 27767);
++    Quake_SetQuakeValues(idx, (s16)(y * strength), 0, 0, 0);
++    Quake_SetCountdown(idx, countdown);
++}
++
++static f32 HPFx_ShakeStrength(void) {
++    return CLAMP(CVarGetFloat(CVAR_ENHANCEMENT("HPHeavy.Shake"), 1.0f), 0.0f, 2.0f);
++}
++
++// ---------------------------------------------------------------------------------------------
++// Terrain effects: footsteps, landings and splashes by ground type
++
++typedef enum {
++    HPFX_TERRAIN_NONE,
++    HPFX_TERRAIN_DIRT,
++    HPFX_TERRAIN_SAND,
++    HPFX_TERRAIN_STONE,
++    HPFX_TERRAIN_GRASS,
++    HPFX_TERRAIN_WATER,
++    HPFX_TERRAIN_ICE,
++    HPFX_TERRAIN_MAGMA,
++} HPFxTerrain;
++
++static s32 HPFx_TerrainFromSfxOffset(s32 offset) {
++    switch (offset) {
++        case 0:
++        case 3:
++        case 11:
++            return HPFX_TERRAIN_DIRT;
++        case 1:
++            return HPFX_TERRAIN_SAND;
++        case 2:
++        case 9:
++        case 13:
++            return HPFX_TERRAIN_STONE;
++        case 4:
++        case 5:
++        case 6:
++            return HPFX_TERRAIN_WATER;
++        case 7:
++            return HPFX_TERRAIN_MAGMA;
++        case 8:
++            return HPFX_TERRAIN_GRASS;
++        case 12:
++            return HPFX_TERRAIN_ICE;
++        default:
++            return HPFX_TERRAIN_NONE; // ladders and anything unknown
++    }
++}
++
++static void HPFx_Puff(Vec3f* pos, Color_RGBA8 col, s32 n, f32 size, f32 grow, f32 spread, f32 up, u8 alpha) {
++    HPFxParticle* p;
++    Vec3f spawnPos;
++    s32 i;
++
++    for (i = 0; i < n; i++) {
++        spawnPos.x = pos->x + Rand_CenteredFloat(spread * 2.0f);
++        spawnPos.y = pos->y + 3.0f;
++        spawnPos.z = pos->z + Rand_CenteredFloat(spread * 2.0f);
++        p = HPFx_Spawn(&spawnPos, HPFX_TEX_DUST, 12 + (s16)(Rand_ZeroOne() * 8.0f), size, size * grow,
++                       HPFx_Alpha(col, alpha), col);
++        p->vel.x = Rand_CenteredFloat(spread * 0.2f);
++        p->vel.y = up * (0.6f + Rand_ZeroOne() * 0.6f);
++        p->vel.z = Rand_CenteredFloat(spread * 0.2f);
++        p->drag = 0.92f;
++        p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++        p->rotVel = (s16)Rand_CenteredFloat(0x500);
++        p->flags |= HPFX_FLAG_FADE_IN;
++    }
++}
++
++void HP_SpawnTerrainEffect(PlayState* play, Vec3f* pos, s32 floorSfxOffset, s32 landing) {
++    const HPFxPalette* pal = HPFx_Palette();
++    Player* player;
++    HPFxParticle* p;
++    s32 terrain;
++    s32 i;
++    s32 n;
++    f32 big = landing ? 1.8f : 1.0f;
++
++    if ((play == NULL) || (pos == NULL) || !CVarGetInteger(CVAR_ENHANCEMENT("HPTerrain.Enabled"), 0)) {
++        return;
++    }
++
++    player = GET_PLAYER(play);
++    terrain = HPFx_TerrainFromSfxOffset(floorSfxOffset);
++
++    switch (terrain) {
++        case HPFX_TERRAIN_DIRT: {
++            Color_RGBA8 dirt = { 150, 122, 92, 255 };
++            HPFx_Puff(pos, dirt, HPFx_Count(landing ? 4.0f : 1.0f), 5.0f * pal->size * big, 2.4f, 8.0f * big, 0.7f,
++                      130);
++            break;
++        }
++        case HPFX_TERRAIN_SAND: {
++            Color_RGBA8 sand = { 226, 205, 150, 255 };
++            HPFx_Puff(pos, sand, HPFx_Count(landing ? 6.0f : 2.0f), 6.0f * pal->size * big, 2.8f, 10.0f * big, 0.9f,
++                      150);
++            break;
++        }
++        case HPFX_TERRAIN_STONE: {
++            Color_RGBA8 stone = { 175, 175, 178, 255 };
++            HPFx_Puff(pos, stone, landing ? 3 : 1, 4.0f * pal->size * big, 2.2f, 7.0f * big, 0.5f, 100);
++            break;
++        }
++        case HPFX_TERRAIN_GRASS: {
++            Color_RGBA8 leaf = { 120, 190, 70, 255 };
++            Color_RGBA8 leafEdge = { 70, 130, 40, 255 };
++
++            n = HPFx_Count(landing ? 8.0f : 2.0f);
++            for (i = 0; i < n; i++) {
++                Vec3f spawnPos = { pos->x + Rand_CenteredFloat(14.0f), pos->y + 4.0f, pos->z + Rand_CenteredFloat(14.0f) };
++
++                p = HPFx_Spawn(&spawnPos, HPFX_TEX_LEAF, 16 + (s16)(Rand_ZeroOne() * 8.0f), 3.2f * pal->size,
++                               2.4f * pal->size, leaf, leafEdge);
++                p->vel.x = Rand_CenteredFloat(2.2f * big);
++                p->vel.y = 1.2f + Rand_ZeroOne() * 1.6f * big;
++                p->vel.z = Rand_CenteredFloat(2.2f * big);
++                p->gravity = 0.18f;
++                p->drag = 0.94f;
++                p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++                p->rotVel = (s16)Rand_CenteredFloat(0x1400);
++                p->flags |= HPFX_FLAG_SWAY;
++            }
++            break;
++        }
++        case HPFX_TERRAIN_WATER: {
++            Color_RGBA8 water = { 200, 235, 255, 255 };
++            Color_RGBA8 waterEdge = { 90, 170, 230, 255 };
++            Vec3f surface = *pos;
++
++            // Water surface sits yDistToWater above the feet when wading.
++            if ((player != NULL) && (player->actor.yDistToWater > 0.0f) && (player->actor.yDistToWater < 40.0f)) {
++                surface.y += player->actor.yDistToWater;
++            }
++            surface.y += 1.0f;
++
++            p = HPFx_Spawn(&surface, HPFX_TEX_RING, landing ? 16 : 12, 8.0f * big, (landing ? 52.0f : 32.0f) * pal->size,
++                           HPFx_Alpha(water, 190), waterEdge);
++            p->flags |= HPFX_FLAG_FLAT;
++
++            n = HPFx_Count(landing ? 12.0f : 5.0f);
++            for (i = 0; i < n; i++) {
++                Vec3f spawnPos = { surface.x + Rand_CenteredFloat(10.0f), surface.y, surface.z + Rand_CenteredFloat(10.0f) };
++
++                p = HPFx_Spawn(&spawnPos, HPFX_TEX_GLOW, 10 + (s16)(Rand_ZeroOne() * 6.0f), 2.2f * pal->size,
++                               1.0f, HPFx_Alpha(water, 230), waterEdge);
++                p->vel.x = Rand_CenteredFloat(2.4f * big);
++                p->vel.y = 2.2f + Rand_ZeroOne() * 2.6f * big;
++                p->vel.z = Rand_CenteredFloat(2.4f * big);
++                p->gravity = 0.42f;
++                p->drag = 0.97f;
++            }
++            break;
++        }
++        case HPFX_TERRAIN_ICE: {
++            Color_RGBA8 ice = { 235, 248, 255, 255 };
++            Color_RGBA8 iceEdge = { 140, 200, 255, 255 };
++
++            n = HPFx_Count(landing ? 6.0f : 2.0f);
++            for (i = 0; i < n; i++) {
++                Vec3f spawnPos = { pos->x + Rand_CenteredFloat(12.0f), pos->y + 3.0f, pos->z + Rand_CenteredFloat(12.0f) };
++
++                p = HPFx_Spawn(&spawnPos, HPFX_TEX_SPARK, 9 + (s16)(Rand_ZeroOne() * 6.0f), 3.0f * pal->size,
++                               1.0f, ice, iceEdge);
++                p->vel.y = 0.8f + Rand_ZeroOne() * 1.4f;
++                p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++                p->rotVel = (s16)Rand_CenteredFloat(0x1000);
++                p->drag = 0.95f;
++            }
++            break;
++        }
++        case HPFX_TERRAIN_MAGMA: {
++            n = landing ? 4 : 2;
++            for (i = 0; i < n; i++) {
++                Vec3f spawnPos = { pos->x + Rand_CenteredFloat(10.0f), pos->y + 3.0f, pos->z + Rand_CenteredFloat(10.0f) };
++
++                p = HPFx_Spawn(&spawnPos, HPFX_TEX_SPARK, 9 + (s16)(Rand_ZeroOne() * 5.0f), 2.6f * pal->size, 1.0f,
++                               pal->sparkCore, pal->sparkEdge);
++                HPFx_RandomDir(&p->vel, 1.5f, 3.5f, 0.4f);
++                p->gravity = 0.3f;
++                p->flags |= HPFX_FLAG_STRETCH;
++            }
++            break;
++        }
++        default:
++            break;
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Charged attack and heavy hits
++
++s32 HPFx_IsChargedSpinActive(void) {
++    Player* player;
++
++    if ((gPlayState == NULL) || !CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0)) {
++        return false;
++    }
++    player = GET_PLAYER(gPlayState);
++    return (player != NULL) && ((player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING) != 0);
++}
++
++static void HPFx_SpawnImpact(PlayState* play, Vec3f* pos, s32 level) {
++    const HPFxPalette* pal = HPFx_Palette();
++    HPFxParticle* p;
++    s32 i;
++    s32 n;
++
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 6, 22.0f * level * pal->size, 52.0f * level * pal->size,
++               HPFx_Alpha(pal->glow, 230 * pal->bright), pal->sparkEdge);
++    p = HPFx_Spawn(pos, HPFX_TEX_RING, 9, 10.0f, 46.0f * level * pal->size, HPFx_Alpha(pal->ring, 210), pal->sparkEdge);
++    p->flags |= HPFX_FLAG_FLAT;
++    p->pos.y -= 8.0f;
++
++    n = HPFx_Count(6.0f + 6.0f * level);
++    for (i = 0; i < n; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_SPARK, 8 + (s16)(Rand_ZeroOne() * 8.0f), 4.0f * pal->size, 2.0f * pal->size,
++                       pal->sparkCore, pal->sparkEdge);
++        HPFx_RandomDir(&p->vel, 6.0f, 12.0f + 3.0f * level, 0.2f);
++        p->gravity = 0.6f;
++        p->drag = 0.88f;
++        p->flags |= HPFX_FLAG_STRETCH;
++    }
++}
++
++void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, Vec3f* hitPos) {
++    static u32 sLastStopFrame = 0;
++    Player* player;
++    u32 flags;
++    s32 level = 0;
++
++    if ((play == NULL) || (at == NULL) || (atInfo == NULL) || (ac == NULL) || (hitPos == NULL)) {
++        return;
++    }
++
++    player = GET_PLAYER(play);
++    if ((player == NULL) || (at->actor != &player->actor)) {
++        return;
++    }
++
++    flags = atInfo->toucher.dmgFlags;
++    if (CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) &&
++        (flags & (DMG_HAMMER | DMG_JUMP_SLASH | DMG_SLASH_GIANT | DMG_SPIN_ATTACK))) {
++        level = 1;
++    }
++    if (CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) && (flags & DMG_SPIN_ATTACK)) {
++        level = 2;
++    }
++    if (level == 0) {
++        return;
++    }
++
++    HPFx_SpawnImpact(play, hitPos, level);
++    HPFx_Shake(play, 2 * level, 4 + 3 * level, HPFx_ShakeStrength());
++
++    // Micro hit stop: Link and an enemy freeze for a couple of frames. Limited so that a spin attack
++    // through several enemies does not stutter.
++    if ((ac->actor != NULL) && ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
++        ((u32)(play->gameplayFrames - sLastStopFrame) > 6)) {
++        s16 frames = 2 + level;
++
++        sLastStopFrame = play->gameplayFrames;
++        if (player->actor.freezeTimer < frames) {
++            player->actor.freezeTimer = frames;
++        }
++        if (ac->actor->freezeTimer < frames) {
++            ac->actor->freezeTimer = frames;
++        }
++    }
++}
++
++static void HPFx_UpdateCombat(PlayState* play) {
++    static u8 sWasSpin = false;
++    static u8 sFullShown = false;
++    const HPFxPalette* pal = HPFx_Palette();
++    Player* player = GET_PLAYER(play);
++    HPFxParticle* p;
++    Vec3f center;
++    s32 charging;
++    s32 spinning;
++    s32 i;
++
++    if ((player == NULL) || !CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0)) {
++        sWasSpin = sFullShown = false;
++        return;
++    }
++
++    charging = (player->stateFlags1 & PLAYER_STATE1_CHARGING_SPIN_ATTACK) != 0;
++    spinning = (player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING) != 0;
++    center = player->actor.world.pos;
++    center.y += 32.0f;
++
++    if (charging) {
++        f32 c = CLAMP(player->unk_858, 0.0f, 1.0f);
++
++        // Soft aura that grows while charging.
++        HPFx_Spawn(&center, HPFX_TEX_GLOW, 3, (14.0f + 16.0f * c) * pal->size, (20.0f + 22.0f * c) * pal->size,
++                   HPFx_Alpha(pal->glow, (60 + 110 * c) * pal->bright), pal->sparkEdge);
++
++        // Light gathering toward Link.
++        if (Rand_ZeroOne() < (0.3f + 0.6f * c) * pal->count * 0.6f) {
++            Vec3f start;
++            f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
++            f32 r = 40.0f + Rand_ZeroOne() * 25.0f;
++            f32 h = Rand_CenteredFloat(30.0f);
++
++            start.x = center.x + cosf(yaw) * r;
++            start.y = center.y + h;
++            start.z = center.z + sinf(yaw) * r;
++            p = HPFx_Spawn(&start, HPFX_TEX_GLOW, 7, 3.5f * pal->size, 1.0f, pal->sparkCore, pal->sparkEdge);
++            p->vel.x = (center.x - start.x) / 7.0f;
++            p->vel.y = (center.y - start.y) / 7.0f;
++            p->vel.z = (center.z - start.z) / 7.0f;
++        }
++
++        // Fully charged: one burst of light and a ring at Link's feet.
++        if ((c >= 0.85f) && !sFullShown) {
++            sFullShown = true;
++            HPFx_Spawn(&center, HPFX_TEX_GLOW, 7, 20.0f * pal->size, 55.0f * pal->size,
++                       HPFx_Alpha(pal->glow, 230 * pal->bright), pal->sparkEdge);
++            p = HPFx_Spawn(&player->actor.world.pos, HPFX_TEX_RING, 10, 10.0f, 60.0f * pal->size,
++                           HPFx_Alpha(pal->ring, 210), pal->sparkEdge);
++            p->pos.y += 2.0f;
++            p->flags |= HPFX_FLAG_FLAT;
++        }
++    } else {
++        sFullShown = false;
++    }
++
++    // Release: shock wave on the ground, sparks flying outward, small camera shake.
++    if (spinning && !sWasSpin) {
++        s32 n = HPFx_Count(16.0f);
++
++        p = HPFx_Spawn(&player->actor.world.pos, HPFX_TEX_RING, 12, 15.0f, 120.0f * pal->size,
++                       HPFx_Alpha(pal->ring, 230), pal->sparkEdge);
++        p->pos.y += 3.0f;
++        p->flags |= HPFX_FLAG_FLAT;
++        HPFx_Spawn(&center, HPFX_TEX_GLOW, 6, 30.0f * pal->size, 70.0f * pal->size,
++                   HPFx_Alpha(pal->glow, 200 * pal->bright), pal->sparkEdge);
++
++        for (i = 0; i < n; i++) {
++            f32 yaw = (i + Rand_ZeroOne()) * (2.0f * M_PI / n);
++            f32 speed = 7.0f + Rand_ZeroOne() * 4.0f;
++
++            p = HPFx_Spawn(&center, HPFX_TEX_SPARK, 9 + (s16)(Rand_ZeroOne() * 5.0f), 4.0f * pal->size,
++                           2.0f * pal->size, pal->sparkCore, pal->sparkEdge);
++            p->vel.x = cosf(yaw) * speed;
++            p->vel.y = Rand_CenteredFloat(1.5f);
++            p->vel.z = sinf(yaw) * speed;
++            p->drag = 0.9f;
++            p->gravity = 0.2f;
++            p->flags |= HPFX_FLAG_STRETCH;
++        }
++        HP_SpawnFootDust(play, &player->actor.world.pos, 5);
++        HPFx_Shake(play, 3, 8, HPFx_ShakeStrength());
++    }
++    sWasSpin = spinning;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Zone atmosphere: fireflies, leaves and dust, picked by scene
++
++#define HPFX_ATMO_FIREFLY (1 << 0)       // always
++#define HPFX_ATMO_FIREFLY_NIGHT (1 << 1) // only at night
++#define HPFX_ATMO_LEAF (1 << 2)
++#define HPFX_ATMO_DUST (1 << 3)
++#define HPFX_AMBIENT_MAX 40
++
++static u8 HPFx_AtmosphereForScene(s16 sceneNum) {
++    switch (sceneNum) {
++        case SCENE_KOKIRI_FOREST:
++        case SCENE_LOST_WOODS:
++        case SCENE_SACRED_FOREST_MEADOW:
++            return HPFX_ATMO_FIREFLY | HPFX_ATMO_LEAF;
++        case SCENE_ZORAS_RIVER:
++        case SCENE_HYRULE_FIELD:
++        case SCENE_LON_LON_RANCH:
++            return HPFX_ATMO_FIREFLY_NIGHT | HPFX_ATMO_LEAF;
++        case SCENE_GERUDO_VALLEY:
++        case SCENE_DESERT_COLOSSUS:
++        case SCENE_GERUDOS_FORTRESS:
++        case SCENE_DEATH_MOUNTAIN_TRAIL:
++        case SCENE_GORON_CITY:
++        case SCENE_GRAVEYARD:
++        case SCENE_DEKU_TREE:
++        case SCENE_DODONGOS_CAVERN:
++        case SCENE_FOREST_TEMPLE:
++        case SCENE_SPIRIT_TEMPLE:
++        case SCENE_SHADOW_TEMPLE:
++        case SCENE_BOTTOM_OF_THE_WELL:
++        case SCENE_GERUDO_TRAINING_GROUND:
++        case SCENE_ROYAL_FAMILYS_TOMB:
++            return HPFX_ATMO_DUST;
++        default:
++            return 0;
++    }
++}
++
++static void HPFx_SpawnAmbient(Player* player, u8 tex, s16 life, f32 size, Color_RGBA8 prim, Color_RGBA8 env, u8 flags) {
++    Vec3f pos;
++    HPFxParticle* p;
++    f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
++    f32 r = 40.0f + Rand_ZeroOne() * 240.0f;
++
++    pos.x = player->actor.world.pos.x + cosf(yaw) * r;
++    pos.y = player->actor.floorHeight + 8.0f + Rand_ZeroOne() * 110.0f;
++    pos.z = player->actor.world.pos.z + sinf(yaw) * r;
++    p = HPFx_Spawn(&pos, tex, life, size, size, prim, env);
++    p->flags |= flags | HPFX_FLAG_AMBIENT | HPFX_FLAG_FADE_IN;
++    p->drag = 0.96f;
++}
++
++static void HPFx_UpdateAtmosphere(PlayState* play) {
++    const HPFxPalette* pal = HPFx_Palette();
++    Player* player = GET_PLAYER(play);
++    u8 atmo;
++    s32 ambient = 0;
++    s32 i;
++    f32 intensity;
++
++    if ((player == NULL) || !CVarGetInteger(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"), 0)) {
++        return;
++    }
++    atmo = HPFx_AtmosphereForScene(play->sceneNum);
++    if (atmo == 0) {
++        return;
++    }
++    // Not during cutscenes, where particles around Link can end up in front of the camera.
++    if (Player_InCsMode(play) || (play->csCtx.state != CS_STATE_IDLE)) {
++        return;
++    }
++
++    intensity = CLAMP(CVarGetFloat(CVAR_ENHANCEMENT("HPAtmosphere.Intensity"), 1.0f), 0.25f, 2.0f);
++    for (i = 0; i < HPFX_MAX_PARTICLES; i++) {
++        if ((sHPFxParticles[i].life > 0) && (sHPFxParticles[i].flags & HPFX_FLAG_AMBIENT)) {
++            ambient++;
++        }
++    }
++    if (ambient >= (s32)(HPFX_AMBIENT_MAX * intensity)) {
++        return;
++    }
++
++    if ((atmo & HPFX_ATMO_FIREFLY) || ((atmo & HPFX_ATMO_FIREFLY_NIGHT) && IS_NIGHT)) {
++        if (Rand_ZeroOne() < 0.22f * intensity) {
++            Color_RGBA8 prim = { 225, 255, 120, (u8)(IS_NIGHT ? 235 : 150) };
++            Color_RGBA8 env = { 150, 230, 60, 255 };
++
++            HPFx_SpawnAmbient(player, HPFX_TEX_GLOW, 60 + (s16)(Rand_ZeroOne() * 60.0f), (2.6f + Rand_ZeroOne()) * pal->size,
++                              prim, env, HPFX_FLAG_BLINK | HPFX_FLAG_WANDER);
++        }
++    }
++    if (atmo & HPFX_ATMO_LEAF) {
++        if (Rand_ZeroOne() < 0.10f * intensity) {
++            Color_RGBA8 prim = { 130 + (u8)(Rand_ZeroOne() * 50.0f), 185, 70, 255 };
++            Color_RGBA8 env = { 80, 130, 40, 255 };
++            Vec3f pos;
++            HPFxParticle* p;
++            f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
++            f32 r = 40.0f + Rand_ZeroOne() * 220.0f;
++
++            pos.x = player->actor.world.pos.x + cosf(yaw) * r;
++            pos.y = player->actor.floorHeight + 130.0f + Rand_ZeroOne() * 60.0f;
++            pos.z = player->actor.world.pos.z + sinf(yaw) * r;
++            p = HPFx_Spawn(&pos, HPFX_TEX_LEAF, 90 + (s16)(Rand_ZeroOne() * 40.0f), 3.2f * pal->size, 3.2f * pal->size,
++                           prim, env);
++            p->flags |= HPFX_FLAG_SWAY | HPFX_FLAG_AMBIENT | HPFX_FLAG_FADE_IN;
++            p->gravity = 0.04f;
++            p->drag = 0.97f;
++            p->vel.x = 0.4f + Rand_ZeroOne() * 0.4f;
++            p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++            p->rotVel = (s16)Rand_CenteredFloat(0x500);
++        }
++    }
++    if (atmo & HPFX_ATMO_DUST) {
++        if (Rand_ZeroOne() < 0.20f * intensity) {
++            Color_RGBA8 prim = pal->dust;
++
++            prim.a = 80;
++            HPFx_SpawnAmbient(player, HPFX_TEX_DUST, 70 + (s16)(Rand_ZeroOne() * 50.0f), (1.4f + Rand_ZeroOne() * 1.2f) * pal->size,
++                              prim, pal->dust, HPFX_FLAG_WANDER);
++        }
++    }
++}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..2c321a02
+index 00000000..3a0afc62
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,49 @@
 +#ifndef HARKINIANPAD_HPFX_H
 +#define HARKINIANPAD_HPFX_H
 +
@@ -581,6 +1099,13 @@ index 00000000..2c321a02
 +void HP_SpawnDodgeSparkles(PlayState* play, Vec3f* pos);
 +void HP_SpawnExplosionParticles(PlayState* play, Vec3f* pos);
 +void HP_SpawnNaviGlow(PlayState* play, Vec3f* pos, Color_RGBA8* inner, Color_RGBA8* outer);
++
++// Terrain: footsteps, landings and splashes by ground type (floorSfxOffset of the player).
++void HP_SpawnTerrainEffect(PlayState* play, Vec3f* pos, s32 floorSfxOffset, s32 landing);
++
++// Combat: heavy hits and charged attack (called when a Link attack collider hits something).
++void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, Vec3f* hitPos);
++s32 HPFx_IsChargedSpinActive(void);
 +
 +// Sword trail: textured soft edge, used by z_eff_blure.c.
 +void HPFx_SetupSwordTrail(GraphicsContext* gfxCtx);
@@ -700,7 +1225,7 @@ index 4d6ab8fe..912c865c 100644
 +                                                               CVAR_BUNNY_HOOD_NAME, CVAR_SPEED_MODIFIER_JUMP_TOGGLE,
 +                                                               CVAR_HP_SPRINT_NAME });
 diff --git a/soh/soh/SohGui/SohMenuEnhancements.cpp b/soh/soh/SohGui/SohMenuEnhancements.cpp
-index 759e0605..2f8da613 100644
+index 759e0605..0476e198 100644
 --- a/soh/soh/SohGui/SohMenuEnhancements.cpp
 +++ b/soh/soh/SohGui/SohMenuEnhancements.cpp
 @@ -49,6 +49,13 @@ static std::map<int32_t, const char*> bunnyHoodEffectMap = {
@@ -717,7 +1242,7 @@ index 759e0605..2f8da613 100644
  static const std::map<int32_t, const char*> dekuStickCheat = {
      { DEKU_STICK_NORMAL, "Normal" },
      { DEKU_STICK_UNBREAKABLE, "Unbreakable" },
-@@ -338,6 +345,93 @@ void SohMenu::AddMenuEnhancements() {
+@@ -338,6 +345,133 @@ void SohMenu::AddMenuEnhancements() {
          .CVar(CVAR_ENHANCEMENT("ReworkedTargeting.Btn"))
          .Options(BtnSelectorOptions().Tooltip("Buttons to activate target switching."));
  
@@ -793,11 +1318,51 @@ index 759e0605..2f8da613 100644
 +                                           "sparks and a flash when hits land, flash, shock wave, sparks and smoke on\n"
 +                                           "bomb explosions, brighter Navi with a soft glowing trail, dust when\n"
 +                                           "sprinting and jumping. Texture packs are not affected."));
++    AddWidget(path, "Terrain Effects", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPTerrain.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Footsteps, landings and splashes react to the ground:\n"
++                                           "dust on dirt, sand and stone, flying leaves on grass,\n"
++                                           "ripples and droplets in water, glints on ice."));
++    AddWidget(path, "Zone Atmosphere", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Ambient particles that depend on the area:\n"
++                                           "fireflies and falling leaves in forests and fields,\n"
++                                           "floating dust in deserts, caves and dungeons."));
++    AddWidget(path, "Atmosphere Amount: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPAtmosphere.Intensity"))
++        .Options(FloatSliderOptions().Min(0.25f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx"));
++    AddWidget(path, "Charged Attack Effects", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPCharged.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Spin attack with more impact:\n"
++                                           "- glow that grows while you charge, burst when fully charged\n"
++                                           "- shock wave and sparks when you release\n"
++                                           "- big bright sword trail\n"
++                                           "- tiny freeze, camera shake and impact flash when it hits"));
++    AddWidget(path, "Heavy Hits", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHeavy.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Strong attacks feel heavier: Biggoron's sword, hammer, jump attacks\n"
++                                           "and spin attacks get a tiny freeze, camera shake, impact flash and\n"
++                                           "shock wave. Normal sword slashes are not changed."));
++    AddWidget(path, "Impact Camera Shake: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPHeavy.Shake"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "0 turns the camera shake off."));
 +    AddWidget(path, "Effects Style", WIDGET_CVAR_COMBOBOX)
 +        .PreFunc([](WidgetInfo& info) {
 +            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPParticles.Enabled"), 0) == 0 &&
 +                            CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0;
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPTerrain.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0;
 +        })
 +        .CVar(CVAR_ENHANCEMENT("HPFx.Style"))
 +        .Options(ComboboxOptions()
@@ -969,7 +1534,7 @@ index 77c5abce..39fd1daf 100644
          } else {
              dist = actor->xyzDistToPlayerSq;
 diff --git a/soh/src/code/z_collision_check.c b/soh/src/code/z_collision_check.c
-index be81fcca..5a5e5227 100644
+index be81fcca..7407f156 100644
 --- a/soh/src/code/z_collision_check.c
 +++ b/soh/src/code/z_collision_check.c
 @@ -1671,6 +1671,10 @@ static HitInfo sHitInfo[] = {
@@ -983,18 +1548,19 @@ index be81fcca..5a5e5227 100644
  void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo,
                                 Vec3f* hitPos) {
      if (acInfo->bumperFlags & BUMP_NO_HITMARK) {
-@@ -1679,6 +1683,9 @@ void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atIn
+@@ -1679,6 +1683,10 @@ void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atIn
      if (!(atInfo->toucherFlags & TOUCH_AT_HITMARK) && atInfo->toucherFlags & TOUCH_DREW_HITMARK) {
          return;
      }
 +    if (HP_PARTICLES_ENABLED()) {
 +        HP_SpawnHitSparkles(play, hitPos);
 +    }
++    HPFx_OnPlayerHit(play, at, atInfo, ac, hitPos); // heavy hits and charged attack (each off by default)
      if (ac->actor != NULL) {
          sBloodFuncs[sHitInfo[ac->colType].blood](play, ac, hitPos);
      }
 diff --git a/soh/src/code/z_eff_blure.c b/soh/src/code/z_eff_blure.c
-index 56e59514..810d1b9a 100644
+index 56e59514..805b88ab 100644
 --- a/soh/src/code/z_eff_blure.c
 +++ b/soh/src/code/z_eff_blure.c
 @@ -2,8 +2,25 @@
@@ -1023,7 +1589,7 @@ index 56e59514..810d1b9a 100644
  void EffectBlure_AddVertex(EffectBlure* this, Vec3f* p1, Vec3f* p2) {
      EffectBlureElement* elem;
      s32 numElements;
-@@ -323,6 +340,43 @@ s32 EffectBlure_Update(void* thisx) {
+@@ -323,6 +340,67 @@ s32 EffectBlure_Update(void* thisx) {
          }
      }
  
@@ -1064,10 +1630,34 @@ index 56e59514..810d1b9a 100644
 +        }
 +    }
 +
++    // HarkinianPad extras: big, bright trail during the charged spin attack ("Charged Attack Effects").
++    if (HP_IsSwordTrail(this)) {
++        static u8 hpBigTrailApplied = 0;
++
++        if (HPFx_IsChargedSpinActive()) {
++            if (!CVarGetInteger(CVAR_COSMETIC("Trails.Duration.Changed"), 0)) {
++                this->elemDuration = 12;
++            }
++            this->p1StartColor.a = 255;
++            this->p2StartColor.a = 220;
++            hpBigTrailApplied = 1;
++        } else if (hpBigTrailApplied) {
++            hpBigTrailApplied = 0;
++            if (!CVarGetInteger(CVAR_COSMETIC("Trails.Duration.Changed"), 0)) {
++                this->elemDuration = CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0)
++                                         ? CLAMP(CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Duration"), 7), 4, 12)
++                                         : 4;
++            }
++            if (!CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0)) {
++                this->p2StartColor.a = 64;
++            }
++        }
++    }
++
      // Vanilla code from here on
      if (this == NULL) {
          return 0;
-@@ -601,6 +655,11 @@ void EffectBlure_DrawElemNoInterpolation(EffectBlure* this, EffectBlureElement*
+@@ -601,6 +679,11 @@ void EffectBlure_DrawElemNoInterpolation(EffectBlure* this, EffectBlureElement*
          vtx[3].v.cn[2] = sp78.b;
          vtx[3].v.cn[3] = sp78.a;
  
@@ -1079,7 +1669,7 @@ index 56e59514..810d1b9a 100644
          gSPVertex(POLY_XLU_DISP++, vtx, 4, 0);
          gSP2Triangles(POLY_XLU_DISP++, 0, 1, 2, 0, 0, 2, 3, 0);
      }
-@@ -768,6 +827,12 @@ void EffectBlure_DrawElemHermiteInterpolation(EffectBlure* this, EffectBlureElem
+@@ -768,6 +851,12 @@ void EffectBlure_DrawElemHermiteInterpolation(EffectBlure* this, EffectBlureElem
              vtx[j2].v.cn[3] = EffectSs_LerpU8(sp1A0.a, sp198.a, temp_f28);
          }
  
@@ -1092,7 +1682,7 @@ index 56e59514..810d1b9a 100644
          gSPVertex(POLY_XLU_DISP++, vtx, 16, 0);
          gSP2Triangles(POLY_XLU_DISP++, 0, 1, 3, 0, 0, 3, 2, 0);
          gSP2Triangles(POLY_XLU_DISP++, 2, 3, 5, 0, 2, 5, 4, 0);
-@@ -809,7 +874,11 @@ void EffectBlure_DrawSmooth(EffectBlure* this2, GraphicsContext* gfxCtx) {
+@@ -809,7 +898,11 @@ void EffectBlure_DrawSmooth(EffectBlure* this2, GraphicsContext* gfxCtx) {
      this->elements[this->numElements - 1].flags |= 2;
  
      FrameInterpolation_RecordOpenChild(this, epoch);
@@ -1226,7 +1816,7 @@ index 0465df2f..421a9f28 100644
  
  void func_80A04D90(EnElf* this, PlayState* play) {
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..6ee69584 100644
+index 6dc2e125..af78e266 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
 @@ -38,6 +38,20 @@
@@ -1250,7 +1840,31 @@ index 6dc2e125..6ee69584 100644
  // Some player animations are played at this reduced speed, for reasons yet unclear.
  // This is called "adjusted" for now.
  #define PLAYER_ANIM_ADJUSTED_SPEED (2.0f / 3.0f)
-@@ -4766,6 +4780,17 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -1767,6 +1781,11 @@ void Player_PlaySteppingSfx(Player* this, f32 pitchAdjustment) {
+     }
+ 
+     func_800F4010(&this->actor.projectedPos, sfxId, pitchAdjustment);
++    // HarkinianPad extras: terrain effects (dust, leaves, splashes) for each step
++    if ((this->actor.category == ACTORCAT_PLAYER) && (gPlayState != NULL) &&
++        !(this->stateFlags2 & (PLAYER_STATE2_IDLE_FIDGET | PLAYER_STATE2_CRAWLING))) {
++        HP_SpawnTerrainEffect(gPlayState, &this->actor.world.pos, this->floorSfxOffset, false);
++    }
+     // Gameplay stats: Count footsteps
+     // Only count while game isn't complete and don't count Link's idle animations or crawling in crawlspaces
+     if (!gSaveContext.ship.stats.gameComplete && !(this->stateFlags2 & PLAYER_STATE2_IDLE_FIDGET) &&
+@@ -1796,6 +1815,11 @@ void Player_PlayLandingSfx(Player* this) {
+         sfxId = Player_ApplyFloorAndAgeSfxOffsets(this, NA_SE_PL_LAND);
+     }
+ 
++    // HarkinianPad extras: terrain effects for landings
++    if ((this->actor.category == ACTORCAT_PLAYER) && (gPlayState != NULL)) {
++        HP_SpawnTerrainEffect(gPlayState, &this->actor.world.pos, this->floorSfxOffset, true);
++    }
++
+     Player_PlaySfx(this, sfxId);
+ }
+ 
+@@ -4766,6 +4790,17 @@ s32 func_808382DC(Player* this, PlayState* play) {
              Player_PlayVoiceSfx(this, NA_SE_VO_LI_TAKEN_AWAY);
              play->haltAllActors = true;
              Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
@@ -1268,7 +1882,7 @@ index 6dc2e125..6ee69584 100644
          } else if ((this->knockbackType != PLAYER_KNOCKBACK_NONE) &&
                     ((this->knockbackType >= PLAYER_KNOCKBACK_LARGE) || (this->invincibilityTimer == 0))) {
              u8 knockbackResponse[] = {
-@@ -9771,7 +9796,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9806,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -1293,7 +1907,7 @@ index 6dc2e125..6ee69584 100644
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -16610,3 +16651,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -16610,3 +16661,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)

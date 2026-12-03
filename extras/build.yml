@@ -2,7 +2,8 @@
 #
 # Build PRIVATO di HarkinianPad (Ship of Harkinian per iPhone/iPad) con
 # "HarkinianPad Extras": scatto, salto, capriola con invincibilita', Z-target, scia della spada con texture,
-# particelle nuove con texture generate e 3 stili,
+# particelle nuove con texture generate e 3 stili, attacco caricato e colpi pesanti,
+# effetti del terreno (passi, atterraggi, acqua) e atmosfera per zona,
 # mirino del lock-on migliorato. App arm64 NON firmata -> ShipOfHarkinian.ipa,
 # caricata come Artifact del repository privato.
 #
@@ -39,7 +40,7 @@ jobs:
       IPA_NAME: ShipOfHarkinian.ipa
       EXTRAS_PATCH: extras/harkinianpad-extras.patch
       # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
-      EXTRAS_SHA256: 72bcb82b10f72e88c003e4062adb01b331419d8835aa5dd53d21dc4ff1bcc059
+      EXTRAS_SHA256: 40b3a8813caf79331e2d14f7cf38f38b0a195a507a1b697b01818065f9c45c00
 
     steps:
       - name: Checkout (no credenziali persistenti)
