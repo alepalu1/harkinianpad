@@ -66,6 +66,7 @@ jobs:
           cmake -S "$RUNNER_TEMP/SDL2-src" -B "$RUNNER_TEMP/SDL2-build" -GNinja \
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl2" \
+            -DCMAKE_INSTALL_NAME_DIR="$RUNNER_TEMP/sdl2/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF
           cmake --build "$RUNNER_TEMP/SDL2-build"
           cmake --install "$RUNNER_TEMP/SDL2-build"
@@ -84,12 +85,16 @@ jobs:
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl2" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl2" \
             -DSDL2_DIR="$RUNNER_TEMP/sdl2/lib/cmake/SDL2" \
+            -DCMAKE_INSTALL_NAME_DIR="$RUNNER_TEMP/sdl2/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             -DBUILD_SHARED_LIBS=ON
           cmake --build "$RUNNER_TEMP/SDL2_net-build"
           cmake --install "$RUNNER_TEMP/SDL2_net-build"
           ls "$RUNNER_TEMP/sdl2/lib"
-          if otool -L "$RUNNER_TEMP/sdl2/lib/libSDL2_net-2.0.0.dylib" | grep -i 'sdl2-2.0' | grep -vq "$RUNNER_TEMP"; then
-            echo "SDL2_net deve usare la nostra SDL2" >&2; otool -L "$RUNNER_TEMP/sdl2/lib/libSDL2_net-2.0.0.dylib" >&2
+          echo "--- SDL2 e SDL2_net: nomi interni (devono essere percorsi assoluti)"
+          otool -D "$RUNNER_TEMP/sdl2/lib/libSDL2-2.0.0.dylib"
+          otool -L "$RUNNER_TEMP/sdl2/lib/libSDL2_net-2.0.dylib"
+          if otool -L "$RUNNER_TEMP/sdl2/lib/libSDL2_net-2.0.dylib" | grep -i 'libSDL2-2.0' | grep -vq "$RUNNER_TEMP"; then
+            echo "SDL2_net deve usare la nostra SDL2" >&2; exit 1
           fi
 
       - name: Sorgenti originali - verifica
@@ -122,6 +127,16 @@ jobs:
         run: |
           set -euo pipefail
           cmake --build build-cmake -j
+
+      - name: Controllo librerie SDL dell'eseguibile
+        working-directory: sources/Shipwright
+        run: |
+          set -euo pipefail
+          BIN="$(find build-cmake/soh -maxdepth 1 -type f -name 'soh-macos' | head -n 1)"
+          otool -L "$BIN" | grep -i sdl
+          if otool -L "$BIN" | grep -i sdl | grep -vq "$RUNNER_TEMP/sdl2"; then
+            echo "L'eseguibile usa una SDL che non e' quella compilata qui" >&2; exit 1
+          fi
 
       - name: Impacchetta DMG
         working-directory: sources/Shipwright
