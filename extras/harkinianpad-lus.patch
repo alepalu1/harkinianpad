@@ -457,10 +457,10 @@ index 21300c8..844c62b 100644
  bool Metal_IsSupported() {
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
-index 0000000..64ab84d
+index 0000000..275443e
 --- /dev/null
 +++ b/src/fast/backends/hp_gfx_shaders.h
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,273 @@
 +// HarkinianPad graphics enhancements: Metal shader sources.
 +//
 +// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
@@ -522,9 +522,10 @@ index 0000000..64ab84d
 +    return o;
 +}
 +
-+// Cheap gamma 2.2 approximation (only used when the texture is not an sRGB format).
++// Cheap gamma 2.0 pair (only used when the texture is not an sRGB format). The two functions
++// are exact inverses, so with neutral settings the picture comes back unchanged.
 +static inline half3 hpToLinear(half3 c, int srgb) {
-+    return srgb ? c : c * c * (c * half(0.2) + half(0.8));
++    return srgb ? c : c * c;
 +}
 +static inline half3 hpToGamma(half3 c, int srgb) {
 +    return srgb ? c : sqrt(max(c, half3(0.0)));
