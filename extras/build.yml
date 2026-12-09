@@ -41,7 +41,10 @@ jobs:
       IPA_NAME: ShipOfHarkinian.ipa
       EXTRAS_PATCH: extras/harkinianpad-extras.patch
       # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
-      EXTRAS_SHA256: da76be46b7afd2360a4e90950173691803e0b9672629d4955e7b513936060ee9
+      EXTRAS_SHA256: 4b3974b9d466a4e49100c2e13fdf4a4878590d0ad811e3ae73d4af322cf8bcd2
+      # Patch grafica per libultraship (shader Metal HarkinianPad).
+      LUS_PATCH: extras/harkinianpad-lus.patch
+      LUS_SHA256: f9dbcba09b1514129b936cece7c275ad3d210a4ba1481fe08b70951a5904d396
 
     steps:
       - name: Checkout (no credenziali persistenti)
@@ -79,8 +82,35 @@ jobs:
           git -C sources/Shipwright apply --check "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
           git -C sources/Shipwright apply "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
           git -C sources/Shipwright status --short
+          # Grafica (post-processing, rim light, acqua) dentro libultraship.
+          echo "$LUS_SHA256  $LUS_PATCH" | shasum -a 256 -c -
+          git -C sources/Shipwright/libultraship apply --check "$GITHUB_WORKSPACE/$LUS_PATCH"
+          git -C sources/Shipwright/libultraship apply "$GITHUB_WORKSPACE/$LUS_PATCH"
+          git -C sources/Shipwright/libultraship status --short
           # I file nuovi della patch devono entrare nel progetto Xcode: lo rigeneriamo.
           cmake build-ios-soh
+
+      - name: Test di debug degli shader grafici (compilatore Metal)
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/hp-shaders"
+          mkdir -p "$OUT"
+          clang++ -std=c++17 -Wall -Werror -Wno-unused-variable \
+            -I sources/Shipwright/libultraship/src/fast/backends \
+            extras/hp-shader-check.cpp -o "$OUT/hp-shader-check"
+          "$OUT/hp-shader-check" "$OUT"
+          if ! xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain || true
+          fi
+          if xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+            for f in "$OUT"/*.metal; do
+              echo "Compilo $(basename "$f")"
+              xcrun -sdk iphoneos metal -c "$f" -o "${f%.metal}.air"
+            done
+            echo "Shader HarkinianPad: compilazione OK"
+          else
+            echo "::warning::Compilatore Metal non disponibile: salto il test (l'app compila lo shader all'avvio)"
+          fi
 
       - name: Compila app arm64 iPhoneOS non firmata
         run: |
@@ -97,7 +127,10 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          if ! git -C sources/Shipwright diff --quiet; then
+          if ! git -C sources/Shipwright/libultraship diff --quiet; then
+            git -C sources/Shipwright/libultraship apply -R "$GITHUB_WORKSPACE/$LUS_PATCH"
+          fi
+          if ! git -C sources/Shipwright diff --quiet --ignore-submodules=all; then
             git -C sources/Shipwright apply -R "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
           fi
           scripts/verify-sources.py
@@ -131,6 +164,8 @@ jobs:
             echo "HarkinianPad Extras incluse in questa IPA"
             echo "patch: $EXTRAS_PATCH"
             echo "sha256: $EXTRAS_SHA256"
+            echo "patch grafica: $LUS_PATCH"
+            echo "sha256 grafica: $LUS_SHA256"
             echo "commit: $GITHUB_SHA"
           } > EXTRAS.txt
           cat "$IPA_NAME.sha256" EXTRAS.txt

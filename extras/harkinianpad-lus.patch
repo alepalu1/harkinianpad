@@ -1,0 +1,815 @@
+diff --git a/include/fast/backends/gfx_metal.h b/include/fast/backends/gfx_metal.h
+index 1d45210..c6d8fd2 100644
+--- a/include/fast/backends/gfx_metal.h
++++ b/include/fast/backends/gfx_metal.h
+@@ -65,6 +65,7 @@ struct ShaderProgramMetal {
+     uint8_t numFloats;
+     bool usedTextures[SHADER_MAX_TEXTURES];
+     bool markedForDeletion = false;
++    bool hpWater = false; // HarkinianPad animated water variant (needs hpWaterParams at buffer 2)
+ 
+     // hashed by msaa_level
+     MTL::RenderPipelineState* pipeline_state_variants[9];
+@@ -128,7 +129,7 @@ struct CoordUniforms {
+ 
+ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
+   public:
+-    ~GfxRenderingAPIMetal() override = default;
++    ~GfxRenderingAPIMetal() override;
+     const char* GetName() override;
+     int GetMaxTextureSize() override;
+     GfxClipParameters GetClipParameters() override;
+@@ -173,6 +174,8 @@ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
+     FilteringMode GetTextureFilter() override;
+     void SetSrgbMode() override;
+     ImTextureID GetTextureById(int id) override;
++    bool IsPostProcessActive() override;
++    uintptr_t PostProcessGameFramebuffer(int fbId, uintptr_t srcTexture) override;
+ 
+     void NewFrame();
+     void SetupFloatingFrame();
+@@ -236,6 +239,25 @@ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
+     FilteringMode mCurrentFilterMode = FILTER_THREE_POINT;
+ 
+     bool mNonUniformThreadgroupSupported;
++
++    // HarkinianPad post-processing (see hp_gfx_shaders.h). All objects are owned (+1) and
++    // released in HPReleasePostResources().
++    bool HPEnsurePostResources(MTL::Texture* src, bool wantBloom);
++    void HPReleasePostResources();
++    MTL::RenderPipelineState* HPMakePipeline(const char* fragmentName, unsigned long pixelFormat);
++    MTL::Library* mHPLibrary = nullptr;
++    bool mHPPostFailed = false; // shader compile failed once -> feature stays off, game unaffected
++    MTL::RenderPipelineState* mHPPrefilterPSO = nullptr;
++    MTL::RenderPipelineState* mHPBlurPSO = nullptr;
++    MTL::RenderPipelineState* mHPFinalPSO = nullptr;
++    unsigned long mHPFinalFormat = 0;
++    MTL::SamplerState* mHPLinearClamp = nullptr;
++    MTL::Texture* mHPOutput = nullptr;
++    MTL::Texture* mHPBloomA = nullptr;
++    MTL::Texture* mHPBloomB = nullptr;
++    MTL::Texture* mHPDummyDepth = nullptr;
++    float mHPTime = 0.0f; // seconds, loops every 120 s (used by the water shader)
++    simd::float4 mHPWaterParams = { 0.0f, 1.0f, 0.0f, 0.0f };
+ };
+ 
+ } // namespace Fast
+diff --git a/include/fast/backends/gfx_rendering_api.h b/include/fast/backends/gfx_rendering_api.h
+index 3eb0996..2dfae7b 100644
+--- a/include/fast/backends/gfx_rendering_api.h
++++ b/include/fast/backends/gfx_rendering_api.h
+@@ -62,6 +62,17 @@ class GfxRenderingAPI {
+     virtual void CopyFramebuffer(int fbDstId, int fbSrcId, int srcX0, int srcY0, int srcX1, int srcY1, int dstX0,
+                                  int dstY0, int dstX1, int dstY1) = 0;
+     virtual void ClearFramebuffer(bool color, bool depth) = 0;
++    // HarkinianPad: optional post-processing of the finished game image (tone mapping, bloom,
++    // sharpening, rim light). Backends that don't implement it keep the image unchanged.
++    // IsPostProcessActive() is queried once per frame; when it returns true the interpreter
++    // always renders the game into an offscreen framebuffer so there is something to process.
++    virtual bool IsPostProcessActive() {
++        return false;
++    }
++    // fbId: framebuffer whose command stream produced srcTexture. Returns the texture to show.
++    virtual uintptr_t PostProcessGameFramebuffer(int fbId, uintptr_t srcTexture) {
++        return srcTexture;
++    }
+     virtual void ClearDepthRegion(int x, int y, int w, int h) {
+         // Default: full depth clear. Backends that support scissored depth clears
+         // (e.g. OpenGL) should override for a more precise partial clear.
+diff --git a/include/fast/interpreter.h b/include/fast/interpreter.h
+index 4c6a705..da3d3ac 100644
+--- a/include/fast/interpreter.h
++++ b/include/fast/interpreter.h
+@@ -113,6 +113,7 @@ struct CCFeatures {
+     bool opt_invisible;
+     bool opt_grayscale;
+     bool opt_prim_depth;
++    bool opt_hp_water; // HarkinianPad: animated water surface
+     bool usedTextures[2];
+     bool used_masks[2];
+     bool used_blend[2];
+@@ -136,8 +137,15 @@ class GfxWindowBackend;
+ 
+ constexpr size_t MAX_SEGMENT_POINTERS = 16;
+ constexpr size_t SHADER_ID_SHIFT = 17;
+-constexpr int16_t ShaderIdUnmask(int id) {
+-    return (id >> SHADER_ID_SHIFT) & 0xFFFF;
++// Custom shader ids live in bits 17..30 of shader_id1 (0x3FFF = "no custom shader").
++// Bit 31 is the HarkinianPad "animated water" flag. Everything stays inside the low
++// 32 bits because the backends key their shader caches on (uint64_t, uint32_t).
++constexpr uint64_t SHADER_ID_MASK = 0x3FFF;
++constexpr uint64_t HP_SHADER_OPT_WATER = 1ULL << 31;
++constexpr int16_t ShaderIdUnmask(uint64_t id) {
++    return ((id >> SHADER_ID_SHIFT) & SHADER_ID_MASK) == SHADER_ID_MASK
++               ? (int16_t)-1
++               : (int16_t)((id >> SHADER_ID_SHIFT) & SHADER_ID_MASK);
+ }
+ 
+ struct GfxExecStack {
+@@ -536,6 +544,8 @@ class Interpreter {
+ 
+     bool mFbActive{};
+     bool mRendersToFb{}; // game_renders_to_framebuffer;
++    bool mHPPostActive{};  // HarkinianPad: post-processing on (forces offscreen rendering)
++    bool mHPWaterActive{}; // HarkinianPad: animated water heuristic on
+     std::map<int, FBInfo>::iterator mActiveFrameBuffer;
+     std::map<int, FBInfo> mFrameBuffers;
+ 
+diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
+index 21300c8..a695295 100644
+--- a/src/fast/backends/gfx_metal.cpp
++++ b/src/fast/backends/gfx_metal.cpp
+@@ -34,6 +34,7 @@
+ #include <spdlog/fmt/fmt.h>
+ 
+ #include "fast/backends/gfx_metal_shader.h"
++#include "hp_gfx_shaders.h"
+ 
+ #include "libultraship/libultra/abi.h"
+ #include "ship/Context.h"
+@@ -234,6 +235,16 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+     MTL::VertexDescriptor* vertex_descriptor =
+         gfx_metal_build_shader(buf, numFloats, cc_features, mCurrentFilterMode == FILTER_THREE_POINT);
+ 
++    // HarkinianPad animated water variant (only for the standard Fast3D template).
++    bool hpWater = false;
++    if (cc_features.opt_hp_water && cc_features.usedTextures[0] && cc_features.usedTextures[1] &&
++        cc_features.shader_id == -1) {
++        hpWater = HPInjectWater(buf);
++        if (!hpWater) {
++            SPDLOG_WARN("HarkinianPad water: shader layout not recognised, using the normal shader");
++        }
++    }
++
+     NS::Error* error = nullptr;
+     MTL::Library* library =
+         mDevice->newLibrary(NS::String::string(buf.data(), NS::UTF8StringEncoding), nullptr, &error);
+@@ -279,6 +290,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+     prg->usedTextures[5] = cc_features.used_blend[1];
+     prg->numInputs = cc_features.numInputs;
+     prg->numFloats = numFloats;
++    prg->hpWater = hpWater;
+ 
+     // Prepoluate pipeline state cache with program and available msaa levels
+     for (int i = 0; i < ARRAY_COUNT(mMsaaNumQualityLevels); i++) {
+@@ -547,6 +559,11 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
+         mPrimDepthDirty = false;
+     }
+ 
++    if (mShaderProgram->hpWater) {
++        // Tiny (16 byte) inline constants: time + strength for the water ripples.
++        current_framebuffer.mCommandEncoder->setFragmentBytes(&mHPWaterParams, sizeof(mHPWaterParams), 2);
++    }
++
+     if (current_framebuffer.mLastShaderProgram != mShaderProgram) {
+         current_framebuffer.mLastShaderProgram = mShaderProgram;
+ 
+@@ -580,6 +597,15 @@ void GfxRenderingAPIMetal::StartFrame() {
+ 
+     mCurrentVertexBufferOffset = 0;
+ 
++    // HarkinianPad water animation clock (frame based, loops every 120 s without a visible jump).
++    mHPTime += 1.0f / 60.0f;
++    if (mHPTime >= 120.0f) {
++        mHPTime -= 120.0f;
++    }
++    mHPWaterParams.x = mHPTime;
++    mHPWaterParams.y =
++        Ship::Context::GetRawInstance()->GetConsoleVariables()->GetFloat("gEnhancements.HPGfx.WaterStrength", 1.0f);
++
+     mFrameAutoreleasePool = NS::AutoreleasePool::alloc()->init();
+ }
+ 
+@@ -1288,6 +1314,266 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
+ void GfxRenderingAPIMetal::SetSrgbMode() {
+     mSrgbMode = true;
+ }
++
++// MARK: - HarkinianPad graphics enhancements
++
++// CVars (set from the SoH menu "Enhancements > HarkinianPad Graphics").
++#define HP_GFX_CVAR(name) "gEnhancements.HPGfx." name
++
++GfxRenderingAPIMetal::~GfxRenderingAPIMetal() {
++    HPReleasePostResources();
++}
++
++void GfxRenderingAPIMetal::HPReleasePostResources() {
++    auto rel = [](auto*& obj) {
++        if (obj != nullptr) {
++            obj->release();
++            obj = nullptr;
++        }
++    };
++    rel(mHPOutput);
++    rel(mHPBloomA);
++    rel(mHPBloomB);
++    rel(mHPDummyDepth);
++    rel(mHPPrefilterPSO);
++    rel(mHPBlurPSO);
++    rel(mHPFinalPSO);
++    rel(mHPLinearClamp);
++    rel(mHPLibrary);
++}
++
++bool GfxRenderingAPIMetal::IsPostProcessActive() {
++    if (mHPPostFailed) {
++        return false;
++    }
++    auto cvars = Ship::Context::GetRawInstance()->GetConsoleVariables();
++    return cvars->GetInteger(HP_GFX_CVAR("PostFX"), 0) != 0;
++}
++
++MTL::RenderPipelineState* GfxRenderingAPIMetal::HPMakePipeline(const char* fragmentName, unsigned long pixelFormat) {
++    MTL::Function* vs = mHPLibrary->newFunction(NS::String::string("hpFullscreenVS", NS::UTF8StringEncoding));
++    MTL::Function* fs = mHPLibrary->newFunction(NS::String::string(fragmentName, NS::UTF8StringEncoding));
++    MTL::RenderPipelineState* pso = nullptr;
++    if (vs != nullptr && fs != nullptr) {
++        MTL::RenderPipelineDescriptor* desc = MTL::RenderPipelineDescriptor::alloc()->init();
++        desc->setLabel(NS::String::string(fragmentName, NS::UTF8StringEncoding));
++        desc->setVertexFunction(vs);
++        desc->setFragmentFunction(fs);
++        desc->colorAttachments()->object(0)->setPixelFormat((MTL::PixelFormat)pixelFormat);
++        NS::Error* error = nullptr;
++        pso = mDevice->newRenderPipelineState(desc, &error);
++        if (pso == nullptr) {
++            SPDLOG_ERROR("HarkinianPad PostFX: pipeline {} failed: {}", fragmentName,
++                         error ? error->localizedDescription()->cString(NS::UTF8StringEncoding) : "?");
++        }
++        desc->release();
++    }
++    if (vs != nullptr) {
++        vs->release();
++    }
++    if (fs != nullptr) {
++        fs->release();
++    }
++    return pso;
++}
++
++bool GfxRenderingAPIMetal::HPEnsurePostResources(MTL::Texture* src, bool wantBloom) {
++    // One-time setup: library, sampler, bloom pipelines, dummy depth texture.
++    if (mHPLibrary == nullptr) {
++        NS::Error* error = nullptr;
++        mHPLibrary =
++            mDevice->newLibrary(NS::String::string(kHPPostFxMetalSource, NS::UTF8StringEncoding), nullptr, &error);
++        if (mHPLibrary == nullptr) {
++            SPDLOG_ERROR("HarkinianPad PostFX: shader compile failed, feature disabled: {}",
++                         error ? error->localizedDescription()->cString(NS::UTF8StringEncoding) : "?");
++            mHPPostFailed = true;
++            return false;
++        }
++
++        MTL::SamplerDescriptor* sd = MTL::SamplerDescriptor::alloc()->init();
++        sd->setMinFilter(MTL::SamplerMinMagFilterLinear);
++        sd->setMagFilter(MTL::SamplerMinMagFilterLinear);
++        sd->setSAddressMode(MTL::SamplerAddressModeClampToEdge);
++        sd->setTAddressMode(MTL::SamplerAddressModeClampToEdge);
++        mHPLinearClamp = mDevice->newSamplerState(sd);
++        sd->release();
++
++        mHPPrefilterPSO = HPMakePipeline("hpBloomPrefilterFS", MTL::PixelFormatRGBA16Float);
++        mHPBlurPSO = HPMakePipeline("hpBloomBlurFS", MTL::PixelFormatRGBA16Float);
++
++        MTL::TextureDescriptor* dd =
++            MTL::TextureDescriptor::texture2DDescriptor(MTL::PixelFormatDepth32Float, 1, 1, false);
++        dd->setStorageMode(MTL::StorageModePrivate);
++        dd->setUsage(MTL::TextureUsageShaderRead | MTL::TextureUsageRenderTarget);
++        mHPDummyDepth = mDevice->newTexture(dd);
++
++        if (mHPLinearClamp == nullptr || mHPPrefilterPSO == nullptr || mHPBlurPSO == nullptr ||
++            mHPDummyDepth == nullptr) {
++            mHPPostFailed = true;
++            HPReleasePostResources();
++            return false;
++        }
++    }
++
++    // Final pass pipeline must match the game texture's format (sRGB or not).
++    unsigned long fmt = (unsigned long)src->pixelFormat();
++    if (mHPFinalPSO == nullptr || mHPFinalFormat != fmt) {
++        if (mHPFinalPSO != nullptr) {
++            mHPFinalPSO->release();
++        }
++        mHPFinalPSO = HPMakePipeline("hpPostFinalFS", fmt);
++        mHPFinalFormat = fmt;
++        if (mHPFinalPSO == nullptr) {
++            mHPPostFailed = true;
++            HPReleasePostResources();
++            return false;
++        }
++    }
++
++    const NS::UInteger w = src->width(), h = src->height();
++    auto makeTarget = [this](MTL::Texture*& tex, MTL::PixelFormat format, NS::UInteger tw, NS::UInteger th) {
++        if (tex != nullptr && tex->width() == tw && tex->height() == th && tex->pixelFormat() == format) {
++            return tex != nullptr;
++        }
++        if (tex != nullptr) {
++            tex->release();
++        }
++        MTL::TextureDescriptor* td = MTL::TextureDescriptor::texture2DDescriptor(format, tw, th, false);
++        td->setStorageMode(MTL::StorageModePrivate);
++        td->setUsage(MTL::TextureUsageRenderTarget | MTL::TextureUsageShaderRead);
++        tex = mDevice->newTexture(td);
++        return tex != nullptr;
++    };
++
++    if (!makeTarget(mHPOutput, (MTL::PixelFormat)fmt, w, h)) {
++        return false;
++    }
++    if (wantBloom) {
++        const NS::UInteger bw = std::max<NS::UInteger>(w / 4, 1), bh = std::max<NS::UInteger>(h / 4, 1);
++        if (!makeTarget(mHPBloomA, MTL::PixelFormatRGBA16Float, bw, bh) ||
++            !makeTarget(mHPBloomB, MTL::PixelFormatRGBA16Float, bw, bh)) {
++            return false;
++        }
++    }
++    return true;
++}
++
++// Must match HPPostParams in hp_gfx_shaders.h (all 4-byte fields, float2 aligned to 8).
++struct HPPostParamsCPU {
++    simd::float2 srcTexel;
++    simd::float2 bloomTexel;
++    simd::float2 blurDir;
++    float exposure;
++    float saturation;
++    float vignette;
++    float warmth;
++    float bloomIntensity;
++    float bloomThreshold;
++    float sharpen;
++    float rimStrength;
++    float rimRadius;
++    int32_t flags;
++    int32_t srcIsSrgb;
++    int32_t pad0;
++};
++
++uintptr_t GfxRenderingAPIMetal::PostProcessGameFramebuffer(int fbId, uintptr_t srcTexture) {
++    if (srcTexture == 0 || mHPPostFailed || fbId <= 0 || fbId >= (int)mFramebuffers.size()) {
++        return srcTexture;
++    }
++    FramebufferMetal& fb = mFramebuffers[fbId];
++    if (fb.mCommandBuffer == nullptr) {
++        return srcTexture; // nothing was rendered this frame
++    }
++
++    auto cvars = Ship::Context::GetRawInstance()->GetConsoleVariables();
++    int flags = 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("ToneMap"), 1) ? 1 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("Bloom"), 1) ? 2 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("Sharpen"), 1) ? 4 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("RimLight"), 1) ? 8 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("Grading"), 1) ? 16 : 0;
++    if (flags == 0) {
++        return srcTexture;
++    }
++
++    MTL::Texture* src = reinterpret_cast<MTL::Texture*>(srcTexture);
++    NS::AutoreleasePool* pool = NS::AutoreleasePool::alloc()->init();
++    const bool wantBloom = (flags & 2) != 0;
++    if (!HPEnsurePostResources(src, wantBloom)) {
++        pool->release();
++        return srcTexture;
++    }
++
++    // Depth for the rim light: the game framebuffer's (resolved) depth, if it matches.
++    MTL::Texture* depthTex = fb.mDepthTexture;
++    if (depthTex == nullptr || depthTex->width() != src->width() || depthTex->height() != src->height()) {
++        depthTex = mHPDummyDepth;
++        flags &= ~8;
++    }
++
++    // The game's render encoder for this frame is finished: close it and append our passes to
++    // the same command buffer, so they run right after the game and before the UI samples us.
++    if (!fb.mHasEndedEncoding) {
++        fb.mCommandEncoder->endEncoding();
++        fb.mHasEndedEncoding = true;
++    }
++    MTL::CommandBuffer* cb = fb.mCommandBuffer;
++
++    HPPostParamsCPU p = {};
++    p.srcTexel = { 1.0f / (float)src->width(), 1.0f / (float)src->height() };
++    p.exposure = cvars->GetFloat(HP_GFX_CVAR("Exposure"), 1.0f);
++    p.saturation = cvars->GetFloat(HP_GFX_CVAR("Saturation"), 1.12f);
++    p.vignette = cvars->GetFloat(HP_GFX_CVAR("Vignette"), 0.25f);
++    p.warmth = cvars->GetFloat(HP_GFX_CVAR("Warmth"), 0.3f);
++    p.bloomIntensity = cvars->GetFloat(HP_GFX_CVAR("BloomIntensity"), 0.35f);
++    p.bloomThreshold = cvars->GetFloat(HP_GFX_CVAR("BloomThreshold"), 0.7f);
++    p.sharpen = cvars->GetFloat(HP_GFX_CVAR("SharpenAmount"), 0.5f);
++    p.rimStrength = cvars->GetFloat(HP_GFX_CVAR("RimStrength"), 0.35f);
++    p.rimRadius = std::max(1.0f, (float)src->height() / 540.0f); // ~2 px at 1080p
++    p.flags = flags;
++    p.srcIsSrgb = (src->pixelFormat() == MTL::PixelFormatBGRA8Unorm_sRGB) ? 1 : 0;
++
++    // One full-screen triangle into `target`. DontCare load = no tile memory reload (TBDR).
++    auto runPass = [&](MTL::Texture* target, MTL::RenderPipelineState* pso, MTL::Texture* t0, MTL::Texture* t1,
++                       MTL::Texture* t2, const char* label) {
++        MTL::RenderPassDescriptor* rp = MTL::RenderPassDescriptor::renderPassDescriptor(); // autoreleased
++        auto* ca = rp->colorAttachments()->object(0);
++        ca->setTexture(target);
++        ca->setLoadAction(MTL::LoadActionDontCare);
++        ca->setStoreAction(MTL::StoreActionStore);
++        MTL::RenderCommandEncoder* enc = cb->renderCommandEncoder(rp);
++        enc->setLabel(NS::String::string(label, NS::UTF8StringEncoding));
++        enc->setRenderPipelineState(pso);
++        enc->setFragmentTexture(t0, 0);
++        if (t1 != nullptr) {
++            enc->setFragmentTexture(t1, 1);
++        }
++        if (t2 != nullptr) {
++            enc->setFragmentTexture(t2, 2);
++        }
++        enc->setFragmentSamplerState(mHPLinearClamp, 0);
++        enc->setFragmentBytes(&p, sizeof(p), 0);
++        enc->drawPrimitives(MTL::PrimitiveTypeTriangle, NS::UInteger(0), NS::UInteger(3));
++        enc->endEncoding();
++    };
++
++    MTL::Texture* bloomTex = src; // bound but unused when bloom is off
++    if (wantBloom) {
++        p.bloomTexel = { 1.0f / (float)mHPBloomA->width(), 1.0f / (float)mHPBloomA->height() };
++        runPass(mHPBloomA, mHPPrefilterPSO, src, nullptr, nullptr, "HP Bloom Prefilter");
++        p.blurDir = { 1.0f, 0.0f };
++        runPass(mHPBloomB, mHPBlurPSO, mHPBloomA, nullptr, nullptr, "HP Bloom Blur H");
++        p.blurDir = { 0.0f, 1.0f };
++        runPass(mHPBloomA, mHPBlurPSO, mHPBloomB, nullptr, nullptr, "HP Bloom Blur V");
++        bloomTex = mHPBloomA;
++    }
++    runPass(mHPOutput, mHPFinalPSO, src, bloomTex, depthTex, "HP PostFX Final");
++
++    pool->release();
++    return reinterpret_cast<uintptr_t>(mHPOutput);
++}
++
+ } // namespace Fast
+ 
+ bool Metal_IsSupported() {
+diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
+new file mode 100644
+index 0000000..64ab84d
+--- /dev/null
++++ b/src/fast/backends/hp_gfx_shaders.h
+@@ -0,0 +1,272 @@
++// HarkinianPad graphics enhancements: Metal shader sources.
++//
++// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
++// compile them offline with `xcrun metal` as a sanity check.
++//
++// Design notes (Apple A-series, tile-based deferred renderer):
++//  * Every pass is a single full-screen triangle with LoadAction DontCare, so the GPU never
++//    has to load the previous contents of the target from memory.
++//  * Bloom runs at 1/4 resolution (1/16 of the pixels): prefilter + separable blur = 3 tiny
++//    passes. Everything else (sharpening, rim light, bloom composite, tone mapping, grading)
++//    happens in ONE full-resolution pass.
++//  * Colour math uses `half` (16-bit). Texture coordinates stay `float` for precision.
++#pragma once
++
++#include <cstring>
++#include <string>
++
++namespace Fast {
++
++static const char* kHPPostFxMetalSource = R"MSL(
++#include <metal_stdlib>
++using namespace metal;
++
++struct HPPostParams {
++    float2 srcTexel;       // 1 / source size
++    float2 bloomTexel;     // 1 / bloom size
++    float2 blurDir;        // (1,0) or (0,1) for the blur passes
++    float  exposure;       // tone mapping exposure (1 = neutral white point)
++    float  saturation;     // 1 = unchanged
++    float  vignette;       // 0..1
++    float  warmth;         // -1..1, 0 = neutral
++    float  bloomIntensity; // 0..2
++    float  bloomThreshold; // 0..1
++    float  sharpen;        // 0..1 (CAS style)
++    float  rimStrength;    // 0..1
++    float  rimRadius;      // in source pixels
++    int    flags;          // bit0 tonemap, bit1 bloom, bit2 sharpen, bit3 rim, bit4 grading
++    int    srcIsSrgb;      // 1 if the source texture is an _sRGB format (hardware decodes it)
++    int    pad0;
++};
++
++#define HP_TONEMAP 1
++#define HP_BLOOM   2
++#define HP_SHARPEN 4
++#define HP_RIM     8
++#define HP_GRADING 16
++
++struct HPVOut {
++    float4 pos [[position]];
++    float2 uv;
++};
++
++// Full-screen triangle generated from the vertex id: no vertex buffer needed.
++vertex HPVOut hpFullscreenVS(uint vid [[vertex_id]]) {
++    float2 p = float2(float((vid << 1) & 2), float(vid & 2));
++    HPVOut o;
++    o.pos = float4(p * 2.0 - 1.0, 0.0, 1.0);
++    o.uv = float2(p.x, 1.0 - p.y);
++    return o;
++}
++
++// Cheap gamma 2.2 approximation (only used when the texture is not an sRGB format).
++static inline half3 hpToLinear(half3 c, int srgb) {
++    return srgb ? c : c * c * (c * half(0.2) + half(0.8));
++}
++static inline half3 hpToGamma(half3 c, int srgb) {
++    return srgb ? c : sqrt(max(c, half3(0.0)));
++}
++
++static inline half hpLuma(half3 c) {
++    return dot(c, half3(0.2126h, 0.7152h, 0.0722h));
++}
++
++// --- Bloom 1: downsample to 1/4 + soft threshold -------------------------------------------
++// Four bilinear taps placed between texels average a 4x4 block of the source.
++fragment half4 hpBloomPrefilterFS(HPVOut in [[stage_in]],
++                                  texture2d<half> src [[texture(0)]],
++                                  sampler smp [[sampler(0)]],
++                                  constant HPPostParams& p [[buffer(0)]]) {
++    float2 o = p.srcTexel;
++    half3 c = src.sample(smp, in.uv + float2(-o.x, -o.y)).rgb;
++    c += src.sample(smp, in.uv + float2( o.x, -o.y)).rgb;
++    c += src.sample(smp, in.uv + float2(-o.x,  o.y)).rgb;
++    c += src.sample(smp, in.uv + float2( o.x,  o.y)).rgb;
++    c = hpToLinear(c * half(0.25), p.srcIsSrgb);
++
++    // Soft knee threshold: only the bright parts glow (fire, sun, magic, lamps...).
++    half thr = half(p.bloomThreshold);
++    half knee = max(thr * half(0.5), half(1e-3));
++    half br = max(c.r, max(c.g, c.b));
++    half soft = clamp(br - thr + knee, half(0.0), half(2.0) * knee);
++    soft = soft * soft / (half(4.0) * knee + half(1e-4));
++    half contrib = max(soft, br - thr) / max(br, half(1e-4));
++    return half4(c * contrib, 1.0h);
++}
++
++// --- Bloom 2/3: separable 9-tap Gaussian using 5 bilinear fetches ---------------------------
++fragment half4 hpBloomBlurFS(HPVOut in [[stage_in]],
++                             texture2d<half> src [[texture(0)]],
++                             sampler smp [[sampler(0)]],
++                             constant HPPostParams& p [[buffer(0)]]) {
++    float2 d = p.blurDir * p.bloomTexel;
++    half3 c = src.sample(smp, in.uv).rgb * half(0.2270270);
++    c += src.sample(smp, in.uv + d * 1.3846154).rgb * half(0.3162162);
++    c += src.sample(smp, in.uv - d * 1.3846154).rgb * half(0.3162162);
++    c += src.sample(smp, in.uv + d * 3.2307692).rgb * half(0.0702703);
++    c += src.sample(smp, in.uv - d * 3.2307692).rgb * half(0.0702703);
++    return half4(c, 1.0h);
++}
++
++// ACES filmic curve (Krzysztof Narkowicz fit).
++static inline half3 hpAces(half3 x) {
++    return saturate((x * (half(2.51) * x + half(0.03))) / (x * (half(2.43) * x + half(0.59)) + half(0.14)));
++}
++
++// --- Final pass: sharpen + rim + bloom + ACES + grading, all in one go ---------------------
++fragment half4 hpPostFinalFS(HPVOut in [[stage_in]],
++                             texture2d<half> src [[texture(0)]],
++                             texture2d<half> bloom [[texture(1)]],
++                             depth2d<float> depth [[texture(2)]],
++                             sampler smp [[sampler(0)]],
++                             constant HPPostParams& p [[buffer(0)]]) {
++    float2 uv = in.uv;
++    half3 c = src.sample(smp, uv).rgb;
++
++    // 1) Contrast Adaptive Sharpening (AMD CAS, "lite" 5-tap cross version).
++    if (p.flags & HP_SHARPEN) {
++        float2 t = p.srcTexel;
++        half3 n = src.sample(smp, uv + float2(0.0, -t.y)).rgb;
++        half3 s = src.sample(smp, uv + float2(0.0, t.y)).rgb;
++        half3 e = src.sample(smp, uv + float2(t.x, 0.0)).rgb;
++        half3 w = src.sample(smp, uv + float2(-t.x, 0.0)).rgb;
++        half3 mn = min(c, min(min(n, s), min(e, w)));
++        half3 mx = max(c, max(max(n, s), max(e, w)));
++        // Less sharpening where local contrast is already high -> no halos.
++        half3 amp = sqrt(saturate(min(mn, half3(1.0) - mx) / max(mx, half3(1e-3))));
++        half peak = -half(1.0) / mix(half(8.0), half(5.0), half(p.sharpen));
++        half3 wgt = amp * peak;
++        c = saturate((c + (n + s + e + w) * wgt) / (half3(1.0) + half(4.0) * wgt));
++    }
++
++    c = hpToLinear(c, p.srcIsSrgb);
++
++    // 2) Screen-space rim light from the depth buffer: a pixel whose neighbours are much
++    //    farther away sits on a silhouette (Link, enemies, NPCs, props). Brighten that edge
++    //    like a back light. Ratio of linearised depths keeps it scale independent.
++    if (p.flags & HP_RIM) {
++        // Depth32Float is not filterable on iOS: read exact texels instead of sampling.
++        int2 dmax = int2(depth.get_width(), depth.get_height()) - 1;
++        int2 pc = clamp(int2(uv * float2(dmax + 1)), int2(0), dmax);
++        int rr = max(int(p.rimRadius + 0.5), 1);
++        float dc = depth.read(uint2(pc));
++        if (dc < 0.99999) {
++            float dn = max(max(depth.read(uint2(clamp(pc + int2(rr, 0), int2(0), dmax))),
++                               depth.read(uint2(clamp(pc - int2(rr, 0), int2(0), dmax)))),
++                           max(depth.read(uint2(clamp(pc + int2(0, rr), int2(0), dmax))),
++                               depth.read(uint2(clamp(pc - int2(0, rr), int2(0), dmax)))));
++            float ratio = (1.0 - dc) / max(1.0 - dn, 1e-6); // = far distance / near distance
++            half edge = half(saturate((ratio - 1.3) * 1.5));
++            half3 rimColor = half3(1.0h, 0.93h, 0.80h);
++            c += rimColor * edge * half(p.rimStrength) * (half(0.35) + hpLuma(c));
++        }
++    }
++
++    // 3) Bloom composite (linear light, additive).
++    if (p.flags & HP_BLOOM) {
++        c += bloom.sample(smp, uv).rgb * half(p.bloomIntensity);
++    }
++
++    // 4) Filmic tone mapping. Exposure 0.5 keeps mid grey (0.18) where it was and maps
++    //    white to white, so the picture gets the ACES toe/shoulder without getting darker.
++    if (p.flags & HP_TONEMAP) {
++        const half kWhite = half(0.6163); // hpAces(0.5)
++        c = hpAces(c * half(0.5 * p.exposure)) / kWhite;
++    }
++
++    // 5) Colour grading: saturation, warmth, vignette.
++    if (p.flags & HP_GRADING) {
++        half l = hpLuma(c);
++        c = max(mix(half3(l), c, half(p.saturation)), half3(0.0));
++        half w = half(p.warmth) * half(0.06);
++        c *= half3(1.0h + w, 1.0h, 1.0h - w);
++        float2 v = (uv - 0.5) * float2(1.0, 0.8);
++        half vig = half(1.0 - p.vignette * smoothstep(0.25, 0.75, length(v) * 1.15));
++        c *= vig;
++    }
++
++    return half4(hpToGamma(saturate(c), p.srcIsSrgb), 1.0h);
++}
++)MSL";
++
++// ------------------------------------------------------------------------------------------
++// Animated water: these snippets are spliced into the shader generated for draws flagged
++// HP_SHADER_OPT_WATER (see HPInjectWater in gfx_metal.cpp).
++// ------------------------------------------------------------------------------------------
++
++// Helpers placed before the fragment function.
++static const char* kHPWaterHelpers = R"MSL(
++// HarkinianPad water: multi-layer sinusoidal UV distortion + fake specular glints.
++// Frequencies are whole multiples of 2*PI per texture repeat so tiled water stays seamless;
++// time speeds are whole multiples of the 120 s loop so the animation never jumps.
++static inline float2 hpWaterOffset(float2 uv, float ph, float amt) {
++    const float TAU = 6.2831853;
++    float2 o;
++    o.x = sin(uv.y * TAU * 2.0 + ph * 37.0) * 0.010 + sin((uv.x + uv.y) * TAU * 5.0 - ph * 61.0) * 0.004;
++    o.y = cos(uv.x * TAU * 2.0 + ph * 29.0) * 0.010 + sin((uv.x - uv.y) * TAU * 4.0 + ph * 53.0) * 0.004;
++    return o * amt;
++}
++static inline half hpWaterSpec(float2 uv, float ph) {
++    const float TAU = 6.2831853;
++    float w = sin(uv.x * TAU * 3.0 + ph * 41.0) * sin(uv.y * TAU * 3.0 - ph * 33.0) +
++              0.5 * sin((uv.x + uv.y) * TAU * 7.0 + ph * 71.0);
++    half h = half(saturate(w * 0.5 + 0.30));
++    h = h * h;
++    h = h * h;
++    return h * h; // ^8: small sharp highlights
++}
++
++)MSL";
++
++// Extra fragment argument (time / strength), bound at buffer index 2.
++static const char* kHPWaterArgument = "\n    , constant float4 &hpWaterParams [[buffer(2)]]";
++
++// First lines of the fragment body: distort both texture layers in opposite directions.
++static const char* kHPWaterBodyStart = R"MSL(
++    // HarkinianPad water
++    float hpPh = hpWaterParams.x * (6.2831853 / 120.0);
++    float2 hpBaseUV = in.texCoord0;
++    in.texCoord0 += hpWaterOffset(in.texCoord0, hpPh, hpWaterParams.y);
++    in.texCoord1 += hpWaterOffset(in.texCoord1 + float2(0.37, 0.61), -hpPh, hpWaterParams.y);
++)MSL";
++
++// After the combiner result is clamped: add the glints.
++static const char* kHPWaterSpecular = R"MSL(
++    {
++        half hpSpec = hpWaterSpec(hpBaseUV, hpPh) * half(0.45 * hpWaterParams.y);
++        texel.xyz = clamp(texel.xyz + float(hpSpec), 0.0, 1.0);
++    }
++)MSL";
++
++// Splices the animated water code into a generated Fast3D fragment shader. Every anchor must
++// be found exactly once; otherwise the shader is left untouched (the draw just looks vanilla).
++static inline bool HPInjectWater(std::string& src) {
++    static const char* kFragDecl = "fragment FragOut fragmentShader(";
++    static const char* kDrawArg = "constant DrawUniforms &drawUniforms [[buffer(1)]]";
++    static const char* kClamp = "texel = clamp(texel, 0.0, 1.0);";
++
++    auto once = [&src](const char* needle) {
++        size_t pos = src.find(needle);
++        return (pos != std::string::npos && src.find(needle, pos + 1) == std::string::npos) ? pos : std::string::npos;
++    };
++    size_t fragPos = once(kFragDecl);
++    size_t argPos = once(kDrawArg);
++    size_t clampPos = once(kClamp);
++    if (fragPos == std::string::npos || argPos == std::string::npos || clampPos == std::string::npos ||
++        argPos < fragPos || clampPos < argPos) {
++        return false;
++    }
++    size_t bodyPos = src.find(") {", argPos);
++    if (bodyPos == std::string::npos || bodyPos > clampPos) {
++        return false;
++    }
++
++    // Insert from the back so earlier offsets stay valid.
++    src.insert(clampPos + strlen(kClamp), kHPWaterSpecular);
++    src.insert(bodyPos + 3, kHPWaterBodyStart);
++    src.insert(argPos + strlen(kDrawArg), kHPWaterArgument);
++    src.insert(fragPos, kHPWaterHelpers);
++    return true;
++}
++
++} // namespace Fast
+diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
+index 730b6f2..dfd80d0 100644
+--- a/src/fast/interpreter.cpp
++++ b/src/fast/interpreter.cpp
+@@ -1917,9 +1917,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+     }
+ 
+     if (!mShaderStack.empty()) {
+-        cc_options |= (mShaderStack.top() << SHADER_ID_SHIFT);
++        cc_options |= ((uint64_t)mShaderStack.top() & SHADER_ID_MASK) << SHADER_ID_SHIFT;
+     } else {
+-        cc_options |= -1 << SHADER_ID_SHIFT;
++        cc_options |= SHADER_ID_MASK << SHADER_ID_SHIFT;
+     }
+ 
+     if (mRdp->loaded_texture[0].masked) {
+@@ -1941,6 +1941,15 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
+ 
+     ColorCombiner* comb = LookupOrCreateColorCombiner(key);
+ 
++    // HarkinianPad animated water. OoT draws its water as translucent, unlit, two-cycle surfaces
++    // that blend two (scrolling) textures and don't write depth. Those draws get a shader variant
++    // with UV ripples and a fake specular glint. Only active when the option is on.
++    if (mHPWaterActive && use_alpha && use_2cyc && !invisible && depth_test && !depth_mask && !zmode_decal &&
++        !(mRsp->geometry_mode & G_LIGHTING) && comb->usedTextures[0] && comb->usedTextures[1]) {
++        key.options |= HP_SHADER_OPT_WATER;
++        comb = LookupOrCreateColorCombiner(key);
++    }
++
+     uint32_t tm = 0;
+     uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];
+     uint32_t effective_tile[2];
+@@ -5080,7 +5089,15 @@ void Interpreter::StartFrame() {
+ 
+     mPrvDimensions = mCurDimensions;
+     mPrevNativeDimensions = mNativeDimensions;
+-    if (!ViewportMatchesRendererResolution() || mMsaaLevel > 1) {
++
++    // HarkinianPad graphics options, read once per frame.
++    mHPPostActive = mRapi->IsPostProcessActive();
++    {
++        auto cvars = Ship::Context::GetRawInstance()->GetConsoleVariables();
++        mHPWaterActive = cvars->GetInteger("gEnhancements.HPGfx.Water", 0) != 0;
++    }
++
++    if (!ViewportMatchesRendererResolution() || mMsaaLevel > 1 || mHPPostActive) {
+         mRendersToFb = true;
+         if (!ViewportMatchesRendererResolution()) {
+             mRapi->UpdateFramebufferParameters(mGameFb, mCurDimensions.width, mCurDimensions.height, mMsaaLevel, true,
+@@ -5094,6 +5111,10 @@ void Interpreter::StartFrame() {
+         if (mMsaaLevel > 1 && !ViewportMatchesRendererResolution()) {
+             mRapi->UpdateFramebufferParameters(mGameFbMsaaResolved, mCurDimensions.width, mCurDimensions.height, 1,
+                                                false, false, false, false);
++        } else if (mMsaaLevel > 1 && mHPPostActive) {
++            // Post-processing needs the resolved image in a texture, not straight on screen.
++            mRapi->UpdateFramebufferParameters(mGameFbMsaaResolved, mGfxCurrentWindowDimensions.width,
++                                               mGfxCurrentWindowDimensions.height, 1, false, false, false, false);
+         }
+     } else {
+         mRendersToFb = false;
+@@ -5191,7 +5212,7 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
+         mRapi->StartDrawToFramebuffer(0, 1);
+         mRapi->ClearFramebuffer(true, true);
+         if (mMsaaLevel > 1) {
+-            if (!ViewportMatchesRendererResolution()) {
++            if (!ViewportMatchesRendererResolution() || mHPPostActive) {
+                 mRapi->ResolveMSAAColorBuffer(mGameFbMsaaResolved, mGameFb);
+                 mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFbMsaaResolved);
+             } else {
+@@ -5200,6 +5221,10 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
+         } else {
+             mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
+         }
++        // HarkinianPad: tone mapping / bloom / sharpening / rim light on the finished image.
++        if (mHPPostActive && mGfxFrameBuffer != 0) {
++            mGfxFrameBuffer = mRapi->PostProcessGameFramebuffer(mGameFb, mGfxFrameBuffer);
++        }
+     } else if (mFbActive) {
+         // Failsafe reset to main framebuffer to prevent softlocking the renderer
+         mFbActive = 0;
+@@ -5426,6 +5451,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
+     cc_features->opt_invisible = (shader_id1 & SHADER_OPT(INVISIBLE)) != 0;
+     cc_features->opt_grayscale = (shader_id1 & SHADER_OPT(GRAYSCALE)) != 0;
+     cc_features->opt_prim_depth = (shader_id1 & SHADER_OPT(PRIM_DEPTH)) != 0;
++    cc_features->opt_hp_water = (shader_id1 & Fast::HP_SHADER_OPT_WATER) != 0;
+ 
+     cc_features->clamp[0][0] = shader_id1 & SHADER_OPT(TEXEL0_CLAMP_S);
+     cc_features->clamp[0][1] = shader_id1 & SHADER_OPT(TEXEL0_CLAMP_T);

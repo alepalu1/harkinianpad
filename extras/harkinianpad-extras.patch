@@ -1607,7 +1607,7 @@ index 5b55b033..cefffdea 100644
      if (sectionID >= sectionIndex) {
          SPDLOG_ERROR("SaveSection: Section ID not registered.");
 diff --git a/soh/soh/SohGui/SohMenuEnhancements.cpp b/soh/soh/SohGui/SohMenuEnhancements.cpp
-index 759e0605..69ba4dcd 100644
+index 759e0605..bda501b1 100644
 --- a/soh/soh/SohGui/SohMenuEnhancements.cpp
 +++ b/soh/soh/SohGui/SohMenuEnhancements.cpp
 @@ -14,6 +14,7 @@
@@ -1632,7 +1632,7 @@ index 759e0605..69ba4dcd 100644
  static const std::map<int32_t, const char*> dekuStickCheat = {
      { DEKU_STICK_NORMAL, "Normal" },
      { DEKU_STICK_UNBREAKABLE, "Unbreakable" },
-@@ -338,6 +346,177 @@ void SohMenu::AddMenuEnhancements() {
+@@ -338,6 +346,250 @@ void SohMenu::AddMenuEnhancements() {
          .CVar(CVAR_ENHANCEMENT("ReworkedTargeting.Btn"))
          .Options(BtnSelectorOptions().Tooltip("Buttons to activate target switching."));
  
@@ -1772,6 +1772,79 @@ index 759e0605..69ba4dcd 100644
 +            .PreFunc([bossIndex](WidgetInfo& info) { info.isHidden = !HPRematch_Available(bossIndex); })
 +            .Callback([bossIndex](WidgetInfo& info) { HPRematch_Request(bossIndex); });
 +    }
++
++    // HarkinianPad graphics (Metal backend: iPad / Mac). Everything off until the master switch is on.
++    AddWidget(path, "HarkinianPad Graphics", WIDGET_SEPARATOR_TEXT);
++    auto hpPostHidden = [](WidgetInfo& info) {
++        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0;
++    };
++    AddWidget(path, "Enhanced Graphics (Post-processing)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.PostFX"))
++        .Options(CheckboxOptions().Tooltip("Master switch for the effects below (Metal only: iPad and Mac).\n"
++                                           "One extra full-screen pass + a small 1/4-size bloom.\n"
++                                           "If the game ever stutters, turn off Bloom first."));
++    AddWidget(path, "Filmic Tone Mapping (ACES)", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.ToneMap"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Cinema-like contrast: deeper shadows, softer highlights."));
++    AddWidget(path, "Exposure: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Exposure"))
++        .Options(FloatSliderOptions().Min(0.6f).Max(1.6f).DefaultValue(1.0f).Format("%.2f"));
++    AddWidget(path, "Color Grading", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Grading"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Saturation, warm tint and a soft vignette."));
++    AddWidget(path, "Saturation: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Saturation"))
++        .Options(FloatSliderOptions().Min(0.5f).Max(1.6f).DefaultValue(1.12f).Format("%.2f"));
++    AddWidget(path, "Warmth: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Warmth"))
++        .Options(FloatSliderOptions().Min(-1.0f).Max(1.0f).DefaultValue(0.3f).Format("%.2f"));
++    AddWidget(path, "Vignette: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Vignette"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(0.8f).DefaultValue(0.25f).Format("%.2f"));
++    AddWidget(path, "Bloom (Glow)", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Bloom"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Bright things (fire, sun, magic) glow softly."));
++    AddWidget(path, "Bloom Intensity: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.BloomIntensity"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.5f).DefaultValue(0.35f).Format("%.2f"));
++    AddWidget(path, "Bloom Threshold: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.BloomThreshold"))
++        .Options(FloatSliderOptions().Min(0.3f).Max(1.0f).DefaultValue(0.7f).Format("%.2f").Tooltip(
++            "Lower = more things glow."));
++    AddWidget(path, "Sharpening (CAS)", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Sharpen"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Crisper textures without halos."));
++    AddWidget(path, "Sharpening Amount: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.SharpenAmount"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.5f).Format("%.2f"));
++    AddWidget(path, "Rim Light", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.RimLight"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "A soft light on the outline of characters and objects, computed per pixel from depth."));
++    AddWidget(path, "Rim Light Strength: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.RimStrength"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.35f).Format("%.2f"));
++    AddWidget(path, "Animated Water (experimental)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Water"))
++        .Options(CheckboxOptions().Tooltip("Rippling water with small light glints (Metal only).\n"
++                                           "Detected automatically: may also touch a few other see-through effects."));
++    AddWidget(path, "Water Strength: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.Water"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPGfx.WaterStrength"))
++        .Options(FloatSliderOptions().Min(0.2f).Max(2.0f).DefaultValue(1.0f).Format("%.2f"));
 +    AddWidget(path, "Epona Boost+", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPEpona.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("More carrots for Epona and a longer sprint after each carrot."));
