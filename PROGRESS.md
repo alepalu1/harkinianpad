@@ -48,3 +48,10 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Postura anche per i nemici normali (barra sopra la testa, stile Sekiro); servono ~3 parate (nemici) / ~5 (boss), recupera dopo 2 s.
 - HUD moderno (HPHud.Style, default Moderno): barra vita/magia/rupie in ImGui, originali nascosti; menu con angoli arrotondati.
 - Voci dei menu a tendina tradotte.
+
+## HUD v2 (stile 3DS/TotK) - integrato, non testato in gioco
+- Ogni pezzo Originale/Moderno dal menu Extra > HUD: cuori, magia, rupie+chiavi, tasti B/C con icone oggetti; tema menu; scritta parata.
+- Disegnato in una finestra ImGui trasparente sopra "Main Game" (prima era dietro al gioco e non si vedeva).
+- iPad: i tasti seguono la disposizione touch (HarkinianPad_GetNativeHudButtonCenter). A e C-Su restano originali.
+- Parata perfetta: anello + raggi sul punto del colpo, scritta PARATA PERFETTA, lampo.
+- Build bloccate: GitHub Actions non parte per problema di pagamento/limite di spesa sull'account.
