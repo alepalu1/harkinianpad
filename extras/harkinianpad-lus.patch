@@ -1,8 +1,16 @@
 diff --git a/include/fast/backends/gfx_metal.h b/include/fast/backends/gfx_metal.h
-index 1d45210..c6d8fd2 100644
+index 1d45210..3f6b90a 100644
 --- a/include/fast/backends/gfx_metal.h
 +++ b/include/fast/backends/gfx_metal.h
-@@ -65,6 +65,7 @@ struct ShaderProgramMetal {
+@@ -31,6 +31,7 @@ class Buffer;
+ class RenderPipelineState;
+ class ComputePipelineState;
+ class CommandQueue;
++class Library;
+ class Viewport;
+ } // namespace MTL
+ 
+@@ -65,6 +66,7 @@ struct ShaderProgramMetal {
      uint8_t numFloats;
      bool usedTextures[SHADER_MAX_TEXTURES];
      bool markedForDeletion = false;
@@ -10,7 +18,7 @@ index 1d45210..c6d8fd2 100644
  
      // hashed by msaa_level
      MTL::RenderPipelineState* pipeline_state_variants[9];
-@@ -128,7 +129,7 @@ struct CoordUniforms {
+@@ -128,7 +130,7 @@ struct CoordUniforms {
  
  class GfxRenderingAPIMetal final : public GfxRenderingAPI {
    public:
@@ -19,7 +27,7 @@ index 1d45210..c6d8fd2 100644
      const char* GetName() override;
      int GetMaxTextureSize() override;
      GfxClipParameters GetClipParameters() override;
-@@ -173,6 +174,8 @@ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
+@@ -173,6 +175,8 @@ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
      FilteringMode GetTextureFilter() override;
      void SetSrgbMode() override;
      ImTextureID GetTextureById(int id) override;
@@ -28,7 +36,7 @@ index 1d45210..c6d8fd2 100644
  
      void NewFrame();
      void SetupFloatingFrame();
-@@ -236,6 +239,25 @@ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
+@@ -236,6 +240,25 @@ class GfxRenderingAPIMetal final : public GfxRenderingAPI {
      FilteringMode mCurrentFilterMode = FILTER_THREE_POINT;
  
      bool mNonUniformThreadgroupSupported;
@@ -50,7 +58,7 @@ index 1d45210..c6d8fd2 100644
 +    MTL::Texture* mHPBloomB = nullptr;
 +    MTL::Texture* mHPDummyDepth = nullptr;
 +    float mHPTime = 0.0f; // seconds, loops every 120 s (used by the water shader)
-+    simd::float4 mHPWaterParams = { 0.0f, 1.0f, 0.0f, 0.0f };
++    simd::float4 mHPWaterParams = simd_make_float4(0.0f, 1.0f, 0.0f, 0.0f);
  };
  
  } // namespace Fast
@@ -116,7 +124,7 @@ index 4c6a705..da3d3ac 100644
      std::map<int, FBInfo> mFrameBuffers;
  
 diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
-index 21300c8..a695295 100644
+index 21300c8..844c62b 100644
 --- a/src/fast/backends/gfx_metal.cpp
 +++ b/src/fast/backends/gfx_metal.cpp
 @@ -34,6 +34,7 @@
@@ -391,7 +399,7 @@ index 21300c8..a695295 100644
 +    MTL::CommandBuffer* cb = fb.mCommandBuffer;
 +
 +    HPPostParamsCPU p = {};
-+    p.srcTexel = { 1.0f / (float)src->width(), 1.0f / (float)src->height() };
++    p.srcTexel = simd_make_float2(1.0f / (float)src->width(), 1.0f / (float)src->height());
 +    p.exposure = cvars->GetFloat(HP_GFX_CVAR("Exposure"), 1.0f);
 +    p.saturation = cvars->GetFloat(HP_GFX_CVAR("Saturation"), 1.12f);
 +    p.vignette = cvars->GetFloat(HP_GFX_CVAR("Vignette"), 0.25f);
@@ -430,11 +438,11 @@ index 21300c8..a695295 100644
 +
 +    MTL::Texture* bloomTex = src; // bound but unused when bloom is off
 +    if (wantBloom) {
-+        p.bloomTexel = { 1.0f / (float)mHPBloomA->width(), 1.0f / (float)mHPBloomA->height() };
++        p.bloomTexel = simd_make_float2(1.0f / (float)mHPBloomA->width(), 1.0f / (float)mHPBloomA->height());
 +        runPass(mHPBloomA, mHPPrefilterPSO, src, nullptr, nullptr, "HP Bloom Prefilter");
-+        p.blurDir = { 1.0f, 0.0f };
++        p.blurDir = simd_make_float2(1.0f, 0.0f);
 +        runPass(mHPBloomB, mHPBlurPSO, mHPBloomA, nullptr, nullptr, "HP Bloom Blur H");
-+        p.blurDir = { 0.0f, 1.0f };
++        p.blurDir = simd_make_float2(0.0f, 1.0f);
 +        runPass(mHPBloomA, mHPBlurPSO, mHPBloomB, nullptr, nullptr, "HP Bloom Blur V");
 +        bloomTex = mHPBloomA;
 +    }

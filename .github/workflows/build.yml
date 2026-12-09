@@ -44,7 +44,7 @@ jobs:
       EXTRAS_SHA256: 4b3974b9d466a4e49100c2e13fdf4a4878590d0ad811e3ae73d4af322cf8bcd2
       # Patch grafica per libultraship (shader Metal HarkinianPad).
       LUS_PATCH: extras/harkinianpad-lus.patch
-      LUS_SHA256: f9dbcba09b1514129b936cece7c275ad3d210a4ba1481fe08b70951a5904d396
+      LUS_SHA256: 26efe72d3d71fe6991bafee2f342689fcd455b3a0bc941fd1bbb2efeb865b3a6
 
     steps:
       - name: Checkout (no credenziali persistenti)
