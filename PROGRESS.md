@@ -36,3 +36,9 @@ Gruppo 0B passo 1 (solo indagine sull'italianizzazione) oppure Gruppo 1: mostrar
 - F Schivata perfetta con rallentatore (HPDodgeSlow.Enabled).
 - NON fatti: G4 UI, G5 mappa dungeon, E modalita' foto, cinematiche per-boss, G0B traduzione di tutti i menu SoH.
 Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
+
+## Aggiornamento: Souls personalizzabile + postura boss
+- Rimossa la schivata con rallentatore.
+- Souls: ogni parte regolabile (danni, cuori, bottino, nemici/boss veloci, vita nemici, i-frame).
+- Postura stile Sekiro (HPPosture.*): parate/colpi riempiono la barra, rotta = stordimento + colpo mortale; barra mostrata nella barra del boss; barre cinema a inizio scontro.
+- Ancora NON fatti: G4 UI, G5 mappa dungeon, G0B traduzione completa, modalita' foto, attacchi unici per boss.

@@ -34,16 +34,17 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..2593b515
+index 00000000..d9b0f68e
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,684 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
 +#include <cmath>
 +#include <cstring>
 +#include <string>
++#include <unordered_map>
 +#include <imgui.h>
 +#include <libultraship/bridge/consolevariablebridge.h>
 +
@@ -102,6 +103,73 @@ index 00000000..2593b515
 +u32 sGuardStart = 0;
 +bool sWasShielding = false;
 +u32 sRiposteUntil = 0;
++
++// Postura (stile Sekiro): ogni nemico ha una barra che si riempie con parate e colpi.
++// Piena = nemico stordito e il colpo successivo e' un "colpo mortale" con danno extra.
++struct Posture {
++    float value = 0.0f;
++    u32 lastGain = 0;
++    u32 brokenUntil = 0;
++};
++std::unordered_map<Actor*, Posture> sPosture;
++
++bool PostureOn() {
++    return CVarGetInteger(HPC("HPPosture.Enabled"), 0) != 0;
++}
++
++Posture* PostureFor(Actor* a) {
++    return &sPosture[a];
++}
++
++bool PostureBroken(PlayState* play, Actor* a) {
++    auto it = sPosture.find(a);
++    return it != sPosture.end() && play->gameplayFrames < it->second.brokenUntil;
++}
++
++// Aggiunge postura; ritorna true se la barra si e' rotta adesso.
++bool AddPosture(PlayState* play, Actor* a, float amount) {
++    if (!PostureOn() || PostureBroken(play, a)) {
++        return false;
++    }
++    Posture* p = PostureFor(a);
++    p->value += amount;
++    p->lastGain = play->gameplayFrames;
++    if (p->value < 100.0f) {
++        return false;
++    }
++    p->value = 0.0f;
++    const bool boss = a->category == ACTORCAT_BOSS;
++    const int secs = CVarGetInteger(HPC("HPPosture.StunSeconds"), 3);
++    const int frames = secs * 20;
++    p->brokenUntil = play->gameplayFrames + frames;
++    a->freezeTimer = std::max<s16>(a->freezeTimer, static_cast<s16>(boss ? frames * 2 / 3 : frames));
++    Actor_SetColorFilter(a, 0x4000, 255, 0, frames);
++    Vec3f pos = a->world.pos;
++    pos.y += 40.0f;
++    HP_SpawnHitSparkles(play, &pos);
++    HP_SpawnHitSparkles(play, &pos);
++    HPFx_ImpactShake(play, 3, 10);
++    Audio_PlaySfxGeneral(NA_SE_IT_HAMMER_HIT, &a->projectedPos, 4, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++    sRiposteUntil = play->gameplayFrames + frames;
++    return true;
++}
++
++void PosturePrune(PlayState* play) {
++    for (auto it = sPosture.begin(); it != sPosture.end();) {
++        Actor* a = it->first;
++        Posture& p = it->second;
++        if (!ActorStillExists(play, a)) {
++            it = sPosture.erase(it);
++            continue;
++        }
++        // Recupera lentamente se per 3 secondi non succede nulla.
++        if (play->gameplayFrames > p.lastGain + 60 && p.value > 0.0f) {
++            p.value = std::max(0.0f, p.value - 1.0f);
++        }
++        ++it;
++    }
++}
 +
 +int ParryWindowFrames() {
 +    switch (CVarGetInteger(HPC("HPParry.Window"), 1)) {
@@ -212,6 +280,7 @@ index 00000000..2593b515
 +    { CVAR_ENHANCEMENT("NoHeartDrops"), 1 },   // niente cuori dai nemici e dai vasi
 +    { CVAR_ENHANCEMENT("NoRandomDrops"), 1 },  // niente bottino casuale
 +    { CVAR_ENHANCEMENT("HyperEnemies"), 1 },   // nemici piu' veloci e aggressivi
++    { CVAR_ENHANCEMENT("HyperBosses"), 0 },    // boss piu' veloci (spento di base, si accende dal menu)
 +};
 +constexpr int kSoulsCount = sizeof(kSoulsPreset) / sizeof(kSoulsPreset[0]);
 +
@@ -403,8 +472,9 @@ index 00000000..2593b515
 +
 +    if (CVarGetInteger(HPC("HPSouls.Enabled"), 0) && CVarGetInteger(HPC("HPSouls.ShortIFrames"), 0)) {
 +        // Meno invincibilita' dopo un colpo normale (20 -> 10 frame).
-+        if (player->invincibilityTimer > 10 && player->invincibilityTimer <= 20) {
-+            player->invincibilityTimer = 10;
++        const int cap = CVarGetInteger(HPC("HPSouls.IFrameCap"), 10);
++        if (player->invincibilityTimer > cap && player->invincibilityTimer <= 20) {
++            player->invincibilityTimer = cap;
 +        }
 +    }
 +
@@ -413,6 +483,10 @@ index 00000000..2593b515
 +        if (mask != 0 && CHECK_BTN_ANY(input->press.button, mask) && play->pauseCtx.state == 0) {
 +            NaviInfo(play, player);
 +        }
++    }
++
++    if (PostureOn() && (play->gameplayFrames % 20) == 0) {
++        PosturePrune(play);
 +    }
 +
 +    if (CVarGetInteger(HPC("HPBossBar.Enabled"), 0)) {
@@ -436,7 +510,7 @@ index 00000000..2593b515
 +void RegisterHPCombat() {
 +    const bool any = CVarGetInteger(HPC("HPParry.Enabled"), 0) || CVarGetInteger(HPC("HPLockMode.Enabled"), 0) ||
 +                     CVarGetInteger(HPC("HPSouls.Enabled"), 0) || CVarGetInteger(HPC("HPNaviInfo.Enabled"), 0) ||
-+                     CVarGetInteger(HPC("HPBossBar.Enabled"), 0) || CVarGetInteger(HPC("HPDodgeSlow.Enabled"), 0);
++                     CVarGetInteger(HPC("HPBossBar.Enabled"), 0) || CVarGetInteger(HPC("HPPosture.Enabled"), 0);
 +    COND_HOOK(OnPlayerUpdate, any, OnPlayerUpdateCombat);
 +    COND_HOOK(OnActorInit, CVarGetInteger(HPC("HPSouls.Enabled"), 0), OnActorInitSouls);
 +}
@@ -444,7 +518,7 @@ index 00000000..2593b515
 +static RegisterShipInitFunc hpCombatInit(RegisterHPCombat,
 +                                         { HPC("HPParry.Enabled"), HPC("HPLockMode.Enabled"),
 +                                           HPC("HPSouls.Enabled"), HPC("HPNaviInfo.Enabled"),
-+                                           HPC("HPBossBar.Enabled"), HPC("HPDodgeSlow.Enabled") });
++                                           HPC("HPBossBar.Enabled"), HPC("HPPosture.Enabled") });
 +
 +// Finestra della barra del boss
 +class BossBarWindow final : public Ship::GuiWindow {
@@ -477,6 +551,25 @@ index 00000000..2593b515
 +        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w * frac, y0 + h), IM_COL32(200, 30, 30, a), 1.0f);
 +        dl->AddRect(ImVec2(x0 - 3, y0 - 3), ImVec2(x0 + w + 3, y0 + h + 3), IM_COL32(220, 200, 150, a), 2.0f, 0, 2.0f);
 +
++        if (PostureOn()) {
++            auto it = sPosture.find(sBoss.actor);
++            if (it != sPosture.end()) {
++                const bool broken = gPlayState != nullptr && PostureBroken(gPlayState, sBoss.actor);
++                const float pf = broken ? 1.0f : std::clamp(it->second.value / 100.0f, 0.0f, 1.0f);
++                const float py = y0 + h + 6.0f * scale;
++                const float ph = 6.0f * scale;
++                dl->AddRectFilled(ImVec2(x0, py), ImVec2(x0 + w, py + ph), IM_COL32(10, 10, 10, a * 200 / 255));
++                dl->AddRectFilled(ImVec2(x0 + w * (1.0f - pf) * 0.5f, py), ImVec2(x0 + w * (1.0f + pf) * 0.5f, py + ph),
++                                  broken ? IM_COL32(255, 80, 40, a) : IM_COL32(235, 190, 60, a));
++            }
++        }
++        if (sBoss.introFrames < 60 && sBoss.name != nullptr) {
++            // Barre da cinema all'inizio dello scontro.
++            const float t = sBoss.introFrames < 40 ? 1.0f : (60 - sBoss.introFrames) / 20.0f;
++            const float bar = vp->Size.y * 0.09f * t;
++            dl->AddRectFilled(ImVec2(vp->Pos.x, vp->Pos.y), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + bar), IM_COL32(0, 0, 0, 255));
++            dl->AddRectFilled(ImVec2(vp->Pos.x, vp->Pos.y + vp->Size.y - bar), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(0, 0, 0, 255));
++        }
 +        if (sBoss.name != nullptr) {
 +            ImFont* font = ImGui::GetFont();
 +            const float size = ImGui::GetFontSize() * 1.5f;
@@ -503,10 +596,17 @@ index 00000000..2593b515
 +// API C
 +// ---------------------------------------------------------------------------------------------
 +extern "C" s32 HPCombat_OnBlock(PlayState* play, Player* player) {
-+    if (!CVarGetInteger(HPC("HPParry.Enabled"), 0)) {
-+        return 0;
-+    }
-+    if (static_cast<s32>(play->gameplayFrames - sGuardStart) > ParryWindowFrames()) {
++    Actor* attacker = player->shieldQuad.base.ac;
++    const bool hostile = attacker != nullptr &&
++                         (attacker->category == ACTORCAT_ENEMY || attacker->category == ACTORCAT_BOSS);
++    const bool perfect = CVarGetInteger(HPC("HPParry.Enabled"), 0) &&
++                         static_cast<s32>(play->gameplayFrames - sGuardStart) <= ParryWindowFrames();
++
++    // Parata normale: solo un po' di postura all'avversario.
++    if (!perfect) {
++        if (hostile) {
++            AddPosture(play, attacker, attacker->category == ACTORCAT_BOSS ? 4.0f : 10.0f);
++        }
 +        return 0;
 +    }
 +
@@ -525,44 +625,60 @@ index 00000000..2593b515
 +                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
 +
 +    player->actor.freezeTimer = std::max<s16>(player->actor.freezeTimer, 3);
-+    Actor* attacker = player->shieldQuad.base.ac;
-+    if (attacker != nullptr && (attacker->category == ACTORCAT_ENEMY || attacker->category == ACTORCAT_BOSS)) {
-+        const s16 stun = attacker->category == ACTORCAT_BOSS ? 12 : 30;
++    if (hostile) {
++        const bool boss = attacker->category == ACTORCAT_BOSS;
++        const s16 stun = boss ? 12 : 30;
 +        attacker->freezeTimer = std::max<s16>(attacker->freezeTimer, stun);
 +        Actor_SetColorFilter(attacker, 0x4000, 200, 0, stun);
++        const float strength = CVarGetFloat(HPC("HPPosture.ParryGain"), 1.0f);
++        AddPosture(play, attacker, (boss ? 25.0f : 50.0f) * strength);
 +    }
 +
-+    sRiposteUntil = play->gameplayFrames + 40; // 2 secondi per la riposta
++    sRiposteUntil = std::max(sRiposteUntil, play->gameplayFrames + 40); // 2 secondi per la riposta
 +    return 1;
 +}
 +
 +extern "C" void HPCombat_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac) {
-+    if (sRiposteUntil == 0 || ac == nullptr || ac->actor == nullptr || play->gameplayFrames > sRiposteUntil) {
-+        return;
-+    }
-+    if (!CVarGetInteger(HPC("HPParry.Enabled"), 0)) {
++    if (ac == nullptr || ac->actor == nullptr) {
 +        return;
 +    }
 +    Actor* e = ac->actor;
 +    if (e->category != ACTORCAT_ENEMY && e->category != ACTORCAT_BOSS) {
 +        return;
 +    }
-+    // Colpo di spada dopo una parata perfetta: danno extra (il resto lo fa il colpo normale).
-+    const u8 bonus = e->category == ACTORCAT_BOSS ? 6 : 12;
-+    e->colChkInfo.health = e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1;
-+    sRiposteUntil = 0;
++    const bool boss = e->category == ACTORCAT_BOSS;
 +    Vec3f p = e->world.pos;
 +    p.y += 30.0f;
-+    HP_SpawnHitSparkles(play, &p);
-+    HPFx_ImpactShake(play, 3, 8);
++
++    // Colpo mortale: il nemico ha la postura rotta.
++    if (PostureOn() && PostureBroken(play, e)) {
++        const u8 bonus = static_cast<u8>(CVarGetInteger(HPC("HPPosture.Deathblow"), 15));
++        e->colChkInfo.health = e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1;
++        sPosture[e].brokenUntil = 0;
++        sRiposteUntil = 0;
++        HP_SpawnHitSparkles(play, &p);
++        HP_SpawnHitSparkles(play, &p);
++        HPFx_ImpactShake(play, 4, 12);
++        StartSlowMo(6, true);
++        return;
++    }
++    // Colpo normale: un po' di postura.
++    if (PostureOn()) {
++        AddPosture(play, e, boss ? 5.0f : 12.0f);
++    }
++    // Riposta dopo parata perfetta.
++    if (sRiposteUntil != 0 && play->gameplayFrames <= sRiposteUntil &&
++        CVarGetInteger(HPC("HPParry.Enabled"), 0)) {
++        const u8 bonus = boss ? 6 : 12;
++        e->colChkInfo.health = e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1;
++        sRiposteUntil = 0;
++        HP_SpawnHitSparkles(play, &p);
++        HPFx_ImpactShake(play, 3, 8);
++    }
 +}
 +
 +extern "C" void HPCombat_OnDodge(PlayState* play) {
-+    if (!CVarGetInteger(HPC("HPDodgeSlow.Enabled"), 0)) {
-+        return;
-+    }
-+    // I nemici rallentano, Link no: una piccola finestra per contrattaccare.
-+    StartSlowMo(8, false);
++    (void)play; // schivata con rallentatore rimossa
 +}
 +
 +extern "C" s32 HPCombat_ModernLockOn(void) {
@@ -645,7 +761,7 @@ index 00000000..2cd93ed8
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..45341132
+index 00000000..5f6f246b
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 @@ -0,0 +1,64 @@
@@ -670,7 +786,7 @@ index 00000000..45341132
 +    CVAR_ENHANCEMENT("HPRematch.Enabled"),   CVAR_ENHANCEMENT("HPGfx.PostFX"),
 +    CVAR_ENHANCEMENT("HPGfx.Water"),
 +    CVAR_ENHANCEMENT("HPLockMode.Enabled"), CVAR_ENHANCEMENT("HPParry.Enabled"),
-+    CVAR_ENHANCEMENT("HPDodgeSlow.Enabled"), CVAR_ENHANCEMENT("HPNaviInfo.Enabled"),
++    CVAR_ENHANCEMENT("HPPosture.Enabled"), CVAR_ENHANCEMENT("HPNaviInfo.Enabled"),
 +    CVAR_ENHANCEMENT("HPBossBar.Enabled"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
@@ -2184,10 +2300,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..39356f30
+index 00000000..ee0a4a9e
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,120 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -2227,16 +2343,25 @@ index 00000000..39356f30
 +        { "Generous (4 frames)", { "Permissiva (4 frame)", nullptr } },
 +        { "Normal (3 frames)", { "Normale (3 frame)", nullptr } },
 +        { "Hard (2 frames)", { "Difficile (2 frame)", nullptr } },
-+        { "Perfect Dodge Slow Motion", { "Schivata perfetta con rallentatore", "Quando la capriola schiva un colpo, i nemici rallentano per un attimo\nin modo che tu possa contrattaccare. Serve l'invincibilità della capriola." } },
 +        { "Section: Difficulty", { "— Difficoltà —", nullptr } },
-+        { "Apply Souls Preset", { "Applica preset Souls", "Gioco più difficile: danni doppi, niente cuori da nemici e vasi,\nniente bottino casuale, nemici più veloci e più resistenti (vedi barra),\ninvincibilità più corta dopo un colpo. Le tue impostazioni vengono salvate." } },
 +        { "Undo Souls Preset", { "Annulla preset Souls", "Ripristina le impostazioni di prima." } },
-+        { "Tougher Enemies: %.2fx", { "Nemici più resistenti: %.2fx", "Moltiplicatore della vita dei nemici (vale per i nemici che compaiono dopo il cambio)." } },
-+        { "Shorter Invincibility After Hit", { "Meno invincibilità dopo un colpo", "Dopo un colpo subito sei invincibile per metà del tempo." } },
 +        { "Modern Lock-On (Elden Ring-style)", { "Aggancio moderno (stile Elden Ring)", "Premi Z per agganciare e premi ancora per sganciare.\nMuovi lo stick destro a sinistra/destra per cambiare bersaglio.\nSe il bersaglio muore passi al nemico più vicino.\nLa barra di vita del bersaglio è sempre visibile." } },
 +        { "Navi Info on Request", { "Info di Navi su richiesta", "Premi il tasto qui sotto per vedere cosa vede Navi: il tuo bersaglio\ne quanti nemici sono vicini o rimasti nella stanza." } },
 +        { "Navi Info Button:", { "Tasto info di Navi:", "Tasto che chiede le info a Navi." } },
 +        { "Boss Bar and Slow Motion", { "Barra del boss e rallentatore", "Barra di vita del boss con nome, titolo a inizio scontro\ne un breve rallentatore ai cambi di fase e al colpo finale." } },
++        { "Apply Souls Preset", { "Applica preset Souls", "Attiva la difficoltà Souls con i valori base qui sotto.\nOgni parte si può poi cambiare una per una.\nLe tue impostazioni vengono salvate e tornano con Annulla." } },
++        { "Souls: Damage Taken", { "Souls: danni subiti", "Quanti danni in più subisci. 2x = doppi." } },
++        { "Souls: No Hearts From Enemies and Pots", { "Souls: niente cuori da nemici e vasi", "Niente cuori dal bottino. Ti curi solo con fate, pozioni e simili." } },
++        { "Souls: No Random Drops", { "Souls: niente bottino casuale", "Niente rupie, munizioni o magia casuali da nemici, erba e vasi." } },
++        { "Souls: Faster Enemies", { "Souls: nemici più veloci", "Nemici normali e mini-boss si muovono e agiscono al doppio della velocità." } },
++        { "Souls: Faster Bosses", { "Souls: boss più veloci", "I boss principali si muovono e agiscono al doppio della velocità." } },
++        { "Tougher Enemies: %.2fx", { "Nemici più resistenti: %.2fx", "Moltiplicatore della vita dei nemici (vale per i nemici che compaiono dopo il cambio)." } },
++        { "Shorter Invincibility After Hit", { "Meno invincibilità dopo un colpo", "Dopo un colpo subito sei invincibile per meno tempo." } },
++        { "Invincibility After Hit: %d frames", { "Invincibilità dopo un colpo: %d frame", "1 frame = 1/20 di secondo. Il gioco originale ne dà 20." } },
++        { "Posture System (Sekiro-style)", { "Sistema di postura (stile Sekiro)", "Nemici e boss hanno una barra di postura. Parate perfette e colpi di spada\nla riempiono. Quando è piena il nemico resta stordito e il tuo colpo successivo\nè un Colpo mortale con grosso danno extra. Funziona meglio con la Parata perfetta.\nLa barra del boss mostra anche la postura." } },
++        { "Posture Gain From Parry: %.2fx", { "Postura per parata: %.2fx", "Più alto = servono meno parate per rompere la postura." } },
++        { "Stun Time: %d seconds", { "Durata stordimento: %d secondi", nullptr } },
++        { "Deathblow Damage: %d", { "Danno colpo mortale: %d", "Danno extra del primo colpo mentre il nemico è stordito." } },
 +        { "Navi Hint on Request", { "Consiglio di Navi su richiesta", "Premi il tasto di Navi (C-Su, oppure L se \"Rispondi a Navi con L\" è attivo)\nper sentire il consiglio di Navi per dove ti trovi, quando vuoi,\nsenza aspettare che lampeggi. È il suggerimento del gioco, senza spoiler\noltre a quello che Navi dice normalmente. Funziona più volte." } },
 +        { "Navi Stays Quiet Until Asked", { "Navi tace finché non la chiami", "Navi non lampeggia più da sola per offrire un consiglio.\nIl suo aiuto arriva solo quando lo chiedi.\nMeglio insieme a \"Consiglio di Navi su richiesta\"." } },
 +        { "Boss Rematches (experimental)", { "Rivincite coi boss (sperimentale)", "Rivivi un boss che hai già sconfitto, da questo menu. Compaiono solo i boss battuti,\nsolo per l'età attuale di Link. Ogni vittoria rende più difficile la rivincita successiva (più danni subiti,\npoi il boss diventa più veloce) e dà rupie più il pieno di cuori, magia e munizioni.\nDurante una rivincita non viene scritto nulla nel salvataggio e la partita viene ripristinata dopo.\nSe perdi, continui da dove avevi iniziato la rivincita." } },
@@ -2513,10 +2638,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..951228d4
+index 00000000..331032d0
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,446 @@
 +#include "SohMenu.h"
 +#include <soh/Enhancements/enhancementTypes.h>
 +#include <soh/OTRGlobals.h>
@@ -2666,10 +2791,6 @@ index 00000000..951228d4
 +                     .ComboMap({ { 0, "Generous (4 frames)" }, { 1, "Normal (3 frames)" }, { 2, "Hard (2 frames)" } })
 +                     .DefaultIndex(1)
 +                     .Tooltip("How precise the shield timing must be."));
-+    AddWidget(path, "Perfect Dodge Slow Motion", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPDodgeSlow.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("When a roll dodges a hit, enemies slow down for a moment\n"
-+                                           "so you can counterattack. Needs \"roll invincibility\" to dodge hits."));
 +    AddWidget(path, "Section: Lock-on", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Modern Lock-On (Elden Ring-style)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPLockMode.Enabled"))
@@ -2751,21 +2872,71 @@ index 00000000..951228d4
 +    AddWidget(path, "Apply Souls Preset", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = HPCombat_SoulsPresetActive(); })
 +        .Callback([](WidgetInfo& info) { HPCombat_ApplySoulsPreset(); })
-+        .Options(ButtonOptions().Tooltip("Harder game: double damage, no hearts from enemies or pots,\n"
-+                                         "no random drops, faster enemies, tougher enemies (see slider),\n"
-+                                         "shorter invincibility after being hit. Your old settings are saved."));
++        .Options(ButtonOptions().Tooltip("Turns on the Souls difficulty with the default values below.\n"
++                                         "Every part can then be changed one by one.\n"
++                                         "Your old settings are saved and come back with Undo."));
 +    AddWidget(path, "Undo Souls Preset", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .Callback([](WidgetInfo& info) { HPCombat_RevertSoulsPreset(); });
++    AddWidget(path, "Souls: Damage Taken", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("DamageMult"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "1x" }, { 1, "2x" }, { 2, "4x" }, { 3, "8x" }, { 4, "16x" } })
++                     .DefaultIndex(1)
++                     .Tooltip("How much more damage you take. 2x = double."));
++    AddWidget(path, "Souls: No Hearts From Enemies and Pots", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("NoHeartDrops"))
++        .Options(CheckboxOptions().Tooltip("No heart drops. Healing only from fairies, potions and the like."));
++    AddWidget(path, "Souls: No Random Drops", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("NoRandomDrops"))
++        .Options(CheckboxOptions().Tooltip("No random rupees, ammo or magic from enemies, grass and pots."));
++    AddWidget(path, "Souls: Faster Enemies", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("HyperEnemies"))
++        .Options(CheckboxOptions().Tooltip("Regular enemies and mini-bosses move and act twice as fast."));
++    AddWidget(path, "Souls: Faster Bosses", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("HyperBosses"))
++        .Options(CheckboxOptions().Tooltip("Major bosses move and act twice as fast."));
 +    AddWidget(path, "Tougher Enemies: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .CVar(CVAR_ENHANCEMENT("HPSouls.EnemyHealth"))
-+        .Options(FloatSliderOptions().Min(1.0f).Max(3.0f).DefaultValue(1.5f).Format("%.2fx").Tooltip(
++        .Options(FloatSliderOptions().Min(1.0f).Max(4.0f).DefaultValue(1.5f).Format("%.2fx").Tooltip(
 +            "Enemy health multiplier (applies to enemies that appear after the change)."));
 +    AddWidget(path, "Shorter Invincibility After Hit", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .CVar(CVAR_ENHANCEMENT("HPSouls.ShortIFrames"))
-+        .Options(CheckboxOptions().Tooltip("After being hit you are invincible for half as long."));
++        .Options(CheckboxOptions().Tooltip("After being hit you are invincible for less time."));
++    AddWidget(path, "Invincibility After Hit: %d frames", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = !HPCombat_SoulsPresetActive() || CVarGetInteger(CVAR_ENHANCEMENT("HPSouls.ShortIFrames"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPSouls.IFrameCap"))
++        .Options(IntSliderOptions().Min(0).Max(20).DefaultValue(10).Format("%d").Tooltip(
++            "1 frame = 1/20 of a second. The original game gives 20."));
++    AddWidget(path, "Posture System (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPPosture.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Enemies and bosses have a posture bar. Perfect parries and sword hits\n"
++                                           "fill it. When it is full the enemy is stunned and your next hit is a\n"
++                                           "Deathblow with big bonus damage. Works best with Perfect Parry.\n"
++                                           "The boss bar shows the posture too."));
++    AddWidget(path, "Posture Gain From Parry: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPPosture.ParryGain"))
++        .Options(FloatSliderOptions().Min(0.5f).Max(3.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "Higher = fewer parries needed to break the posture."));
++    AddWidget(path, "Stun Time: %d seconds", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPPosture.StunSeconds"))
++        .Options(IntSliderOptions().Min(1).Max(8).DefaultValue(3).Format("%d"));
++    AddWidget(path, "Deathblow Damage: %d", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPPosture.Deathblow"))
++        .Options(IntSliderOptions().Min(5).Max(60).DefaultValue(15).Format("%d").Tooltip(
++            "Extra damage of the first hit while the enemy is stunned."));
 +    AddWidget(path, "Section: Navi", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Navi Info on Request", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPNaviInfo.Enabled"))
