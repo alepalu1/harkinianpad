@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..488f073f
+index 00000000..8da57196
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,809 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -103,6 +103,8 @@ index 00000000..488f073f
 +u32 sGuardStart = 0;
 +bool sWasShielding = false;
 +u32 sRiposteUntil = 0;
++Actor* sRiposteTarget = nullptr; // la riposta vale solo contro chi hai parato
++double sFlashUntil = 0.0;       // lampo bianco a schermo (secondi ImGui)
 +
 +// Stordimento: l'attore resta fermo, ma torna colpibile mentre Link sta menando la spada
 +// (un attore congelato non viene aggiornato e quindi il suo collider non puo' essere colpito).
@@ -546,6 +548,41 @@ index 00000000..488f073f
 +                                           HPC("HPSouls.Enabled"), HPC("HPNaviInfo.Enabled"),
 +                                           HPC("HPBossBar.Enabled"), HPC("HPPosture.Enabled") });
 +
++// Mirino migliorato
++struct ReticleState {
++    bool have = false;
++    float nx = 0.0f, ny = 0.0f;
++    bool onEnemy = false;
++    u32 stamp = 0;
++} sReticle;
++
++void DrawReticle(ImDrawList* dl, ImGuiViewport* vp, float scale) {
++    PlayState* play = gPlayState;
++    if (!sReticle.have || play == nullptr || play->pauseCtx.state != 0 ||
++        play->gameplayFrames > sReticle.stamp + 1) {
++        return;
++    }
++    const float cx = vp->Pos.x + (sReticle.nx * 0.5f + 0.5f) * vp->Size.x;
++    const float cy = vp->Pos.y + (0.5f - sReticle.ny * 0.5f) * vp->Size.y;
++    const ImU32 col = sReticle.onEnemy ? IM_COL32(255, 70, 50, 255) : IM_COL32(255, 255, 255, 235);
++    const ImU32 shadow = IM_COL32(0, 0, 0, 170);
++    const float pulse = 1.0f + 0.08f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
++    const float r = (sReticle.onEnemy ? 11.0f : 15.0f) * scale * pulse;
++    const float t = 7.0f * scale;
++    const ImVec2 c(cx, cy);
++    dl->AddCircle(c, r, shadow, 32, 4.0f * scale);
++    dl->AddCircle(c, r, col, 32, 2.0f * scale);
++    const ImVec2 dirs[4] = { ImVec2(1, 0), ImVec2(-1, 0), ImVec2(0, 1), ImVec2(0, -1) };
++    for (const ImVec2& d : dirs) {
++        const ImVec2 a(cx + d.x * (r + 2.0f * scale), cy + d.y * (r + 2.0f * scale));
++        const ImVec2 b(cx + d.x * (r + 2.0f * scale + t), cy + d.y * (r + 2.0f * scale + t));
++        dl->AddLine(a, b, shadow, 4.0f * scale);
++        dl->AddLine(a, b, col, 2.0f * scale);
++    }
++    dl->AddCircleFilled(c, 3.2f * scale, shadow);
++    dl->AddCircleFilled(c, 2.2f * scale, col);
++}
++
 +// Finestra della barra del boss
 +class BossBarWindow final : public Ship::GuiWindow {
 +  public:
@@ -557,6 +594,20 @@ index 00000000..488f073f
 +    void UpdateElement() override {
 +    }
 +    void Draw() override {
++        {
++            ImGuiViewport* vpr = ImGui::GetMainViewport();
++            ImDrawList* dlr = ImGui::GetForegroundDrawList(vpr);
++            const float sc = std::max(vpr->Size.y / 1080.0f, 0.6f);
++            if (CVarGetInteger(HPC("HPReticle.Enabled"), 0)) {
++                DrawReticle(dlr, vpr, sc);
++            }
++            const double left = sFlashUntil - ImGui::GetTime();
++            if (left > 0.0) {
++                const int al = static_cast<int>(120.0 * std::min(1.0, left / 0.12));
++                dlr->AddRectFilled(vpr->Pos, ImVec2(vpr->Pos.x + vpr->Size.x, vpr->Pos.y + vpr->Size.y),
++                                   IM_COL32(255, 255, 255, al));
++            }
++        }
 +        if (!CVarGetInteger(HPC("HPBossBar.Enabled"), 0) || sBoss.actor == nullptr || sBoss.maxHealth <= 0) {
 +            return;
 +        }
@@ -646,9 +697,21 @@ index 00000000..488f073f
 +    }
 +    HP_SpawnHitSparkles(play, &hit);
 +    HP_SpawnHitSparkles(play, &hit);
++    // Corona di scintille attorno al punto di impatto.
++    for (int i = 0; i < 6; i++) {
++        const float ang = i * (6.2831853f / 6.0f);
++        Vec3f ring = { hit.x + 18.0f * std::cos(ang), hit.y + 10.0f * std::sin(ang), hit.z + 18.0f * std::sin(ang) };
++        HP_SpawnHitSparkles(play, &ring);
++    }
 +    HPFx_ImpactShake(play, 2, 6);
++    // Suono: colpo secco di spada + rimbalzo dello scudo + eco metallico.
++    Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++    Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REFLECT_SW, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
 +    Audio_PlaySfxGeneral(NA_SE_IT_HAMMER_HIT, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
 +                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++    sFlashUntil = ImGui::GetTime() + 0.12; // breve lampo bianco
 +
 +    player->actor.freezeTimer = std::max<s16>(player->actor.freezeTimer, 3);
 +    if (hostile) {
@@ -660,7 +723,9 @@ index 00000000..488f073f
 +        AddPosture(play, attacker, (boss ? 25.0f : 50.0f) * strength);
 +    }
 +
-+    sRiposteUntil = std::max(sRiposteUntil, play->gameplayFrames + 40); // 2 secondi per la riposta
++    // Riposta: 1,5 secondi, solo contro chi hai parato e solo se ti sta davanti.
++    sRiposteUntil = play->gameplayFrames + 30;
++    sRiposteTarget = hostile ? attacker : nullptr;
 +    return 1;
 +}
 +
@@ -693,18 +758,52 @@ index 00000000..488f073f
 +        AddPosture(play, e, boss ? 5.0f : 12.0f);
 +    }
 +    // Riposta dopo parata perfetta.
-+    if (sRiposteUntil != 0 && play->gameplayFrames <= sRiposteUntil &&
++    bool facing = false;
++    if (e == sRiposteTarget) {
++        Player* pl = GET_PLAYER(play);
++        const s16 diff = static_cast<s16>(Math_Vec3f_Yaw(&pl->actor.world.pos, &e->world.pos) - pl->actor.shape.rot.y);
++        facing = std::abs(static_cast<int>(diff)) < 0x2800 && e->xyzDistToPlayerSq < 200.0f * 200.0f; // ~55 gradi
++    }
++    if (sRiposteUntil != 0 && play->gameplayFrames <= sRiposteUntil && facing &&
 +        CVarGetInteger(HPC("HPParry.Enabled"), 0)) {
 +        const u8 bonus = boss ? 6 : 12;
 +        e->colChkInfo.health = e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1;
 +        sRiposteUntil = 0;
++        sRiposteTarget = nullptr;
++        HP_SpawnHitSparkles(play, &p);
 +        HP_SpawnHitSparkles(play, &p);
 +        HPFx_ImpactShake(play, 3, 8);
++        Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE, &e->projectedPos, 4, &gSfxDefaultFreqAndVolScale,
++                             &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
 +    }
 +}
 +
 +extern "C" void HPCombat_OnDodge(PlayState* play) {
 +    (void)play; // schivata con rallentatore rimossa
++}
++
++extern "C" s32 HPReticle_Enabled(void) {
++    return CVarGetInteger(HPC("HPReticle.Enabled"), 0);
++}
++
++extern "C" void HPReticle_Report(PlayState* play, Vec3f* hitPos, f32 ndcX, f32 ndcY) {
++    sReticle.have = true;
++    sReticle.nx = ndcX;
++    sReticle.ny = ndcY;
++    sReticle.stamp = play->gameplayFrames;
++    bool on = false;
++    for (int cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS }) {
++        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr && !on; a = a->next) {
++            if (a->update == nullptr || a->colChkInfo.health == 0) {
++                continue;
++            }
++            const float dx = a->world.pos.x - hitPos->x;
++            const float dy = a->world.pos.y + 30.0f - hitPos->y;
++            const float dz = a->world.pos.z - hitPos->z;
++            on = dx * dx + dy * dy + dz * dz < 55.0f * 55.0f;
++        }
++    }
++    sReticle.onEnemy = on;
 +}
 +
 +extern "C" s32 HPCombat_ModernLockOn(void) {
@@ -750,10 +849,10 @@ index 00000000..488f073f
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..2cd93ed8
+index 00000000..ea1bb7cf
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,31 @@
+@@ -0,0 +1,35 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -771,6 +870,10 @@ index 00000000..2cd93ed8
 +void HPCombat_OnDodge(PlayState* play);
 +// 1 se l'aggancio moderno e' attivo (toggle Z + stick destro per cambiare bersaglio).
 +s32 HPCombat_ModernLockOn(void);
++// Mirino migliorato per arco/fionda/boomerang/rampino: se attivo il mirino 3D originale non viene disegnato
++// e z_player_lib.c comunica qui il punto mirato (coordinate NDC) da disegnare con ImGui.
++s32 HPReticle_Enabled(void);
++void HPReticle_Report(PlayState* play, Vec3f* hitPos, f32 ndcX, f32 ndcY);
 +
 +#ifdef __cplusplus
 +}
@@ -787,7 +890,7 @@ index 00000000..2cd93ed8
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..5f6f246b
+index 00000000..4e3c57f3
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 @@ -0,0 +1,64 @@
@@ -813,7 +916,7 @@ index 00000000..5f6f246b
 +    CVAR_ENHANCEMENT("HPGfx.Water"),
 +    CVAR_ENHANCEMENT("HPLockMode.Enabled"), CVAR_ENHANCEMENT("HPParry.Enabled"),
 +    CVAR_ENHANCEMENT("HPPosture.Enabled"), CVAR_ENHANCEMENT("HPNaviInfo.Enabled"),
-+    CVAR_ENHANCEMENT("HPBossBar.Enabled"),
++    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
 +constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
@@ -2326,10 +2429,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..ee0a4a9e
+index 00000000..7d77608a
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,121 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -2388,6 +2491,7 @@ index 00000000..ee0a4a9e
 +        { "Posture Gain From Parry: %.2fx", { "Postura per parata: %.2fx", "Più alto = servono meno parate per rompere la postura." } },
 +        { "Stun Time: %d seconds", { "Durata stordimento: %d secondi", nullptr } },
 +        { "Deathblow Damage: %d", { "Danno colpo mortale: %d", "Danno extra del primo colpo mentre il nemico è stordito." } },
++        { "Better Aiming Reticle", { "Mirino migliorato", "Mirino chiaro per arco, fionda, boomerang e rampino:\nanello con tacche e pallino al centro, diventa rosso sui nemici.\nSostituisce il piccolo pallino e compare anche con arco e fionda." } },
 +        { "Navi Hint on Request", { "Consiglio di Navi su richiesta", "Premi il tasto di Navi (C-Su, oppure L se \"Rispondi a Navi con L\" è attivo)\nper sentire il consiglio di Navi per dove ti trovi, quando vuoi,\nsenza aspettare che lampeggi. È il suggerimento del gioco, senza spoiler\noltre a quello che Navi dice normalmente. Funziona più volte." } },
 +        { "Navi Stays Quiet Until Asked", { "Navi tace finché non la chiami", "Navi non lampeggia più da sola per offrire un consiglio.\nIl suo aiuto arriva solo quando lo chiedi.\nMeglio insieme a \"Consiglio di Navi su richiesta\"." } },
 +        { "Boss Rematches (experimental)", { "Rivincite coi boss (sperimentale)", "Rivivi un boss che hai già sconfitto, da questo menu. Compaiono solo i boss battuti,\nsolo per l'età attuale di Link. Ogni vittoria rende più difficile la rivincita successiva (più danni subiti,\npoi il boss diventa più veloce) e dà rupie più il pieno di cuori, magia e munizioni.\nDurante una rivincita non viene scritto nulla nel salvataggio e la partita viene ripristinata dopo.\nSe perdi, continui da dove avevi iniziato la rivincita." } },
@@ -2471,6 +2575,28 @@ index 00000000..9dcd128d
 +// Tooltip tradotto, oppure `fallback` se manca la voce o la lingua e' inglese.
 +std::string HPTrTip(const std::string& en, const std::string& fallback);
 +#endif
+diff --git a/soh/soh/Enhancements/Items/AdditionalReticles.cpp b/soh/soh/Enhancements/Items/AdditionalReticles.cpp
+index b40e2c2d..4e162d53 100644
+--- a/soh/soh/Enhancements/Items/AdditionalReticles.cpp
++++ b/soh/soh/Enhancements/Items/AdditionalReticles.cpp
+@@ -14,7 +14,8 @@ extern SaveContext gSaveContext;
+ 
+ #define CVAR_BOW_RETICLE_NAME CVAR_ENHANCEMENT("BowReticle")
+ #define CVAR_BOW_RETICLE_DEFAULT 0
+-#define CVAR_BOW_RETICLE_VALUE CVarGetInteger(CVAR_BOW_RETICLE_NAME, CVAR_BOW_RETICLE_DEFAULT)
++#define CVAR_BOW_RETICLE_VALUE                                                       \
++    (CVarGetInteger(CVAR_BOW_RETICLE_NAME, CVAR_BOW_RETICLE_DEFAULT) || CVarGetInteger(CVAR_ENHANCEMENT("HPReticle.Enabled"), 0))
+ 
+ #define CVAR_BOOMERANG_RETICLE_NAME CVAR_ENHANCEMENT("BoomerangReticle")
+ #define CVAR_BOOMERANG_RETICLE_DEFAULT 0
+@@ -74,4 +75,4 @@ void RegisterAdditionalReticles() {
+ }
+ 
+ static RegisterShipInitFunc initFunc(RegisterAdditionalReticles,
+-                                     { CVAR_ENHANCEMENT("BowReticle"), CVAR_ENHANCEMENT("BoomerangReticle") });
+\ No newline at end of file
++                                     { CVAR_ENHANCEMENT("BowReticle"), CVAR_ENHANCEMENT("BoomerangReticle"), CVAR_ENHANCEMENT("HPReticle.Enabled") });
+\ No newline at end of file
 diff --git a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp b/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp
 index 72f238e6..645d57f8 100644
 --- a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp
@@ -2664,10 +2790,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..331032d0
+index 00000000..dc09fe30
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,451 @@
 +#include "SohMenu.h"
 +#include <soh/Enhancements/enhancementTypes.h>
 +#include <soh/OTRGlobals.h>
@@ -3011,6 +3137,11 @@ index 00000000..331032d0
 +
 +    // HarkinianPad graphics (Metal backend: iPad / Mac). Everything off until the master switch is on.
 +    path.column = SECTION_COLUMN_3;
++    AddWidget(path, "Better Aiming Reticle", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPReticle.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Clear crosshair for Bow, Slingshot, Boomerang and Hookshot:\n"
++                                           "ring with ticks and a center dot, turns red over enemies.\n"
++                                           "Replaces the small dot and shows it for the Bow/Slingshot too."));
 +    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
 +    auto hpPostHidden = [](WidgetInfo& info) {
 +        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0;
@@ -3513,6 +3644,31 @@ index c4661b4d..206ae583 100644
                          // Carrot Color (based on availability)
                          if ((interfaceCtx->numHorseBoosts == 0) || (interfaceCtx->numHorseBoosts < svar1)) {
                              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 0, 150, 255, interfaceCtx->aAlpha);
+diff --git a/soh/src/code/z_player_lib.c b/soh/src/code/z_player_lib.c
+index e5ab5e23..5ff8354b 100644
+--- a/soh/src/code/z_player_lib.c
++++ b/soh/src/code/z_player_lib.c
+@@ -13,6 +13,7 @@
+ 
+ #include <stdlib.h>
+ #include <libultraship/bridge/consolevariablebridge.h>
++#include "soh/Enhancements/HarkinianPad/HPCombat.h"
+ 
+ typedef struct {
+     /* 0x00 */ u8 flag;
+@@ -1725,7 +1726,11 @@ void Player_DrawHookshotReticle(PlayState* play, Player* this, f32 hookshotRange
+         Matrix_Scale(sp60, sp60, sp60, MTXMODE_APPLY);
+ 
+         gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
+-        if (GameInteractor_Should(VB_TARGETABLE_HOOKSHOT_RETICLE, true, colPoly, bgId)) {
++        if (HPReticle_Enabled()) {
++            if (sp64 > 0.0f) {
++                HPReticle_Report(play, &firstHit, sp68.x / sp64, sp68.y / sp64);
++            }
++        } else if (GameInteractor_Should(VB_TARGETABLE_HOOKSHOT_RETICLE, true, colPoly, bgId)) {
+             gSPSegment(OVERLAY_DISP++, 0x06, play->objectCtx.status[this->actor.objBankIndex].segment);
+             gSPDisplayList(OVERLAY_DISP++, gLinkAdultHookshotReticleDL);
+         }
 diff --git a/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c b/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c
 index 2f29f3d0..06f5a339 100644
 --- a/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c
