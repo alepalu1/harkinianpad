@@ -28,7 +28,7 @@ concurrency:
 jobs:
   build:
     name: Unsigned arm64 macOS DMG
-    runs-on: macos-latest
+    runs-on: macos-15
     timeout-minutes: 150
 
     env:
