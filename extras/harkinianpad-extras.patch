@@ -32,6 +32,89 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 +static RegisterShipInitFunc initFunc(UpdateHyperBossesState, { CVAR_HYPER_BOSSES_NAME, CVAR_ENHANCEMENT("HPRematch.Enabled") });
 \ No newline at end of file
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
+new file mode 100644
+index 00000000..3d543c70
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
+@@ -0,0 +1,61 @@
++#include "HPExtra.h"
++
++#include <cstdio>
++#include <libultraship/bridge/consolevariablebridge.h>
++
++#include "soh/ShipInit.hpp"
++#include "soh/cvar_prefixes.h"
++
++namespace {
++// Tutti gli interruttori degli extra HarkinianPad (CVar interi 0/1).
++const char* const kToggles[] = {
++    CVAR_ENHANCEMENT("HPSprint.Enabled"),    CVAR_ENHANCEMENT("HPRollIFrames.Enabled"),
++    CVAR_ENHANCEMENT("HPJump.Enabled"),      CVAR_ENHANCEMENT("HPEpona.Enabled"),
++    CVAR_ENHANCEMENT("HPHeavy.Enabled"),     CVAR_ENHANCEMENT("HPCharged.Enabled"),
++    CVAR_ENHANCEMENT("HPTargeting.Enabled"), CVAR_ENHANCEMENT("HPLockOn.Enabled"),
++    CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), CVAR_ENHANCEMENT("HPParticles.Enabled"),
++    CVAR_ENHANCEMENT("HPTerrain.Enabled"),   CVAR_ENHANCEMENT("HPAtmosphere.Enabled"),
++    CVAR_ENHANCEMENT("HPNaviHint.Enabled"),  CVAR_ENHANCEMENT("HPNaviHint.OnRequestOnly"),
++    CVAR_ENHANCEMENT("HPRematch.Enabled"),   CVAR_ENHANCEMENT("HPGfx.PostFX"),
++    CVAR_ENHANCEMENT("HPGfx.Water"),
++};
++constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
++constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
++
++std::string SavedName(int i) {
++    char buf[64];
++    snprintf(buf, sizeof(buf), CVAR_ENHANCEMENT("HPExtra.Saved%d"), i);
++    return buf;
++}
++} // namespace
++
++bool HPExtra_IsSuspended() {
++    return CVarGetInteger(kSuspended, 0) != 0;
++}
++
++void HPExtra_DisableAll() {
++    if (HPExtra_IsSuspended()) {
++        return; // il salvataggio precedente non va sovrascritto
++    }
++    for (int i = 0; i < kToggleCount; i++) {
++        CVarSetInteger(SavedName(i).c_str(), CVarGetInteger(kToggles[i], 0));
++        CVarSetInteger(kToggles[i], 0);
++    }
++    CVarSetInteger(kSuspended, 1);
++    CVarSave();
++    ShipInit::InitAll();
++}
++
++void HPExtra_RestoreAll() {
++    if (!HPExtra_IsSuspended()) {
++        return;
++    }
++    for (int i = 0; i < kToggleCount; i++) {
++        if (CVarGetInteger(SavedName(i).c_str(), 0) != 0) {
++            CVarSetInteger(kToggles[i], 1);
++        }
++    }
++    CVarSetInteger(kSuspended, 0);
++    CVarSave();
++    ShipInit::InitAll();
++}
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.h b/soh/soh/Enhancements/HarkinianPad/HPExtra.h
+new file mode 100644
+index 00000000..c0a6c863
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.h
+@@ -0,0 +1,10 @@
++#pragma once
++// HarkinianPad: interruttore generale degli Extra ("torna al gioco originale").
++#ifdef __cplusplus
++// Salva lo stato di tutti gli extra e li spegne.
++void HPExtra_DisableAll();
++// Riaccende gli extra che erano accesi prima di HPExtra_DisableAll().
++void HPExtra_RestoreAll();
++// true se gli extra sono spenti con salvataggio in attesa di ripristino.
++bool HPExtra_IsSuspended();
++#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
 index 00000000..490700e0
@@ -1477,6 +1560,129 @@ index 00000000..cd83478c
 +#endif
 +
 +#endif
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
+new file mode 100644
+index 00000000..0a4c72ed
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
+@@ -0,0 +1,96 @@
++// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
++// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
++#include "HPStrings.h"
++
++#include <unordered_map>
++#include <libultraship/bridge/consolevariablebridge.h>
++
++#include "soh/cvar_prefixes.h"
++
++namespace {
++struct HPEntry { const char* name; const char* tip; };
++const std::unordered_map<std::string, HPEntry>& Table() {
++    static const std::unordered_map<std::string, HPEntry> table = {
++        { "Language", { "Lingua", nullptr } },
++        { "HarkinianPad Extras", { "Extra HarkinianPad", nullptr } },
++        { "Sprint (Hold Roll)", { "Scatto (tieni la capriola)", "Come nel remake: rotola con A e continua a tenere premuto A per correre più veloce." } },
++        { "Sprint Speed: %.2fx", { "Velocità dello scatto: %.2fx", nullptr } },
++        { "Roll I-Frames (Dark Souls Dodge)", { "Invincibilità nella capriola (stile Dark Souls)", "Schivata stile Dark Souls: una breve finestra di invincibilità appena inizia la capriola.\nCon il tempismo giusto l'attacco ti attraversa (niente danni, niente contraccolpo).\nCon il tempismo sbagliato vieni colpito. La comoda finestra di fine capriola del gioco originale viene tolta." } },
++        { "Dodge Window: %d frames", { "Finestra di schivata: %d frame", "1 frame = 1/20 di secondo. 5 = 0,25 s (difficile). 3 = molto difficile. 9 = vicino alla capriola media di Dark Souls." } },
++        { "Jump Button", { "Tasto di salto", "Salta quando vuoi mentre sei fermo, cammini o corri a terra.\nAssegna \"Modificatore 2\" nell'editor dei comandi, oppure scegli un altro tasto qui sotto." } },
++        { "Jump Button Combination:", { "Tasto per saltare:", "Tasto che fa saltare Link." } },
++        { "Jump Height: %.1f", { "Altezza del salto: %.1f", "Quanto in alto salta Link. 6,5 è un saltello naturale." } },
++        { "Better Z-Targeting", { "Aggancio migliorato (Z-target)", "L'aggancio prende i bersagli in modo più affidabile:\n- contano i bersagli davanti alla camera, non solo davanti a Link\n- angolo più ampio (circa 80 gradi invece di 60)\n- portata e distanza di aggancio maggiori" } },
++        { "Lock-On Range: %.2fx", { "Portata dell'aggancio: %.2fx", nullptr } },
++        { "Enhanced Lock-On Reticle", { "Mirino di aggancio migliorato", "Animazione di aggancio più rapida, mirino luminoso e pulsante, freccia sul bersaglio che fluttua." } },
++        { "Better Sword Trail", { "Scia della spada migliorata", "Scia della spada più lunga e piena, con un bordo azzurro chiaro che sfuma.\nI colori della scia dell'editor Cosmetici restano validi." } },
++        { "Sword Trail Length: %d", { "Lunghezza della scia: %d", nullptr } },
++        { "More Particles", { "Più particelle", "Nuove particelle con le texture di HarkinianPad:\nscintille e lampo quando colpisci, lampo, onda d'urto, scintille e fumo\nsulle esplosioni delle bombe, Navi più luminosa con una scia morbida,\npolvere quando scatti e salti. I pacchetti di texture non vengono toccati." } },
++        { "Terrain Effects", { "Effetti del terreno", "Passi, atterraggi e schizzi reagiscono al suolo:\npolvere su terra, sabbia e pietra, foglie che volano sull'erba,\nonde e gocce nell'acqua, riflessi sul ghiaccio." } },
++        { "Zone Atmosphere", { "Atmosfera della zona", "Particelle d'ambiente che dipendono dalla zona:\nlucciole e foglie che cadono nelle foreste e nei campi,\npolvere nei deserti, nelle grotte e nei dungeon." } },
++        { "Atmosphere Amount: %.2fx", { "Quantità di atmosfera: %.2fx", nullptr } },
++        { "Charged Attack Effects", { "Effetti dell'attacco caricato", "Attacco rotante con più impatto:\n- bagliore che cresce mentre carichi, scoppio a carica completa\n- onda d'urto e scintille al rilascio\n- grande scia luminosa della spada\n- piccolo fermo, scossa della camera e lampo quando colpisce" } },
++        { "Heavy Hits", { "Colpi pesanti", "I colpi forti si sentono più pesanti: spada di Biggoron, martello, attacchi dall'alto\ne attacchi rotanti hanno un piccolo fermo, scossa della camera, lampo e onda d'urto.\nI normali fendenti di spada non cambiano." } },
++        { "Impact Camera Shake: %.2fx", { "Scossa della camera all'impatto: %.2fx", "0 spegne la scossa della camera." } },
++        { "Navi Hint on Request", { "Consiglio di Navi su richiesta", "Premi il tasto di Navi (C-Su, oppure L se \"Rispondi a Navi con L\" è attivo)\nper sentire il consiglio di Navi per dove ti trovi, quando vuoi,\nsenza aspettare che lampeggi. È il suggerimento del gioco, senza spoiler\noltre a quello che Navi dice normalmente. Funziona più volte." } },
++        { "Navi Stays Quiet Until Asked", { "Navi tace finché non la chiami", "Navi non lampeggia più da sola per offrire un consiglio.\nIl suo aiuto arriva solo quando lo chiedi.\nMeglio insieme a \"Consiglio di Navi su richiesta\"." } },
++        { "Boss Rematches (experimental)", { "Rivincite coi boss (sperimentale)", "Rivivi un boss che hai già sconfitto, da questo menu. Compaiono solo i boss battuti,\nsolo per l'età attuale di Link. Ogni vittoria rende più difficile la rivincita successiva (più danni subiti,\npoi il boss diventa più veloce) e dà rupie più il pieno di cuori, magia e munizioni.\nDurante una rivincita non viene scritto nulla nel salvataggio e la partita viene ripristinata dopo.\nSe perdi, continui da dove avevi iniziato la rivincita." } },
++        { "Rematches won: ", { "Rivincite vinte: ", nullptr } },
++        { "Rematch: ", { "Rivincita: ", nullptr } },
++        { "HarkinianPad Graphics", { "Grafica HarkinianPad", nullptr } },
++        { "Enhanced Graphics (Post-processing)", { "Grafica migliorata (post-processing)", "Interruttore generale degli effetti qui sotto (solo Metal: iPad e Mac).\nUn passaggio in più a schermo intero + un piccolo bagliore a 1/4 di risoluzione.\nSe il gioco scatta, spegni prima il Bagliore." } },
++        { "Filmic Tone Mapping (ACES)", { "Tono cinematografico (ACES)", "Contrasto da cinema: ombre più profonde, luci più morbide." } },
++        { "Exposure: %.2f", { "Esposizione: %.2f", nullptr } },
++        { "Color Grading", { "Correzione colore", "Saturazione, tinta calda e una leggera vignettatura." } },
++        { "Saturation: %.2f", { "Saturazione: %.2f", nullptr } },
++        { "Warmth: %.2f", { "Calore: %.2f", nullptr } },
++        { "Vignette: %.2f", { "Vignettatura: %.2f", nullptr } },
++        { "Bloom (Glow)", { "Bagliore (Bloom)", "Le cose luminose (fuoco, sole, magia) brillano dolcemente." } },
++        { "Bloom Intensity: %.2f", { "Intensità del bagliore: %.2f", nullptr } },
++        { "Bloom Threshold: %.2f", { "Soglia del bagliore: %.2f", "Più basso = più cose brillano." } },
++        { "Sharpening (CAS)", { "Nitidezza (CAS)", "Texture più nitide senza aloni." } },
++        { "Sharpening Amount: %.2f", { "Quantità di nitidezza: %.2f", nullptr } },
++        { "Rim Light", { "Luce sui contorni", "Una luce morbida sul contorno di personaggi e oggetti, calcolata per pixel dalla profondità." } },
++        { "Rim Light Strength: %.2f", { "Intensità della luce sui contorni: %.2f", nullptr } },
++        { "Animated Water (experimental)", { "Acqua animata (sperimentale)", "Acqua che ondeggia con piccoli riflessi di luce (solo Metal).\nRiconosciuta in automatico: può toccare anche qualche altro effetto trasparente." } },
++        { "Water Strength: %.2f", { "Intensità dell'acqua: %.2f", nullptr } },
++        { "Epona Boost+", { "Scatto di Epona+", nullptr } },
++        { "Carrots: %d", { "Carote: %d", nullptr } },
++        { "Sprint Length: %.1fx", { "Durata dello scatto: %.1fx", nullptr } },
++        { "Effects Style", { "Stile degli effetti", "Aspetto di particelle e scia della spada di HarkinianPad:\n- Originale: vicino all'aspetto N64, scintille calde, scia azzurro chiaro\n- Morbido: azzurro e bianco freddi, meno particelle ma più grandi e morbide\n- Molto luminoso: tanta luce, colori saturi, molte scintille" } },
++        { "Section: Movement", { "Movimento", nullptr } },
++        { "Section: Combat", { "Combattimento", nullptr } },
++        { "Section: Lock-on", { "Lock-on", nullptr } },
++        { "Section: Effects and particles", { "Effetti e particelle", nullptr } },
++        { "Section: Atmosphere", { "Atmosfera", nullptr } },
++        { "Section: Navi", { "Navi", nullptr } },
++        { "Section: Bosses", { "Boss", nullptr } },
++        { "Section: Graphics", { "Grafica (Metal: iPad e Mac)", nullptr } },
++        { "Section: General", { "Generale", nullptr } },
++        { "Disable All Extras", { "Disattiva tutti gli Extra", "Spegne tutti gli extra di HarkinianPad e riporta il gioco all'originale.\nLo stato viene salvato: puoi riaccenderli con \"Riattiva gli Extra\"." } },
++        { "Restore Extras", { "Riattiva gli Extra", "Riaccende gli extra che erano accesi prima di spegnerli tutti." } },
++    };
++    return table;
++}
++} // namespace
++
++int HPStr_Language() {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPExtra.Lang"), HP_LANG_ITALIAN) == HP_LANG_ENGLISH ? HP_LANG_ENGLISH
++                                                                                                  : HP_LANG_ITALIAN;
++}
++
++std::string HPTr(const std::string& en) {
++    if (HPStr_Language() == HP_LANG_ENGLISH) {
++        return en;
++    }
++    auto it = Table().find(en);
++    return it == Table().end() ? en : it->second.name;
++}
++
++std::string HPTrTip(const std::string& en, const std::string& fallback) {
++    if (HPStr_Language() == HP_LANG_ENGLISH) {
++        return fallback;
++    }
++    auto it = Table().find(en);
++    return (it == Table().end() || it->second.tip == nullptr) ? fallback : std::string(it->second.tip);
++}
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.h b/soh/soh/Enhancements/HarkinianPad/HPStrings.h
+new file mode 100644
+index 00000000..9dcd128d
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.h
+@@ -0,0 +1,15 @@
++#pragma once
++// HarkinianPad: tabella delle stringhe del menu "Extra" (italiano / inglese).
++// Le chiavi sono i testi inglesi originali; se una voce manca si usa l'inglese.
++#ifdef __cplusplus
++#include <string>
++
++enum HPLanguage { HP_LANG_ITALIAN = 0, HP_LANG_ENGLISH = 1 };
++
++// Lingua corrente (CVar HPExtra.Lang, default italiano).
++int HPStr_Language();
++// Nome tradotto. Se manca la voce (o la lingua e' inglese) restituisce `en`.
++std::string HPTr(const std::string& en);
++// Tooltip tradotto, oppure `fallback` se manca la voce o la lingua e' inglese.
++std::string HPTrTip(const std::string& en, const std::string& fallback);
++#endif
 diff --git a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp b/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp
 index 72f238e6..645d57f8 100644
 --- a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp
@@ -1606,37 +1812,96 @@ index 5b55b033..cefffdea 100644
      // Don't save a nonexistent section
      if (sectionID >= sectionIndex) {
          SPDLOG_ERROR("SaveSection: Section ID not registered.");
-diff --git a/soh/soh/SohGui/SohMenuEnhancements.cpp b/soh/soh/SohGui/SohMenuEnhancements.cpp
-index 759e0605..bda501b1 100644
---- a/soh/soh/SohGui/SohMenuEnhancements.cpp
-+++ b/soh/soh/SohGui/SohMenuEnhancements.cpp
-@@ -14,6 +14,7 @@
- #include <libultraship/bridge/consolevariablebridge.h>
- #include <soh/ResourceManagerHelpers.h>
- #include "soh/ShipInit.hpp"
+diff --git a/soh/soh/SohGui/SohMenu.cpp b/soh/soh/SohGui/SohMenu.cpp
+index bf6c2844..8f598c76 100644
+--- a/soh/soh/SohGui/SohMenu.cpp
++++ b/soh/soh/SohGui/SohMenu.cpp
+@@ -86,6 +86,7 @@ SohMenu::SohMenu(const std::string& consoleVariable, const std::string& name)
+ void SohMenu::AddMenuElements() {
+     AddMenuSettings();
+     AddMenuEnhancements();
++    AddMenuExtra();
+     AddMenuRandomizer();
+ #ifndef SOH_DISABLE_NETWORKING
+     AddMenuNetwork();
+diff --git a/soh/soh/SohGui/SohMenu.h b/soh/soh/SohGui/SohMenu.h
+index feec116a..1d2c8969 100644
+--- a/soh/soh/SohGui/SohMenu.h
++++ b/soh/soh/SohGui/SohMenu.h
+@@ -40,6 +40,7 @@ class SohMenu : public Ship::Menu {
+     void AddMenuElements();
+     void AddMenuSettings();
+     void AddMenuEnhancements();
++    void AddMenuExtra();
+     void AddMenuDevTools();
+     void AddMenuRandomizer();
+     void AddMenuNetwork();
+diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
+new file mode 100644
+index 00000000..ab89665d
+--- /dev/null
++++ b/soh/soh/SohGui/SohMenuExtra.cpp
+@@ -0,0 +1,346 @@
++#include "SohMenu.h"
++#include <soh/Enhancements/enhancementTypes.h>
++#include <soh/OTRGlobals.h>
++#include <ship/Context.h>
++#include <libultraship/bridge/consolevariablebridge.h>
++#include "soh/ShipInit.hpp"
 +#include "soh/Enhancements/HarkinianPad/HPRematch.h"
- 
- extern "C" {
- #include "functions.h"
-@@ -49,6 +50,13 @@ static std::map<int32_t, const char*> bunnyHoodEffectMap = {
-     { BUNNY_HOOD_FAST_AND_JUMP, "Faster + Longer Jump" },
- };
- 
-+// HarkinianPad extras: effects style (HPFxStyle in soh/Enhancements/HarkinianPad/HPFx.h).
++#include "soh/Enhancements/HarkinianPad/HPStrings.h"
++#include "soh/Enhancements/HarkinianPad/HPExtra.h"
++
++extern "C" {
++#include "z64.h"
++#include "functions.h"
++#include "variables.h"
++#include "macros.h"
++}
++
++// Scheda "Extra": tutte le modifiche HarkinianPad, divise per sezione.
++// I testi vengono scritti in inglese qui e tradotti a ogni frame da HPStrings (vedi fondo).
++namespace SohGui {
++extern std::shared_ptr<SohMenu> mSohMenu;
++
++using namespace UIWidgets;
++
++// Stile degli effetti (HPFxStyle in soh/Enhancements/HarkinianPad/HPFx.h).
 +static const std::map<int32_t, const char*> hpEffectsStyles = {
 +    { 0, "Original" },
 +    { 1, "Soft (BotW-inspired)" },
 +    { 2, "Very Bright" },
 +};
++static const std::map<int32_t, const char*> hpEffectsStylesIt = {
++    { 0, "Originale" },
++    { 1, "Morbido (stile BotW)" },
++    { 2, "Molto luminoso" },
++};
 +
- static const std::map<int32_t, const char*> dekuStickCheat = {
-     { DEKU_STICK_NORMAL, "Normal" },
-     { DEKU_STICK_UNBREAKABLE, "Unbreakable" },
-@@ -338,6 +346,250 @@ void SohMenu::AddMenuEnhancements() {
-         .CVar(CVAR_ENHANCEMENT("ReworkedTargeting.Btn"))
-         .Options(BtnSelectorOptions().Tooltip("Buttons to activate target switching."));
- 
-+    AddWidget(path, "HarkinianPad Extras", WIDGET_SEPARATOR_TEXT);
++void SohMenu::AddMenuExtra() {
++    AddMenuEntry("Extra", CVAR_SETTING("Menu.ExtraSidebarSection"));
++
++    WidgetPath path = { "Extra", "Extra", SECTION_COLUMN_1 };
++    AddSidebarEntry("Extra", path.sidebarName, 3);
++    path.column = SECTION_COLUMN_1;
++    AddWidget(path, "Section: General", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Language / Lingua", WIDGET_CVAR_COMBOBOX)
++        .CVar(CVAR_ENHANCEMENT("HPExtra.Lang"))
++        .PreFunc([](WidgetInfo& info) {
++            auto* combo = static_cast<ComboboxOptions*>(info.options.get());
++            combo->comboMap = { { HP_LANG_ITALIAN, "Italiano" }, { HP_LANG_ENGLISH, "English" } };
++        })
++        .Options(ComboboxOptions()
++                     .ComboMap({ { HP_LANG_ITALIAN, "Italiano" }, { HP_LANG_ENGLISH, "English" } })
++                     .DefaultIndex(HP_LANG_ITALIAN)
++                     .Tooltip("Lingua del menu Extra / Language of the Extra menu."));
++    AddWidget(path, "Disable All Extras", WIDGET_BUTTON)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = HPExtra_IsSuspended(); })
++        .Callback([](WidgetInfo& info) { HPExtra_DisableAll(); });
++    AddWidget(path, "Restore Extras", WIDGET_BUTTON)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPExtra_IsSuspended(); })
++        .Callback([](WidgetInfo& info) { HPExtra_RestoreAll(); });
++    AddWidget(path, "Section: Movement", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Sprint (Hold Roll)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPSprint.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Like the remake: roll with A and keep holding A to keep running faster."));
@@ -1676,6 +1941,44 @@ index 759e0605..bda501b1 100644
 +        .CVar(CVAR_ENHANCEMENT("HPJump.Height"))
 +        .Options(FloatSliderOptions().Min(4.0f).Max(9.0f).DefaultValue(6.5f).Format("%.1f").Tooltip(
 +            "How high Link jumps. 6.5 is a natural hop."));
++    AddWidget(path, "Epona Boost+", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPEpona.Enabled"))
++        .Options(CheckboxOptions().Tooltip("More carrots for Epona and a longer sprint after each carrot."));
++    AddWidget(path, "Carrots: %d", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPEpona.Carrots"))
++        .Options(IntSliderOptions().Min(6).Max(10).DefaultValue(8).Tooltip("The original game has 6."));
++    AddWidget(path, "Sprint Length: %.1fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPEpona.SprintLength"))
++        .Options(FloatSliderOptions().Min(1.0f).Max(3.0f).DefaultValue(1.8f).Format("%.1fx").Tooltip(
++            "How long the burst of speed lasts after each carrot. 1.0 is the original game."));
++    AddWidget(path, "Section: Combat", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Heavy Hits", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHeavy.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Strong attacks feel heavier: Biggoron's sword, hammer, jump attacks\n"
++                                           "and spin attacks get a tiny freeze, camera shake, impact flash and\n"
++                                           "shock wave. Normal sword slashes are not changed."));
++    AddWidget(path, "Charged Attack Effects", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPCharged.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Spin attack with more impact:\n"
++                                           "- glow that grows while you charge, burst when fully charged\n"
++                                           "- shock wave and sparks when you release\n"
++                                           "- big bright sword trail\n"
++                                           "- tiny freeze, camera shake and impact flash when it hits"));
++    AddWidget(path, "Impact Camera Shake: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPHeavy.Shake"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "0 turns the camera shake off."));
++    AddWidget(path, "Section: Lock-on", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Better Z-Targeting", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPTargeting.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Lock-on catches targets more reliably:\n"
@@ -1692,6 +1995,8 @@ index 759e0605..bda501b1 100644
 +        .CVar(CVAR_ENHANCEMENT("HPLockOn.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Faster lock-on animation, glowing and pulsing reticle, "
 +                                           "floating target arrow."));
++    path.column = SECTION_COLUMN_2;
++    AddWidget(path, "Section: Effects and particles", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Better Sword Trail", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Longer, fuller sword trail that fades into a light blue edge.\n"
@@ -1713,6 +2018,26 @@ index 759e0605..bda501b1 100644
 +        .Options(CheckboxOptions().Tooltip("Footsteps, landings and splashes react to the ground:\n"
 +                                           "dust on dirt, sand and stone, flying leaves on grass,\n"
 +                                           "ripples and droplets in water, glints on ice."));
++    AddWidget(path, "Effects Style", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPParticles.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPTerrain.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPFx.Style"))
++        .Options(ComboboxOptions()
++                     .ComboMap(hpEffectsStyles)
++                     .DefaultIndex(0)
++                     .Tooltip("Look of the HarkinianPad particles and sword trail:\n"
++                              "- Original: close to the N64 look, warm sparks, light blue trail\n"
++                              "- Soft: cool cyan and white, fewer but larger soft particles\n"
++                              "- Very Bright: lots of light, saturated colors, many sparks"));
++
++    AddWidget(path, "Section: Atmosphere", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Zone Atmosphere", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Ambient particles that depend on the area:\n"
@@ -1724,26 +2049,7 @@ index 759e0605..bda501b1 100644
 +        })
 +        .CVar(CVAR_ENHANCEMENT("HPAtmosphere.Intensity"))
 +        .Options(FloatSliderOptions().Min(0.25f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx"));
-+    AddWidget(path, "Charged Attack Effects", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPCharged.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Spin attack with more impact:\n"
-+                                           "- glow that grows while you charge, burst when fully charged\n"
-+                                           "- shock wave and sparks when you release\n"
-+                                           "- big bright sword trail\n"
-+                                           "- tiny freeze, camera shake and impact flash when it hits"));
-+    AddWidget(path, "Heavy Hits", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPHeavy.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Strong attacks feel heavier: Biggoron's sword, hammer, jump attacks\n"
-+                                           "and spin attacks get a tiny freeze, camera shake, impact flash and\n"
-+                                           "shock wave. Normal sword slashes are not changed."));
-+    AddWidget(path, "Impact Camera Shake: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPHeavy.Shake"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
-+            "0 turns the camera shake off."));
++    AddWidget(path, "Section: Navi", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Navi Hint on Request", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPNaviHint.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Press the Navi button (C-Up, or L if \"Answer Navi Prompt with L\" is on)\n"
@@ -1755,6 +2061,7 @@ index 759e0605..bda501b1 100644
 +        .Options(CheckboxOptions().Tooltip("Navi no longer flashes by herself to offer a hint.\n"
 +                                           "Her advice only comes when you ask for it.\n"
 +                                           "Best together with \"Navi Hint on Request\"."));
++    AddWidget(path, "Section: Bosses", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Boss Rematches (experimental)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPRematch.Enabled"))
 +        .Options(CheckboxOptions().Tooltip(
@@ -1765,16 +2072,20 @@ index 759e0605..bda501b1 100644
 +            "If you lose, you just continue from where you started the rematch."));
 +    AddWidget(path, "Rematch wins", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
 +        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPRematch.Enabled"), 0) == 0;
-+        info.name = "Rematches won: " + std::to_string(HPRematch_Wins());
++        info.name = HPTr("Rematches won: ") + std::to_string(HPRematch_Wins());
 +    });
 +    for (int bossIndex = 0; bossIndex < HPRematch_BossCount(); bossIndex++) {
 +        AddWidget(path, std::string("Rematch: ") + HPRematch_BossName(bossIndex), WIDGET_BUTTON)
-+            .PreFunc([bossIndex](WidgetInfo& info) { info.isHidden = !HPRematch_Available(bossIndex); })
++            .PreFunc([bossIndex](WidgetInfo& info) {
++                info.isHidden = !HPRematch_Available(bossIndex);
++                info.name = HPTr("Rematch: ") + HPRematch_BossName(bossIndex);
++            })
 +            .Callback([bossIndex](WidgetInfo& info) { HPRematch_Request(bossIndex); });
 +    }
 +
 +    // HarkinianPad graphics (Metal backend: iPad / Mac). Everything off until the master switch is on.
-+    AddWidget(path, "HarkinianPad Graphics", WIDGET_SEPARATOR_TEXT);
++    path.column = SECTION_COLUMN_3;
++    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
 +    auto hpPostHidden = [](WidgetInfo& info) {
 +        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0;
 +    };
@@ -1845,44 +2156,38 @@ index 759e0605..bda501b1 100644
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.Water"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.WaterStrength"))
 +        .Options(FloatSliderOptions().Min(0.2f).Max(2.0f).DefaultValue(1.0f).Format("%.2f"));
-+    AddWidget(path, "Epona Boost+", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("More carrots for Epona and a longer sprint after each carrot."));
-+    AddWidget(path, "Carrots: %d", WIDGET_CVAR_SLIDER_INT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.Carrots"))
-+        .Options(IntSliderOptions().Min(6).Max(10).DefaultValue(8).Tooltip("The original game has 6."));
-+    AddWidget(path, "Sprint Length: %.1fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.SprintLength"))
-+        .Options(FloatSliderOptions().Min(1.0f).Max(3.0f).DefaultValue(1.8f).Format("%.1fx").Tooltip(
-+            "How long the burst of speed lasts after each carrot. 1.0 is the original game."));
-+    AddWidget(path, "Effects Style", WIDGET_CVAR_COMBOBOX)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPParticles.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPTerrain.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPFx.Style"))
-+        .Options(ComboboxOptions()
-+                     .ComboMap(hpEffectsStyles)
-+                     .DefaultIndex(0)
-+                     .Tooltip("Look of the HarkinianPad particles and sword trail:\n"
-+                              "- Original: close to the N64 look, warm sparks, light blue trail\n"
-+                              "- Soft: cool cyan and white, fewer but larger soft particles\n"
-+                              "- Very Bright: lots of light, saturated colors, many sparks"));
 +
-     AddWidget(path, "Item Count Messages", WIDGET_SEPARATOR_TEXT);
-     AddWidget(path, "Gold Skulltula Tokens", WIDGET_CVAR_CHECKBOX)
-         .CVar(CVAR_ENHANCEMENT("InjectItemCounts.GoldSkulltula"))
++    // Traduzione: avvolge il preFunc di ogni widget. A ogni frame imposta nome e tooltip
++    // nella lingua scelta (italiano di default, ripiego sull'inglese se manca la voce).
++    auto& columns = menuEntries.at("Extra").sidebars.at("Extra").columnWidgets;
++    for (auto& column : columns) {
++        for (auto& widget : column) {
++            if (widget.name.empty() || widget.name == "Language / Lingua") {
++                continue;
++            }
++            const std::string enName = widget.name;
++            const std::string enTip = widget.options ? widget.options->tooltip : std::string();
++            const WidgetFunc inner = widget.preFunc;
++            widget.preFunc = [enName, enTip, inner](WidgetInfo& info) {
++                if (inner) {
++                    inner(info);
++                }
++                // Le voci dal nome dinamico (conteggi, boss) si traducono nel loro preFunc.
++                if (enName != "Rematch wins" && enName.rfind("Rematch: ", 0) != 0) {
++                    info.name = HPTr(enName);
++                }
++                if (info.options) {
++                    info.options->tooltip = HPTrTip(enName, enTip);
++                    if (enName == "Effects Style") {
++                        static_cast<ComboboxOptions*>(info.options.get())->comboMap =
++                            HPStr_Language() == HP_LANG_ENGLISH ? hpEffectsStyles : hpEffectsStylesIt;
++                    }
++                }
++            };
++        }
++    }
++}
++} // namespace SohGui
 diff --git a/soh/src/code/z_actor.c b/soh/src/code/z_actor.c
 index 77c5abce..39fd1daf 100644
 --- a/soh/src/code/z_actor.c

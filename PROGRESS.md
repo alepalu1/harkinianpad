@@ -17,5 +17,12 @@ Tutti i extras sono in `soh/soh/SohGui/SohMenuEnhancements.cpp`, scheda Enhancem
 - Niente ROM/file di gioco/pack nel repo. Build solo nel repo privato `alepalu1/harkinianpad-private`; branch di lavoro `claude/harkinianpad-mod-pack-virwdb`.
 - Rigenerare patch: scratch tree `/tmp/claude-0/-home-user-harkinianpad/63ef9e13-2ea0-5dcc-8ea3-33977b62fc57/scratchpad/src/sw` (può sparire: in tal caso riapplicare le patch su sources/Shipwright).
 
+## Gruppo 0 - FATTO (da provare su iPad)
+- Nuova scheda "Extra" (`SohMenuExtra.cpp`), 3 colonne: Generale (lingua, disattiva/riattiva tutti), Movimento, Combattimento, Lock-on | Effetti e particelle, Atmosfera, Navi, Boss | Grafica. Le voci non sono più in Enhancements > Quality of Life.
+- Italiano di default, selezionabile (CVar `HPExtra.Lang`, 0=it, 1=en). Tabella in `HPStrings.cpp` (chiave = nome inglese; ripiego inglese). Per nuove voci: aggiungere il widget in SohMenuExtra.cpp + una riga in HPStrings.cpp.
+- "Disattiva tutti gli Extra" salva lo stato (`HPExtra.Saved<i>`) e spegne; "Riattiva" ripristina. Lista toggle in `HPExtra.cpp` (aggiungere i nuovi extra lì).
+- Sezioni UI e mappa / Difficoltà non esistono ancora (nascono coi Gruppi 3-5).
+- Decisione utente: "sostituisci tutto tranne epona" = Z-target/mirino e Navi verranno SOSTITUITI dai Gruppi 1 e 6 quando li facciamo; per ora restano funzionanti. Epona resta.
+
 ## Prossimo passo
-Gruppo 0 (menu "Extra"): mostrare piano breve e aspettare ok.
+Gruppo 0B passo 1 (solo indagine sull'italianizzazione) oppure Gruppo 1: mostrare piano e aspettare ok.
