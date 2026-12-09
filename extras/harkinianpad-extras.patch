@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..44621811
+index 00000000..4d49674a
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,1040 @@
+@@ -0,0 +1,1166 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -109,6 +109,7 @@ index 00000000..44621811
 +// Stordimento: l'attore resta fermo, ma torna colpibile mentre Link sta menando la spada
 +// (un attore congelato non viene aggiornato e quindi il suo collider non puo' essere colpito).
 +std::unordered_map<Actor*, u32> sStun;
++std::unordered_map<Actor*, int> sMaxHealth; // vita iniziale vista per ogni nemico (per la barra)
 +
 +void StunActor(PlayState* play, Actor* a, int frames) {
 +    u32 until = play->gameplayFrames + frames;
@@ -524,6 +525,11 @@ index 00000000..44621811
 +    if (PostureOn()) {
 +        PosturePrune(play);
 +    }
++    if ((play->gameplayFrames % 40) == 0) {
++        for (auto it = sMaxHealth.begin(); it != sMaxHealth.end();) {
++            it = ActorStillExists(play, it->first) ? std::next(it) : sMaxHealth.erase(it);
++        }
++    }
 +
 +    if (CVarGetInteger(HPC("HPBossBar.Enabled"), 0)) {
 +        BossUpdate(play);
@@ -669,6 +675,68 @@ index 00000000..44621811
 +// ---------------------------------------------------------------------------------------------
 +// HUD moderno: barra vita, barra magia e rupie disegnate al posto di quelle originali.
 +float sHudHealthLag = -1.0f;
++int sHudKeys = -1;
++u32 sHudKeysStamp = 0;
++
++// Vignetta rossa ai bordi quando la vita e' bassa.
++void DrawLowHealthVignette(ImDrawList* dl, ImGuiViewport* vp, float alphaF) {
++    const int hearts = gSaveContext.healthCapacity / 16;
++    const float health = gSaveContext.health;
++    if (health <= 0.0f || health > 16.0f * (hearts > 6 ? 2 : 1)) {
++        return;
++    }
++    const float pulse = 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 4.0f);
++    const int a = static_cast<int>((70 + 60 * pulse) * alphaF);
++    const ImU32 red = IM_COL32(170, 0, 20, a);
++    const ImU32 clear = IM_COL32(170, 0, 20, 0);
++    const ImVec2 p0 = vp->Pos;
++    const ImVec2 p1(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
++    const float e = vp->Size.y * 0.16f;
++    dl->AddRectFilledMultiColor(p0, ImVec2(p1.x, p0.y + e), red, red, clear, clear);
++    dl->AddRectFilledMultiColor(ImVec2(p0.x, p1.y - e), p1, clear, clear, red, red);
++    dl->AddRectFilledMultiColor(p0, ImVec2(p0.x + e, p1.y), red, clear, clear, red);
++    dl->AddRectFilledMultiColor(ImVec2(p1.x - e, p0.y), p1, clear, red, red, clear);
++}
++
++// Barra vita moderna del bersaglio agganciato (sostituisce quella di SoH con l'HUD moderno).
++void DrawTargetHealth(ImDrawList* dl, ImGuiViewport* vp, float scale) {
++    PlayState* play = gPlayState;
++    if (play == nullptr || play->pauseCtx.state != 0) {
++        return;
++    }
++    if (!CVarGetInteger(CVAR_ENHANCEMENT("EnemyHealthBar"), 0) && !CVarGetInteger(HPC("HPLockMode.Enabled"), 0)) {
++        return;
++    }
++    Player* player = GET_PLAYER(play);
++    Actor* t = player != nullptr ? player->focusActor : nullptr;
++    if (t == nullptr || t->category != ACTORCAT_ENEMY || t->update == nullptr) {
++        return;
++    }
++    int& maxH = sMaxHealth[t];
++    maxH = std::max<int>(maxH, t->colChkInfo.health);
++    if (maxH <= 0) {
++        return;
++    }
++    Vec3f top = t->focus.pos;
++    top.y += 28.0f;
++    ImVec2 c;
++    if (!WorldToScreen(play, top, vp, &c)) {
++        return;
++    }
++    const float f = std::clamp(static_cast<float>(t->colChkInfo.health) / maxH, 0.0f, 1.0f);
++    const float w = 96.0f * scale;
++    const float h = 8.0f * scale;
++    const float x0 = c.x - w * 0.5f;
++    const float y0 = c.y - h - 14.0f * scale; // sopra la barra della postura
++    dl->AddRectFilled(ImVec2(x0 - 2, y0 - 2), ImVec2(x0 + w + 2, y0 + h + 2), IM_COL32(0, 0, 0, 180), 4.0f * scale);
++    if (f > 0.0f) {
++        const ImU32 top = IM_COL32(255, 100, 100, 250);
++        const ImU32 bot = IM_COL32(170, 20, 35, 250);
++        dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x0 + w * f, y0 + h), top, top, bot, bot);
++    }
++    dl->AddRect(ImVec2(x0 - 2, y0 - 2), ImVec2(x0 + w + 2, y0 + h + 2), IM_COL32(235, 235, 245, 170), 4.0f * scale, 0,
++                1.0f);
++}
 +
 +bool HudModern() {
 +    return CVarGetInteger(HPC("HPHud.Style"), 1) == 1;
@@ -772,6 +840,20 @@ index 00000000..44621811
 +        const ImU32 tc = full ? IM_COL32(140, 255, 140, A(magicAlphaF, 255)) : IM_COL32(255, 245, 235, A(magicAlphaF, 255));
 +        dl->AddText(font, fs, ImVec2(x0 + gr * 2.0f + 9.0f * scale + 1, gc.y - fs * 0.5f + 1), IM_COL32(0, 0, 0, A(magicAlphaF, 200)), buf);
 +        dl->AddText(font, fs, ImVec2(x0 + gr * 2.0f + 9.0f * scale, gc.y - fs * 0.5f), tc, buf);
++
++        // --- Chiavette del dungeon (solo dove il gioco le mostrerebbe) ---
++        if (sHudKeys >= 0 && play->gameplayFrames <= sHudKeysStamp + 2) {
++            const float kx = x0 + gr * 2.0f + 9.0f * scale + font->CalcTextSizeA(fs, FLT_MAX, 0.0f, buf).x + 26.0f * scale;
++            const float ky = gc.y;
++            const ImU32 kc = IM_COL32(230, 230, 240, A(magicAlphaF, 255));
++            dl->AddCircle(ImVec2(kx, ky - 3.0f * scale), 4.5f * scale, kc, 16, 2.2f * scale);
++            dl->AddLine(ImVec2(kx, ky + 1.5f * scale), ImVec2(kx, ky + 9.0f * scale), kc, 2.2f * scale);
++            dl->AddLine(ImVec2(kx, ky + 6.0f * scale), ImVec2(kx + 4.0f * scale, ky + 6.0f * scale), kc, 2.0f * scale);
++            char kb[8];
++            snprintf(kb, sizeof(kb), "%d", sHudKeys);
++            dl->AddText(font, fs, ImVec2(kx + 10.0f * scale + 1, ky - fs * 0.5f + 1), IM_COL32(0, 0, 0, A(magicAlphaF, 200)), kb);
++            dl->AddText(font, fs, ImVec2(kx + 10.0f * scale, ky - fs * 0.5f), IM_COL32(255, 245, 235, A(magicAlphaF, 255)), kb);
++        }
 +    }
 +}
 +
@@ -797,6 +879,36 @@ index 00000000..44621811
 +        st.FrameBorderSize = 0.0f;
 +        st.ItemSpacing = ImVec2(sOriginal.ItemSpacing.x * 1.15f, sOriginal.ItemSpacing.y * 1.25f);
 +        st.FramePadding = ImVec2(sOriginal.FramePadding.x * 1.2f, sOriginal.FramePadding.y * 1.3f);
++        // Palette scura moderna: blu notte con accento verde acqua e oro.
++        ImVec4* c = st.Colors;
++        const ImVec4 accent(0.18f, 0.72f, 0.70f, 1.00f);
++        const ImVec4 accentHi(0.30f, 0.85f, 0.82f, 1.00f);
++        c[ImGuiCol_WindowBg] = ImVec4(0.06f, 0.07f, 0.10f, 0.94f);
++        c[ImGuiCol_ChildBg] = ImVec4(0.08f, 0.09f, 0.13f, 0.60f);
++        c[ImGuiCol_PopupBg] = ImVec4(0.07f, 0.08f, 0.11f, 0.97f);
++        c[ImGuiCol_Border] = ImVec4(0.25f, 0.28f, 0.36f, 0.50f);
++        c[ImGuiCol_FrameBg] = ImVec4(0.13f, 0.15f, 0.20f, 1.00f);
++        c[ImGuiCol_FrameBgHovered] = ImVec4(0.18f, 0.21f, 0.28f, 1.00f);
++        c[ImGuiCol_FrameBgActive] = ImVec4(0.20f, 0.26f, 0.32f, 1.00f);
++        c[ImGuiCol_TitleBg] = ImVec4(0.06f, 0.07f, 0.10f, 1.00f);
++        c[ImGuiCol_TitleBgActive] = ImVec4(0.09f, 0.11f, 0.16f, 1.00f);
++        c[ImGuiCol_Button] = ImVec4(0.15f, 0.18f, 0.24f, 1.00f);
++        c[ImGuiCol_ButtonHovered] = ImVec4(0.16f, 0.45f, 0.46f, 1.00f);
++        c[ImGuiCol_ButtonActive] = accent;
++        c[ImGuiCol_Header] = ImVec4(0.15f, 0.40f, 0.42f, 0.70f);
++        c[ImGuiCol_HeaderHovered] = ImVec4(0.18f, 0.55f, 0.55f, 0.80f);
++        c[ImGuiCol_HeaderActive] = accent;
++        c[ImGuiCol_CheckMark] = accentHi;
++        c[ImGuiCol_SliderGrab] = accent;
++        c[ImGuiCol_SliderGrabActive] = accentHi;
++        c[ImGuiCol_Tab] = ImVec4(0.11f, 0.13f, 0.18f, 1.00f);
++        c[ImGuiCol_TabHovered] = ImVec4(0.18f, 0.55f, 0.55f, 0.90f);
++        c[ImGuiCol_TabActive] = ImVec4(0.15f, 0.45f, 0.46f, 1.00f);
++        c[ImGuiCol_Separator] = ImVec4(0.30f, 0.33f, 0.42f, 0.60f);
++        c[ImGuiCol_Text] = ImVec4(0.94f, 0.94f, 0.96f, 1.00f);
++        c[ImGuiCol_TextDisabled] = ImVec4(0.55f, 0.57f, 0.63f, 1.00f);
++        c[ImGuiCol_ScrollbarBg] = ImVec4(0.05f, 0.06f, 0.08f, 0.60f);
++        c[ImGuiCol_ScrollbarGrab] = ImVec4(0.25f, 0.28f, 0.36f, 1.00f);
 +        sApplied = true;
 +    } else if (!on && sApplied && sSaved) {
 +        st = sOriginal;
@@ -820,8 +932,13 @@ index 00000000..44621811
 +            ImDrawList* dlr = ImGui::GetForegroundDrawList(vpr);
 +            const float sc = std::max(vpr->Size.y / 1080.0f, 0.6f);
 +            ApplyModernStyle(HudModern());
-+            if (HudModern()) {
-+                DrawModernHud(ImGui::GetBackgroundDrawList(vpr), vpr, sc);
++            if (HudModern() && gPlayState != nullptr && gSaveContext.gameMode == GAMEMODE_NORMAL) {
++                ImDrawList* bg = ImGui::GetBackgroundDrawList(vpr);
++                if (gPlayState->pauseCtx.state == 0) {
++                    DrawLowHealthVignette(bg, vpr, std::clamp(gPlayState->interfaceCtx.healthAlpha / 255.0f, 0.0f, 1.0f));
++                    DrawTargetHealth(bg, vpr, sc);
++                }
++                DrawModernHud(bg, vpr, sc);
 +            }
 +            if (PostureOn()) {
 +                DrawEnemyPosture(ImGui::GetBackgroundDrawList(vpr), vpr, sc);
@@ -1013,6 +1130,15 @@ index 00000000..44621811
 +    return HudModern() ? 1 : 0;
 +}
 +
++extern "C" s32 HPHud_ReportKeys(PlayState* play, s32 keys) {
++    if (!HudModern()) {
++        return 0;
++    }
++    sHudKeys = keys;
++    sHudKeysStamp = play->gameplayFrames;
++    return 1;
++}
++
 +extern "C" s32 HPReticle_Enabled(void) {
 +    return CVarGetInteger(HPC("HPReticle.Enabled"), 0);
 +}
@@ -1080,10 +1206,10 @@ index 00000000..44621811
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..6cc190f8
+index 00000000..cb33b7ba
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,39 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -1105,6 +1231,8 @@ index 00000000..6cc190f8
 +// e z_player_lib.c comunica qui il punto mirato (coordinate NDC) da disegnare con ImGui.
 +// 1 se l'HUD moderno sostituisce vita, magia e rupie originali.
 +s32 HPHud_Modern(void);
++// Chiavette del dungeon: con l'HUD moderno le disegna lui (ritorna 1 = non disegnare le originali).
++s32 HPHud_ReportKeys(PlayState* play, s32 keys);
 +s32 HPReticle_Enabled(void);
 +void HPReticle_Report(PlayState* play, Vec3f* hitPos, f32 ndcX, f32 ndcY);
 +
@@ -3868,7 +3996,7 @@ index ee3882f8..7a9c77c8 100644
  
  /**
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
-index c4661b4d..ae327111 100644
+index c4661b4d..55d8ee9a 100644
 --- a/soh/src/code/z_parameter.c
 +++ b/soh/src/code/z_parameter.c
 @@ -9,6 +9,7 @@
@@ -3896,7 +4024,17 @@ index c4661b4d..ae327111 100644
              HealthMeter_Draw(play);
          }
  
-@@ -5561,7 +5563,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5430,7 +5432,8 @@ void Interface_Draw(PlayState* play) {
+                     case SCENE_GANONS_TOWER_COLLAPSE_INTERIOR:
+                     case SCENE_INSIDE_GANONS_CASTLE_COLLAPSE:
+                     case SCENE_TREASURE_BOX_SHOP:
+-                        if (gSaveContext.inventory.dungeonKeys[gSaveContext.mapIndex] >= 0) {
++                        if (gSaveContext.inventory.dungeonKeys[gSaveContext.mapIndex] >= 0 &&
++                            !HPHud_ReportKeys(play, gSaveContext.inventory.dungeonKeys[gSaveContext.mapIndex])) {
+                             s16 X_Margins_SKC;
+                             s16 Y_Margins_SKC;
+                             if (CVarGetInteger(CVAR_COSMETIC("HUD.SmallKey.UseMargins"), 0) != 0) {
+@@ -5561,7 +5564,7 @@ void Interface_Draw(PlayState* play) {
              Interface_DrawLineupTick(play);
          }
  
@@ -3905,16 +4043,16 @@ index c4661b4d..ae327111 100644
              Interface_DrawMagicBar(play);
          }
  
-@@ -5579,7 +5581,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5579,7 +5582,7 @@ void Interface_Draw(PlayState* play) {
              }
  
              // Render enemy health bar after Z-target to leverage set variables
 -            if (CVarGetInteger(CVAR_ENHANCEMENT("EnemyHealthBar"), 0)) {
-+            if (CVarGetInteger(CVAR_ENHANCEMENT("EnemyHealthBar"), 0) || HPCombat_ModernLockOn()) {
++            if ((CVarGetInteger(CVAR_ENHANCEMENT("EnemyHealthBar"), 0) || HPCombat_ModernLockOn()) && !HPHud_Modern()) {
                  Interface_DrawEnemyHealthBar(&play->actorCtx.targetCtx, play);
              }
          }
-@@ -6017,7 +6019,7 @@ void Interface_Draw(PlayState* play) {
+@@ -6017,7 +6020,7 @@ void Interface_Draw(PlayState* play) {
                              CarrotsPosX = -9999;
                          }
                      }
