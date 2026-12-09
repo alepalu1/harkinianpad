@@ -42,3 +42,9 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Souls: ogni parte regolabile (danni, cuori, bottino, nemici/boss veloci, vita nemici, i-frame).
 - Postura stile Sekiro (HPPosture.*): parate/colpi riempiono la barra, rotta = stordimento + colpo mortale; barra mostrata nella barra del boss; barre cinema a inizio scontro.
 - Ancora NON fatti: G4 UI, G5 mappa dungeon, G0B traduzione completa, modalita' foto, attacchi unici per boss.
+
+## Fix riposta + postura nemici + HUD moderno
+- Bug riposta: il filtro colore rosso (0x4000) usato per lo stordimento e' l'invincibilita' di molti nemici -> rimosso.
+- Postura anche per i nemici normali (barra sopra la testa, stile Sekiro); servono ~3 parate (nemici) / ~5 (boss), recupera dopo 2 s.
+- HUD moderno (HPHud.Style, default Moderno): barra vita/magia/rupie in ImGui, originali nascosti; menu con angoli arrotondati.
+- Voci dei menu a tendina tradotte.

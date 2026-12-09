@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..8da57196
+index 00000000..44621811
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,809 @@
+@@ -0,0 +1,1040 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -116,12 +116,22 @@ index 00000000..8da57196
 +    cur = std::max(cur, until);
 +}
 +
++u32 sLastSwingFrame = 0;
++
 +void StunUpdate(PlayState* play, Player* player) {
-+    const bool swinging = player->meleeWeaponState != 0;
++    if (player->meleeWeaponState != 0) {
++        sLastSwingFrame = play->gameplayFrames;
++    }
++    // Il danno viene applicato al nemico nel suo aggiornamento successivo al colpo: lo lascio
++    // aggiornare durante il fendente e per 3 frame dopo.
++    const bool swinging = play->gameplayFrames <= sLastSwingFrame + 3;
 +    for (auto it = sStun.begin(); it != sStun.end();) {
 +        Actor* a = it->first;
-+        if (play->gameplayFrames >= it->second || !ActorStillExists(play, a)) {
-+            a->freezeTimer = 0;
++        const bool exists = ActorStillExists(play, a);
++        if (play->gameplayFrames >= it->second || !exists) {
++            if (exists) {
++                a->freezeTimer = 0;
++            }
 +            it = sStun.erase(it);
 +            continue;
 +        }
@@ -169,7 +179,6 @@ index 00000000..8da57196
 +    const int frames = secs * 20;
 +    p->brokenUntil = play->gameplayFrames + frames;
 +    StunActor(play, a, boss ? frames * 2 / 3 : frames);
-+    Actor_SetColorFilter(a, 0x4000, 255, 0, frames);
 +    Vec3f pos = a->world.pos;
 +    pos.y += 40.0f;
 +    HP_SpawnHitSparkles(play, &pos);
@@ -190,8 +199,9 @@ index 00000000..8da57196
 +            continue;
 +        }
 +        // Recupera lentamente se per 3 secondi non succede nulla.
-+        if (play->gameplayFrames > p.lastGain + 60 && p.value > 0.0f) {
-+            p.value = std::max(0.0f, p.value - 1.0f);
++        // Recupera se per 2 secondi non la riempi: servono parate ravvicinate.
++        if (play->gameplayFrames > p.lastGain + 40 && p.value > 0.0f) {
++            p.value = std::max(0.0f, p.value - 1.5f);
 +        }
 +        ++it;
 +    }
@@ -511,7 +521,7 @@ index 00000000..8da57196
 +        }
 +    }
 +
-+    if (PostureOn() && (play->gameplayFrames % 20) == 0) {
++    if (PostureOn()) {
 +        PosturePrune(play);
 +    }
 +
@@ -541,12 +551,14 @@ index 00000000..8da57196
 +                     CVarGetInteger(HPC("HPBossBar.Enabled"), 0) || CVarGetInteger(HPC("HPPosture.Enabled"), 0);
 +    COND_HOOK(OnPlayerUpdate, any, OnPlayerUpdateCombat);
 +    COND_HOOK(OnActorInit, CVarGetInteger(HPC("HPSouls.Enabled"), 0), OnActorInitSouls);
++    COND_VB_SHOULD(VB_RENDER_RUPEE_COUNTER, CVarGetInteger(HPC("HPHud.Style"), 1) == 1, { *should = false; });
 +}
 +
 +static RegisterShipInitFunc hpCombatInit(RegisterHPCombat,
 +                                         { HPC("HPParry.Enabled"), HPC("HPLockMode.Enabled"),
 +                                           HPC("HPSouls.Enabled"), HPC("HPNaviInfo.Enabled"),
-+                                           HPC("HPBossBar.Enabled"), HPC("HPPosture.Enabled") });
++                                           HPC("HPBossBar.Enabled"), HPC("HPPosture.Enabled"),
++                                           HPC("HPHud.Style") });
 +
 +// Mirino migliorato
 +struct ReticleState {
@@ -583,6 +595,215 @@ index 00000000..8da57196
 +    dl->AddCircleFilled(c, 2.2f * scale, col);
 +}
 +
++
++// ---------------------------------------------------------------------------------------------
++// Proiezione mondo -> schermo (coordinate ImGui). false se il punto e' dietro la camera.
++bool WorldToScreen(PlayState* play, const Vec3f& world, ImGuiViewport* vp, ImVec2* out) {
++    Vec3f clip;
++    f32 w;
++    Vec3f in = world;
++    SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, &in, &clip, &w);
++    if (w < 1.0f) {
++        return false;
++    }
++    out->x = vp->Pos.x + (clip.x / w * 0.5f + 0.5f) * vp->Size.x;
++    out->y = vp->Pos.y + (0.5f - clip.y / w * 0.5f) * vp->Size.y;
++    return true;
++}
++
++ImU32 PostureColor(float f, int alpha) {
++    // giallo -> arancio -> rosso man mano che si riempie
++    const int r = 255;
++    const int g = static_cast<int>(210 - 160 * f);
++    const int b = static_cast<int>(70 - 50 * f);
++    return IM_COL32(r, std::max(g, 0), std::max(b, 0), alpha);
++}
++
++// Barre di postura sopra i nemici normali (i boss la hanno nella barra in basso).
++void DrawEnemyPosture(ImDrawList* dl, ImGuiViewport* vp, float scale) {
++    PlayState* play = gPlayState;
++    if (play == nullptr || play->pauseCtx.state != 0) {
++        return;
++    }
++    for (auto& kv : sPosture) {
++        Actor* a = kv.first;
++        const Posture& p = kv.second;
++        if (a->category != ACTORCAT_ENEMY || a->update == nullptr || a->colChkInfo.health == 0) {
++            continue;
++        }
++        const bool broken = play->gameplayFrames < p.brokenUntil;
++        if (!broken && p.value <= 0.5f) {
++            continue;
++        }
++        if (a->xyzDistToPlayerSq > 900.0f * 900.0f) {
++            continue;
++        }
++        Vec3f top = a->focus.pos;
++        top.y += 28.0f;
++        ImVec2 c;
++        if (!WorldToScreen(play, top, vp, &c)) {
++            continue;
++        }
++        const float f = broken ? 1.0f : std::clamp(p.value / 100.0f, 0.0f, 1.0f);
++        const float w = 84.0f * scale;
++        const float h = 7.0f * scale;
++        const float x0 = c.x - w * 0.5f;
++        const float y0 = c.y - h * 0.5f;
++        dl->AddRectFilled(ImVec2(x0 - 2, y0 - 2), ImVec2(x0 + w + 2, y0 + h + 2), IM_COL32(0, 0, 0, 170), 4.0f * scale);
++        const float half = w * 0.5f * f;
++        if (broken) {
++            const float blink = 0.6f + 0.4f * std::sin(static_cast<float>(ImGui::GetTime()) * 14.0f);
++            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w, y0 + h),
++                              IM_COL32(255, 60, 40, static_cast<int>(255 * blink)), 3.0f * scale);
++        } else {
++            dl->AddRectFilled(ImVec2(c.x - half, y0), ImVec2(c.x + half, y0 + h), PostureColor(f, 240), 3.0f * scale);
++        }
++        // tacca centrale come in Sekiro
++        dl->AddLine(ImVec2(c.x, y0 - 3.0f * scale), ImVec2(c.x, y0 + h + 3.0f * scale), IM_COL32(255, 240, 200, 220),
++                    1.5f * scale);
++        dl->AddRect(ImVec2(x0 - 2, y0 - 2), ImVec2(x0 + w + 2, y0 + h + 2), IM_COL32(230, 210, 160, 160),
++                    4.0f * scale, 0, 1.0f);
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// HUD moderno: barra vita, barra magia e rupie disegnate al posto di quelle originali.
++float sHudHealthLag = -1.0f;
++
++bool HudModern() {
++    return CVarGetInteger(HPC("HPHud.Style"), 1) == 1;
++}
++
++void DrawModernHud(ImDrawList* dl, ImGuiViewport* vp, float scale) {
++    PlayState* play = gPlayState;
++    if (play == nullptr || gSaveContext.gameMode != GAMEMODE_NORMAL || gSaveContext.healthCapacity <= 0) {
++        return;
++    }
++    const float alphaF = std::clamp(play->interfaceCtx.healthAlpha / 255.0f, 0.0f, 1.0f);
++    const float magicAlphaF = std::clamp(play->interfaceCtx.magicAlpha / 255.0f, 0.0f, 1.0f);
++    if (alphaF <= 0.01f && magicAlphaF <= 0.01f) {
++        return;
++    }
++    auto A = [](float f, int base) { return static_cast<int>(base * f); };
++
++    const float x0 = vp->Pos.x + 34.0f * scale;
++    float y = vp->Pos.y + 30.0f * scale;
++    ImFont* font = ImGui::GetFont();
++    const float fs = ImGui::GetFontSize() * 1.15f * std::max(scale / 0.75f, 0.8f);
++
++    // --- Vita ---
++    const int hearts = gSaveContext.healthCapacity / 16;
++    const float health = std::max<float>(gSaveContext.health, 0.0f);
++    const float frac = std::clamp(health / gSaveContext.healthCapacity, 0.0f, 1.0f);
++    if (sHudHealthLag < 0.0f || sHudHealthLag < frac) {
++        sHudHealthLag = frac;
++    } else {
++        sHudHealthLag = std::max(frac, sHudHealthLag - 0.006f);
++    }
++    const float segW = 17.0f * scale;
++    const float w = segW * hearts;
++    const float h = 15.0f * scale;
++    const float r = h * 0.5f;
++    const bool low = health <= 16.0f * (hearts > 6 ? 2 : 1);
++    const float pulse = low ? 0.5f + 0.5f * std::sin(static_cast<float>(ImGui::GetTime()) * 7.0f) : 0.0f;
++
++    if (alphaF > 0.01f) {
++        dl->AddRectFilled(ImVec2(x0 - 3, y - 3), ImVec2(x0 + w + 3, y + h + 3), IM_COL32(8, 10, 16, A(alphaF, 190)), r + 3);
++        dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + w * sHudHealthLag, y + h), IM_COL32(255, 235, 200, A(alphaF, 200)), r);
++        if (frac > 0.0f) {
++            const ImU32 top = IM_COL32(255, static_cast<int>(95 + 60 * pulse), 95, A(alphaF, 255));
++            const ImU32 bot = IM_COL32(180, 20, 40, A(alphaF, 255));
++            dl->AddRectFilledMultiColor(ImVec2(x0 + r * 0.3f, y), ImVec2(x0 + std::max(w * frac, r * 0.6f), y + h), top, top,
++                                        bot, bot);
++            dl->AddRectFilled(ImVec2(x0, y + 2.0f * scale), ImVec2(x0 + std::max(w * frac, 2.0f), y + h * 0.42f),
++                              IM_COL32(255, 255, 255, A(alphaF, 45)), r);
++        }
++        for (int i = 1; i < hearts; i++) { // divisori tra i cuori
++            const float sx = x0 + segW * i;
++            dl->AddLine(ImVec2(sx, y + 2), ImVec2(sx, y + h - 2), IM_COL32(8, 10, 16, A(alphaF, 150)), 1.5f);
++        }
++        const ImU32 border = gSaveContext.isDoubleDefenseAcquired ? IM_COL32(255, 215, 90, A(alphaF, 255))
++                                                                   : IM_COL32(235, 235, 245, A(alphaF, 200));
++        dl->AddRect(ImVec2(x0 - 3, y - 3), ImVec2(x0 + w + 3, y + h + 3), border, r + 3, 0, 2.0f * scale);
++
++        char buf[32];
++        const int q = static_cast<int>(health) / 4; // quarti di cuore
++        snprintf(buf, sizeof(buf), (q % 4) ? "%d.%02d / %d" : "%d / %d", q / 4, (q % 4) * 25, hearts);
++        if (!(q % 4)) {
++            snprintf(buf, sizeof(buf), "%d / %d", q / 4, hearts);
++        }
++        dl->AddText(font, fs, ImVec2(x0 + w + 12.0f * scale + 1, y + (h - fs) * 0.5f + 1), IM_COL32(0, 0, 0, A(alphaF, 200)), buf);
++        dl->AddText(font, fs, ImVec2(x0 + w + 12.0f * scale, y + (h - fs) * 0.5f), IM_COL32(255, 245, 235, A(alphaF, 255)), buf);
++    }
++    y += h + 12.0f * scale;
++
++    // --- Magia ---
++    if (gSaveContext.isMagicAcquired && gSaveContext.magicCapacity > 0 && magicAlphaF > 0.01f) {
++        const float mw = 3.4f * scale * gSaveContext.magicCapacity;
++        const float mh = 9.0f * scale;
++        const float mf = std::clamp(static_cast<float>(gSaveContext.magic) / gSaveContext.magicCapacity, 0.0f, 1.0f);
++        dl->AddRectFilled(ImVec2(x0 - 3, y - 3), ImVec2(x0 + mw + 3, y + mh + 3), IM_COL32(8, 10, 16, A(magicAlphaF, 190)), mh);
++        if (mf > 0.0f) {
++            const ImU32 top = IM_COL32(120, 255, 150, A(magicAlphaF, 255));
++            const ImU32 bot = IM_COL32(20, 150, 70, A(magicAlphaF, 255));
++            dl->AddRectFilledMultiColor(ImVec2(x0 + 2, y), ImVec2(x0 + std::max(mw * mf, 4.0f), y + mh), top, top, bot, bot);
++        }
++        dl->AddRect(ImVec2(x0 - 3, y - 3), ImVec2(x0 + mw + 3, y + mh + 3), IM_COL32(235, 235, 245, A(magicAlphaF, 170)), mh, 0,
++                    1.5f * scale);
++        y += mh + 12.0f * scale;
++    }
++
++    // --- Rupie ---
++    if (magicAlphaF > 0.01f) {
++        static const ImU32 walletCol[] = { IM_COL32(70, 220, 90, 255), IM_COL32(80, 140, 255, 255),
++                                           IM_COL32(255, 80, 80, 255), IM_COL32(200, 90, 255, 255) };
++        const int wallet = std::clamp<int>(CUR_UPG_VALUE(UPG_WALLET), 0, 3);
++        const ImU32 gem = (walletCol[wallet] & 0x00FFFFFF) | (static_cast<ImU32>(A(magicAlphaF, 255)) << 24);
++        const float gr = 9.0f * scale;
++        const ImVec2 gc(x0 + gr, y + gr);
++        const ImVec2 pts[6] = { ImVec2(gc.x, gc.y - gr * 1.25f), ImVec2(gc.x + gr * 0.8f, gc.y - gr * 0.5f),
++                                ImVec2(gc.x + gr * 0.8f, gc.y + gr * 0.5f), ImVec2(gc.x, gc.y + gr * 1.25f),
++                                ImVec2(gc.x - gr * 0.8f, gc.y + gr * 0.5f), ImVec2(gc.x - gr * 0.8f, gc.y - gr * 0.5f) };
++        dl->AddConvexPolyFilled(pts, 6, gem);
++        dl->AddPolyline(pts, 6, IM_COL32(255, 255, 255, A(magicAlphaF, 200)), ImDrawFlags_Closed, 1.5f * scale);
++        char buf[16];
++        snprintf(buf, sizeof(buf), "%d", gSaveContext.rupees);
++        const bool full = gSaveContext.rupees >= CUR_CAPACITY(UPG_WALLET);
++        const ImU32 tc = full ? IM_COL32(140, 255, 140, A(magicAlphaF, 255)) : IM_COL32(255, 245, 235, A(magicAlphaF, 255));
++        dl->AddText(font, fs, ImVec2(x0 + gr * 2.0f + 9.0f * scale + 1, gc.y - fs * 0.5f + 1), IM_COL32(0, 0, 0, A(magicAlphaF, 200)), buf);
++        dl->AddText(font, fs, ImVec2(x0 + gr * 2.0f + 9.0f * scale, gc.y - fs * 0.5f), tc, buf);
++    }
++}
++
++// Stile moderno anche per finestre e menu ImGui: angoli arrotondati e piu' spazio.
++void ApplyModernStyle(bool on) {
++    static bool sSaved = false;
++    static ImGuiStyle sOriginal;
++    static bool sApplied = false;
++    ImGuiStyle& st = ImGui::GetStyle();
++    if (on && !sApplied) {
++        if (!sSaved) {
++            sOriginal = st;
++            sSaved = true;
++        }
++        st.WindowRounding = 10.0f;
++        st.ChildRounding = 8.0f;
++        st.FrameRounding = 6.0f;
++        st.PopupRounding = 8.0f;
++        st.ScrollbarRounding = 10.0f;
++        st.GrabRounding = 6.0f;
++        st.TabRounding = 6.0f;
++        st.WindowBorderSize = 0.0f;
++        st.FrameBorderSize = 0.0f;
++        st.ItemSpacing = ImVec2(sOriginal.ItemSpacing.x * 1.15f, sOriginal.ItemSpacing.y * 1.25f);
++        st.FramePadding = ImVec2(sOriginal.FramePadding.x * 1.2f, sOriginal.FramePadding.y * 1.3f);
++        sApplied = true;
++    } else if (!on && sApplied && sSaved) {
++        st = sOriginal;
++        sApplied = false;
++    }
++}
++
 +// Finestra della barra del boss
 +class BossBarWindow final : public Ship::GuiWindow {
 +  public:
@@ -598,6 +819,13 @@ index 00000000..8da57196
 +            ImGuiViewport* vpr = ImGui::GetMainViewport();
 +            ImDrawList* dlr = ImGui::GetForegroundDrawList(vpr);
 +            const float sc = std::max(vpr->Size.y / 1080.0f, 0.6f);
++            ApplyModernStyle(HudModern());
++            if (HudModern()) {
++                DrawModernHud(ImGui::GetBackgroundDrawList(vpr), vpr, sc);
++            }
++            if (PostureOn()) {
++                DrawEnemyPosture(ImGui::GetBackgroundDrawList(vpr), vpr, sc);
++            }
 +            if (CVarGetInteger(HPC("HPReticle.Enabled"), 0)) {
 +                DrawReticle(dlr, vpr, sc);
 +            }
@@ -682,7 +910,7 @@ index 00000000..8da57196
 +    // Parata normale: solo un po' di postura all'avversario.
 +    if (!perfect) {
 +        if (hostile) {
-+            AddPosture(play, attacker, attacker->category == ACTORCAT_BOSS ? 4.0f : 10.0f);
++            AddPosture(play, attacker, attacker->category == ACTORCAT_BOSS ? 3.0f : 8.0f);
 +        }
 +        return 0;
 +    }
@@ -716,11 +944,10 @@ index 00000000..8da57196
 +    player->actor.freezeTimer = std::max<s16>(player->actor.freezeTimer, 3);
 +    if (hostile) {
 +        const bool boss = attacker->category == ACTORCAT_BOSS;
-+        const s16 stun = boss ? 12 : 30;
++        const s16 stun = boss ? 4 : 8; // solo un attimo: la vera apertura arriva con la postura rotta
 +        StunActor(play, attacker, stun);
-+        Actor_SetColorFilter(attacker, 0x4000, 200, 0, stun);
 +        const float strength = CVarGetFloat(HPC("HPPosture.ParryGain"), 1.0f);
-+        AddPosture(play, attacker, (boss ? 25.0f : 50.0f) * strength);
++        AddPosture(play, attacker, (boss ? 20.0f : 34.0f) * strength); // ~5 parate boss, ~3 nemici
 +    }
 +
 +    // Riposta: 1,5 secondi, solo contro chi hai parato e solo se ti sta davanti.
@@ -755,7 +982,7 @@ index 00000000..8da57196
 +    }
 +    // Colpo normale: un po' di postura.
 +    if (PostureOn()) {
-+        AddPosture(play, e, boss ? 5.0f : 12.0f);
++        AddPosture(play, e, boss ? 3.0f : 6.0f);
 +    }
 +    // Riposta dopo parata perfetta.
 +    bool facing = false;
@@ -766,7 +993,7 @@ index 00000000..8da57196
 +    }
 +    if (sRiposteUntil != 0 && play->gameplayFrames <= sRiposteUntil && facing &&
 +        CVarGetInteger(HPC("HPParry.Enabled"), 0)) {
-+        const u8 bonus = boss ? 6 : 12;
++        const u8 bonus = boss ? 3 : 6;
 +        e->colChkInfo.health = e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1;
 +        sRiposteUntil = 0;
 +        sRiposteTarget = nullptr;
@@ -780,6 +1007,10 @@ index 00000000..8da57196
 +
 +extern "C" void HPCombat_OnDodge(PlayState* play) {
 +    (void)play; // schivata con rallentatore rimossa
++}
++
++extern "C" s32 HPHud_Modern(void) {
++    return HudModern() ? 1 : 0;
 +}
 +
 +extern "C" s32 HPReticle_Enabled(void) {
@@ -849,10 +1080,10 @@ index 00000000..8da57196
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..ea1bb7cf
+index 00000000..6cc190f8
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -872,6 +1103,8 @@ index 00000000..ea1bb7cf
 +s32 HPCombat_ModernLockOn(void);
 +// Mirino migliorato per arco/fionda/boomerang/rampino: se attivo il mirino 3D originale non viene disegnato
 +// e z_player_lib.c comunica qui il punto mirato (coordinate NDC) da disegnare con ImGui.
++// 1 se l'HUD moderno sostituisce vita, magia e rupie originali.
++s32 HPHud_Modern(void);
 +s32 HPReticle_Enabled(void);
 +void HPReticle_Report(PlayState* play, Vec3f* hitPos, f32 ndcX, f32 ndcY);
 +
@@ -2429,10 +2662,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..7d77608a
+index 00000000..41ec2b5b
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,124 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -2492,6 +2725,9 @@ index 00000000..7d77608a
 +        { "Stun Time: %d seconds", { "Durata stordimento: %d secondi", nullptr } },
 +        { "Deathblow Damage: %d", { "Danno colpo mortale: %d", "Danno extra del primo colpo mentre il nemico è stordito." } },
 +        { "Better Aiming Reticle", { "Mirino migliorato", "Mirino chiaro per arco, fionda, boomerang e rampino:\nanello con tacche e pallino al centro, diventa rosso sui nemici.\nSostituisce il piccolo pallino e compare anche con arco e fionda." } },
++        { "HUD Style", { "Stile HUD", "Moderno: barra della vita con divisori per cuore e numeri, barra della magia e rupie\nridisegnate con uno stile pulito e moderno; i menu hanno angoli arrotondati e più spazio.\nOriginale: i cuori e i contatori del N64." } },
++        { "Original", { "Originale", nullptr } },
++        { "Modern", { "Moderno", nullptr } },
 +        { "Navi Hint on Request", { "Consiglio di Navi su richiesta", "Premi il tasto di Navi (C-Su, oppure L se \"Rispondi a Navi con L\" è attivo)\nper sentire il consiglio di Navi per dove ti trovi, quando vuoi,\nsenza aspettare che lampeggi. È il suggerimento del gioco, senza spoiler\noltre a quello che Navi dice normalmente. Funziona più volte." } },
 +        { "Navi Stays Quiet Until Asked", { "Navi tace finché non la chiami", "Navi non lampeggia più da sola per offrire un consiglio.\nIl suo aiuto arriva solo quando lo chiedi.\nMeglio insieme a \"Consiglio di Navi su richiesta\"." } },
 +        { "Boss Rematches (experimental)", { "Rivincite coi boss (sperimentale)", "Rivivi un boss che hai già sconfitto, da questo menu. Compaiono solo i boss battuti,\nsolo per l'età attuale di Link. Ogni vittoria rende più difficile la rivincita successiva (più danni subiti,\npoi il boss diventa più veloce) e dà rupie più il pieno di cuori, magia e munizioni.\nDurante una rivincita non viene scritto nulla nel salvataggio e la partita viene ripristinata dopo.\nSe perdi, continui da dove avevi iniziato la rivincita." } },
@@ -2790,11 +3026,12 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..dc09fe30
+index 00000000..41c052f0
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,476 @@
 +#include "SohMenu.h"
++#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
 +#include <soh/OTRGlobals.h>
 +#include <ship/Context.h>
@@ -2854,6 +3091,14 @@ index 00000000..dc09fe30
 +    AddWidget(path, "Restore Extras", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPExtra_IsSuspended(); })
 +        .Callback([](WidgetInfo& info) { HPExtra_RestoreAll(); });
++    AddWidget(path, "HUD Style", WIDGET_CVAR_COMBOBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHud.Style"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "Original" }, { 1, "Modern" } })
++                     .DefaultIndex(1)
++                     .Tooltip("Modern: health bar with heart dividers and numbers, magic bar and rupee counter\n"
++                              "redrawn with a clean modern look; menus get rounded corners and more spacing.\n"
++                              "Original: the N64 hearts and counters."));
 +    AddWidget(path, "Section: Movement", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Sprint (Hold Roll)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPSprint.Enabled"))
@@ -3225,7 +3470,13 @@ index 00000000..dc09fe30
 +            const std::string enName = widget.name;
 +            const std::string enTip = widget.options ? widget.options->tooltip : std::string();
 +            const WidgetFunc inner = widget.preFunc;
-+            widget.preFunc = [enName, enTip, inner](WidgetInfo& info) {
++            std::map<int32_t, std::string> enCombo;
++            if (widget.type == WIDGET_CVAR_COMBOBOX && widget.options && enName != "Effects Style") {
++                for (auto& kv : static_cast<ComboboxOptions*>(widget.options.get())->comboMap) {
++                    enCombo[kv.first] = kv.second;
++                }
++            }
++            widget.preFunc = [enName, enTip, inner, enCombo](WidgetInfo& info) {
 +                if (inner) {
 +                    inner(info);
 +                }
@@ -3235,6 +3486,16 @@ index 00000000..dc09fe30
 +                }
 +                if (info.options) {
 +                    info.options->tooltip = HPTrTip(enName, enTip);
++                    if (!enCombo.empty()) {
++                        // Testi stabili in memoria: comboMap conserva solo puntatori.
++                        static std::unordered_map<std::string, std::string> sPool;
++                        auto* combo = static_cast<ComboboxOptions*>(info.options.get());
++                        for (const auto& kv : enCombo) {
++                            const std::string tr = HPTr(kv.second);
++                            auto it = sPool.try_emplace(tr, tr).first;
++                            combo->comboMap[kv.first] = it->second.c_str();
++                        }
++                    }
 +                    if (enName == "Effects Style") {
 +                        static_cast<ComboboxOptions*>(info.options.get())->comboMap =
 +                            HPStr_Language() == HP_LANG_ENGLISH ? hpEffectsStyles : hpEffectsStylesIt;
@@ -3607,7 +3868,7 @@ index ee3882f8..7a9c77c8 100644
  
  /**
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
-index c4661b4d..206ae583 100644
+index c4661b4d..ae327111 100644
 --- a/soh/src/code/z_parameter.c
 +++ b/soh/src/code/z_parameter.c
 @@ -9,6 +9,7 @@
@@ -3626,6 +3887,24 @@ index c4661b4d..206ae583 100644
  extern MessageTableEntry* sNesMessageEntryTablePtr;
  extern MessageTableEntry* sGerMessageEntryTablePtr;
  extern MessageTableEntry* sFraMessageEntryTablePtr;
+@@ -5318,7 +5320,7 @@ void Interface_Draw(PlayState* play) {
+     if (pauseCtx->debugState == 0) {
+         Interface_InitVertices(play);
+         func_8008A994(interfaceCtx);
+-        if (fullUi || gSaveContext.health != gSaveContext.healthCapacity) {
++        if ((fullUi || gSaveContext.health != gSaveContext.healthCapacity) && !HPHud_Modern()) {
+             HealthMeter_Draw(play);
+         }
+ 
+@@ -5561,7 +5563,7 @@ void Interface_Draw(PlayState* play) {
+             Interface_DrawLineupTick(play);
+         }
+ 
+-        if (fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) {
++        if ((fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) && !HPHud_Modern()) {
+             Interface_DrawMagicBar(play);
+         }
+ 
 @@ -5579,7 +5581,7 @@ void Interface_Draw(PlayState* play) {
              }
  
