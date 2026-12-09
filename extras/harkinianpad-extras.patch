@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..d9b0f68e
+index 00000000..488f073f
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,684 @@
+@@ -0,0 +1,710 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -104,6 +104,30 @@ index 00000000..d9b0f68e
 +bool sWasShielding = false;
 +u32 sRiposteUntil = 0;
 +
++// Stordimento: l'attore resta fermo, ma torna colpibile mentre Link sta menando la spada
++// (un attore congelato non viene aggiornato e quindi il suo collider non puo' essere colpito).
++std::unordered_map<Actor*, u32> sStun;
++
++void StunActor(PlayState* play, Actor* a, int frames) {
++    u32 until = play->gameplayFrames + frames;
++    u32& cur = sStun[a];
++    cur = std::max(cur, until);
++}
++
++void StunUpdate(PlayState* play, Player* player) {
++    const bool swinging = player->meleeWeaponState != 0;
++    for (auto it = sStun.begin(); it != sStun.end();) {
++        Actor* a = it->first;
++        if (play->gameplayFrames >= it->second || !ActorStillExists(play, a)) {
++            a->freezeTimer = 0;
++            it = sStun.erase(it);
++            continue;
++        }
++        a->freezeTimer = swinging ? 0 : 2;
++        ++it;
++    }
++}
++
 +// Postura (stile Sekiro): ogni nemico ha una barra che si riempie con parate e colpi.
 +// Piena = nemico stordito e il colpo successivo e' un "colpo mortale" con danno extra.
 +struct Posture {
@@ -142,7 +166,7 @@ index 00000000..d9b0f68e
 +    const int secs = CVarGetInteger(HPC("HPPosture.StunSeconds"), 3);
 +    const int frames = secs * 20;
 +    p->brokenUntil = play->gameplayFrames + frames;
-+    a->freezeTimer = std::max<s16>(a->freezeTimer, static_cast<s16>(boss ? frames * 2 / 3 : frames));
++    StunActor(play, a, boss ? frames * 2 / 3 : frames);
 +    Actor_SetColorFilter(a, 0x4000, 255, 0, frames);
 +    Vec3f pos = a->world.pos;
 +    pos.y += 40.0f;
@@ -493,6 +517,8 @@ index 00000000..d9b0f68e
 +        BossUpdate(play);
 +    }
 +
++    StunUpdate(play, player);
++
 +    // Rallentatore: ogni chiamata congela gli attori per un aggiornamento (meta' velocita').
 +    if (sSlowCalls > 0 && play->pauseCtx.state == 0) {
 +        sSlowCalls--;
@@ -628,7 +654,7 @@ index 00000000..d9b0f68e
 +    if (hostile) {
 +        const bool boss = attacker->category == ACTORCAT_BOSS;
 +        const s16 stun = boss ? 12 : 30;
-+        attacker->freezeTimer = std::max<s16>(attacker->freezeTimer, stun);
++        StunActor(play, attacker, stun);
 +        Actor_SetColorFilter(attacker, 0x4000, 200, 0, stun);
 +        const float strength = CVarGetFloat(HPC("HPPosture.ParryGain"), 1.0f);
 +        AddPosture(play, attacker, (boss ? 25.0f : 50.0f) * strength);
