@@ -1,0 +1,112 @@
+# codemagic.yaml - build PRIVATO di HarkinianPad per iPad su Codemagic (alternativa gratuita a GitHub Actions).
+# Fa gli stessi passi di .github/workflows/build.yml: verifica dei sorgenti originali, patch con hash fissato,
+# compilazione arm64 NON firmata, controlli finali e IPA come artifact. Nessun certificato, nessun secret,
+# nessuna ROM nell'IPA. Gli artifact restano privati nel tuo account Codemagic: non attivare link pubblici.
+
+workflows:
+  ipad-build:
+    name: Private iPad build (unsigned IPA + extras)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        IPA_NAME: ShipOfHarkinian.ipa
+        EXTRAS_PATCH: extras/harkinianpad-extras.patch
+        # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
+        EXTRAS_SHA256: 1e16c0067a045b923c441983c419f97941335d9ba5eedbbf792d1af84cf441be
+        LUS_PATCH: extras/harkinianpad-lus.patch
+        LUS_SHA256: ace2c7e43f916ee70655bf1d54927b548c5017c6cf5764a3e6ae48b6347873da
+    scripts:
+      - name: Controlli di sicurezza del repository
+        script: |
+          set -euo pipefail
+          scripts/check-repo-safety.sh
+          python3 -m unittest -v tests/source_verification_test.py
+      - name: Strumenti di build
+        script: |
+          set -euo pipefail
+          brew install cmake pkgconf libzip
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+      - name: Sorgenti originali - verifica e configurazione
+        script: |
+          set -euo pipefail
+          scripts/clone-sources.sh
+          scripts/verify-sources.py
+          scripts/generate-port-archive.sh
+          DEVELOPMENT_TEAM="" scripts/configure-ios.sh --soh
+      - name: Applica HarkinianPad Extras (hash fissato)
+        script: |
+          set -euo pipefail
+          echo "$EXTRAS_SHA256  $EXTRAS_PATCH" | shasum -a 256 -c -
+          git -C sources/Shipwright apply --check "$CM_BUILD_DIR/$EXTRAS_PATCH"
+          git -C sources/Shipwright apply "$CM_BUILD_DIR/$EXTRAS_PATCH"
+          echo "$LUS_SHA256  $LUS_PATCH" | shasum -a 256 -c -
+          git -C sources/Shipwright/libultraship apply --check "$CM_BUILD_DIR/$LUS_PATCH"
+          git -C sources/Shipwright/libultraship apply "$CM_BUILD_DIR/$LUS_PATCH"
+          # I file nuovi della patch devono entrare nel progetto Xcode: lo rigeneriamo.
+          cmake build-ios-soh
+      - name: Test di debug degli shader grafici (compilatore Metal)
+        script: |
+          set -euo pipefail
+          OUT="$CM_BUILD_DIR/tmp/hp-shaders"
+          mkdir -p "$OUT"
+          clang++ -std=c++17 -Wall -Werror -Wno-unused-variable \
+            -I sources/Shipwright/libultraship/src/fast/backends \
+            extras/hp-shader-check.cpp -o "$OUT/hp-shader-check"
+          "$OUT/hp-shader-check" "$OUT"
+          if ! xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain || true
+          fi
+          if xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
+            for f in "$OUT"/*.metal; do
+              xcrun -sdk iphoneos metal -c "$f" -o "${f%.metal}.air"
+            done
+            echo "Shader HarkinianPad: compilazione OK"
+          else
+            echo "Compilatore Metal non disponibile: salto il test"
+          fi
+      - name: Compila app arm64 iPhoneOS non firmata
+        script: |
+          set -euo pipefail
+          PREFIX_MAP="-ffile-prefix-map=$CM_BUILD_DIR=."
+          rm -rf build-ios-soh/soh/Release-iphoneos/HarkinianPad.app
+          cmake --build build-ios-soh --target soh --config Release -- \
+            -destination generic/platform=iOS \
+            "OTHER_CFLAGS=\$(inherited) $PREFIX_MAP" \
+            "OTHER_CPLUSPLUSFLAGS=\$(inherited) $PREFIX_MAP" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+      - name: Rimuovi la patch e ricontrolla i sorgenti originali
+        script: |
+          set -euo pipefail
+          git -C sources/Shipwright/libultraship apply -R "$CM_BUILD_DIR/$LUS_PATCH"
+          git -C sources/Shipwright apply -R "$CM_BUILD_DIR/$EXTRAS_PATCH"
+          scripts/verify-sources.py
+      - name: Provenienza della build
+        script: |
+          set -euo pipefail
+          scripts/write-build-provenance.py build-ios-soh/soh/Release-iphoneos/HarkinianPad.app
+      - name: Verifica architettura e assenza di firma
+        script: |
+          set -euo pipefail
+          APP="build-ios-soh/soh/Release-iphoneos/HarkinianPad.app"
+          ARCHS="$(lipo -archs "$APP/HarkinianPad")"
+          echo "Architetture: $ARCHS"
+          [ "$ARCHS" = "arm64" ] || { echo "Attesa solo arm64" >&2; exit 1; }
+          vtool -show-build "$APP/HarkinianPad" | grep -Eq 'platform +IOS$'
+          if [ -f "$APP/embedded.mobileprovision" ]; then
+            echo "Profilo di provisioning inatteso" >&2; exit 1
+          fi
+      - name: Impacchetta IPA (con audit ROM/dati di gioco)
+        script: |
+          set -euo pipefail
+          mkdir -p "$CM_BUILD_DIR/out"
+          scripts/package-ios.sh \
+            build-ios-soh/soh/Release-iphoneos/HarkinianPad.app "$CM_BUILD_DIR/out/$IPA_NAME"
+          cd "$CM_BUILD_DIR/out"
+          shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256"
+          cat "$IPA_NAME.sha256"
+    artifacts:
+      - out/ShipOfHarkinian.ipa
+      - out/ShipOfHarkinian.ipa.sha256
