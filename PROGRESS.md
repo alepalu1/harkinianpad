@@ -26,3 +26,13 @@ Tutti i extras sono in `soh/soh/SohGui/SohMenuEnhancements.cpp`, scheda Enhancem
 
 ## Prossimo passo
 Gruppo 0B passo 1 (solo indagine sull'italianizzazione) oppure Gruppo 1: mostrare piano e aspettare ok.
+
+## Gruppi 1, 2, 3, 6, 7 (parziale), F - FATTO (non testato in gioco)
+- G1 Aggancio moderno (HPLockMode.Enabled): toggle Z, stick destro cambia bersaglio, auto-switch alla morte, barra vita sempre visibile.
+- G2 Parata perfetta (HPParry.Enabled, finestra 4/3/2 frame) + riposta con danno extra.
+- G3 Preset Souls (bottoni Applica/Annulla): danni x2, niente cuori/bottino, nemici veloci, vita nemici x1.5, meno i-frame.
+- G6 Info di Navi su richiesta (tasto configurabile, default D-pad giu').
+- G7 Barra del boss con nome/titolo, rallentatore ai cambi di fase e al colpo finale (solo boss con nome noto).
+- F Schivata perfetta con rallentatore (HPDodgeSlow.Enabled).
+- NON fatti: G4 UI, G5 mappa dungeon, E modalita' foto, cinematiche per-boss, G0B traduzione di tutti i menu SoH.
+Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
