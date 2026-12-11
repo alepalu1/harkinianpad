@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..5f3133d1
+index 00000000..c05ddd52
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,1530 @@
+@@ -0,0 +1,1540 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -1260,6 +1260,16 @@ index 00000000..5f3133d1
 +        if (area.Size.x < 16.0f || area.Size.y < 16.0f) {
 +            return;
 +        }
++        // In gioco disegniamo sul livello "in primo piano" di ImGui: la finestra del gioco
++        // ("Main Game") viene disegnata dopo di noi e, quando si tocca lo schermo, passa davanti
++        // a qualsiasi finestra normale coprendo tutto l'HUD. Il primo piano sta sempre sopra.
++        // Con il menu aperto usiamo invece una finestra normale, cosi' il menu resta sopra all'HUD.
++        auto gui = Ship::Context::GetRawInstance()->GetWindow()->GetGui();
++        const bool menuOpen = gui != nullptr && gui->GetMenuOrMenubarVisible();
++        if (!menuOpen) {
++            DrawOverlay(ImGui::GetForegroundDrawList(ImGui::GetMainViewport()), &area);
++            return;
++        }
 +        // Finestra trasparente sopra il gioco ma sotto i menu: niente input, niente sfondo.
 +        ImGui::SetNextWindowPos(area.Pos);
 +        ImGui::SetNextWindowSize(area.Size);
@@ -1617,7 +1627,7 @@ index 00000000..34c6a864
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..4e3c57f3
+index 00000000..1991c85d
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 @@ -0,0 +1,64 @@
@@ -1643,7 +1653,7 @@ index 00000000..4e3c57f3
 +    CVAR_ENHANCEMENT("HPGfx.Water"),
 +    CVAR_ENHANCEMENT("HPLockMode.Enabled"), CVAR_ENHANCEMENT("HPParry.Enabled"),
 +    CVAR_ENHANCEMENT("HPPosture.Enabled"), CVAR_ENHANCEMENT("HPNaviInfo.Enabled"),
-+    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"),
++    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"), CVAR_ENHANCEMENT("HPMap.ShowLink"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
 +constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
@@ -3156,10 +3166,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..ce7d453d
+index 00000000..abd2da0e
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,132 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -3244,6 +3254,8 @@ index 00000000..ce7d453d
 +        { "Bloom (Glow)", { "Bagliore (Bloom)", "Le cose luminose (fuoco, sole, magia) brillano dolcemente." } },
 +        { "Bloom Intensity: %.2f", { "Intensità del bagliore: %.2f", nullptr } },
 +        { "Bloom Threshold: %.2f", { "Soglia del bagliore: %.2f", "Più basso = più cose brillano." } },
++        { "Show Link on Minimap", { "Link sulla minimappa", "Mostra in tempo reale dove si trova Link sulla minimappa, anche nei dungeon\nsenza bussola (forzieri e boss restano nascosti).\nAnche la freccia è più grande e facile da vedere." } },
++        { "Anti-Aliasing (FXAA)", { "Antialiasing (FXAA)", "Ammorbidisce i bordi seghettati e pixelosi." } },
 +        { "Sharpening (CAS)", { "Nitidezza (CAS)", "Texture più nitide senza aloni." } },
 +        { "Sharpening Amount: %.2f", { "Quantità di nitidezza: %.2f", nullptr } },
 +        { "Rim Light", { "Luce sui contorni", "Una luce morbida sul contorno di personaggi e oggetti, calcolata per pixel dalla profondità." } },
@@ -3526,10 +3538,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..0766a14a
+index 00000000..462f6c50
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,500 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -3902,6 +3914,11 @@ index 00000000..0766a14a
 +        .Options(CheckboxOptions().Tooltip("Clear crosshair for Bow, Slingshot, Boomerang and Hookshot:\n"
 +                                           "ring with ticks and a center dot, turns red over enemies.\n"
 +                                           "Replaces the small dot and shows it for the Bow/Slingshot too."));
++    AddWidget(path, "Show Link on Minimap", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPMap.ShowLink"))
++        .Options(CheckboxOptions().Tooltip("Shows where Link is on the minimap in real time, also in dungeons\n"
++                                           "without the Compass (chests and boss stay hidden).\n"
++                                           "The arrow is also bigger and easier to see."));
 +    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
 +    auto hpPostHidden = [](WidgetInfo& info) {
 +        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0;
@@ -3942,12 +3959,16 @@ index 00000000..0766a14a
 +    AddWidget(path, "Bloom Intensity: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.BloomIntensity"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(1.5f).DefaultValue(0.35f).Format("%.2f"));
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.5f).DefaultValue(0.25f).Format("%.2f"));
 +    AddWidget(path, "Bloom Threshold: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.BloomThreshold"))
-+        .Options(FloatSliderOptions().Min(0.3f).Max(1.0f).DefaultValue(0.7f).Format("%.2f").Tooltip(
++        .Options(FloatSliderOptions().Min(0.3f).Max(1.0f).DefaultValue(0.8f).Format("%.2f").Tooltip(
 +            "Lower = more things glow."));
++    AddWidget(path, "Anti-Aliasing (FXAA)", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.AntiAlias"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Smooths jagged, pixelated edges."));
 +    AddWidget(path, "Sharpening (CAS)", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Sharpen"))
@@ -3955,7 +3976,7 @@ index 00000000..0766a14a
 +    AddWidget(path, "Sharpening Amount: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.SharpenAmount"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.5f).Format("%.2f"));
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.3f).Format("%.2f"));
 +    AddWidget(path, "Rim Light", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.RimLight"))
@@ -3964,7 +3985,7 @@ index 00000000..0766a14a
 +    AddWidget(path, "Rim Light Strength: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.RimStrength"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.35f).Format("%.2f"));
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.25f).Format("%.2f"));
 +    AddWidget(path, "Animated Water (experimental)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Water"))
 +        .Options(CheckboxOptions().Tooltip("Rippling water with small light glints (Metal only).\n"
@@ -4382,6 +4403,34 @@ index ee3882f8..7a9c77c8 100644
  }
  
  /**
+diff --git a/soh/src/code/z_map_exp.c b/soh/src/code/z_map_exp.c
+index 88c2343c..e8c7e5c7 100644
+--- a/soh/src/code/z_map_exp.c
++++ b/soh/src/code/z_map_exp.c
+@@ -707,7 +707,11 @@ void Minimap_DrawCompassIcons(PlayState* play) {
+             Matrix_Translate(OTRGetDimensionFromRightEdge((tempXOffset + (X_Margins_Minimap * 10) + tempX) / 10.0f),
+                              (R_COMPASS_OFFSET_Y + ((Y_Margins_Minimap * 10) * -1) - tempZ) / 10.0f, 0.0f, MTXMODE_NEW);
+         }
+-        Matrix_Scale(0.4f, 0.4f, 0.4f, MTXMODE_APPLY);
++        {
++            // HarkinianPad: freccia di Link piu' grande e leggibile.
++            f32 hpArrow = CVarGetInteger(CVAR_ENHANCEMENT("HPMap.ShowLink"), 0) ? 0.6f : 0.4f;
++            Matrix_Scale(hpArrow, hpArrow, hpArrow, MTXMODE_APPLY);
++        }
+         Matrix_RotateX(-1.6f, MTXMODE_APPLY);
+         tempX = ((0x7FFF - player->actor.shape.rot.y) / 0x400) *
+                 (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1);
+@@ -872,6 +876,10 @@ void Minimap_Draw(PlayState* play) {
+                         Minimap_DrawCompassIcons(play); // Draw icons for the player spawn and current position
+                         Gfx_SetupDL_39Overlay(play->state.gfxCtx);
+                         MapMark_Draw(play);
++                    } else if (CVarGetInteger(CVAR_ENHANCEMENT("HPMap.ShowLink"), 0)) {
++                        // HarkinianPad: posizione di Link in tempo reale anche senza bussola.
++                        // Solo la freccia (e l'ingresso): forzieri e boss restano nascosti.
++                        Minimap_DrawCompassIcons(play);
+                     }
+                 }
+ 
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
 index c4661b4d..72352449 100644
 --- a/soh/src/code/z_parameter.c

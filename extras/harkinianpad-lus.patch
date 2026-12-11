@@ -124,7 +124,7 @@ index 4c6a705..da3d3ac 100644
      std::map<int, FBInfo> mFrameBuffers;
  
 diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
-index 21300c8..844c62b 100644
+index 21300c8..9cf2cdf 100644
 --- a/src/fast/backends/gfx_metal.cpp
 +++ b/src/fast/backends/gfx_metal.cpp
 @@ -34,6 +34,7 @@
@@ -188,7 +188,7 @@ index 21300c8..844c62b 100644
      mFrameAutoreleasePool = NS::AutoreleasePool::alloc()->init();
  }
  
-@@ -1288,6 +1314,266 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
+@@ -1288,6 +1314,269 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
  void GfxRenderingAPIMetal::SetSrgbMode() {
      mSrgbMode = true;
  }
@@ -371,6 +371,7 @@ index 21300c8..844c62b 100644
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("Sharpen"), 1) ? 4 : 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("RimLight"), 1) ? 8 : 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("Grading"), 1) ? 16 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("AntiAlias"), 1) ? 32 : 0;
 +    if (flags == 0) {
 +        return srcTexture;
 +    }
@@ -385,7 +386,9 @@ index 21300c8..844c62b 100644
 +
 +    // Depth for the rim light: the game framebuffer's (resolved) depth, if it matches.
 +    MTL::Texture* depthTex = fb.mDepthTexture;
-+    if (depthTex == nullptr || depthTex->width() != src->width() || depthTex->height() != src->height()) {
++    // An MSAA depth buffer can't be bound as depth2d (it would read garbage = noisy edges).
++    if (depthTex == nullptr || depthTex->width() != src->width() || depthTex->height() != src->height() ||
++        depthTex->sampleCount() > 1 || depthTex->textureType() != MTL::TextureType2D) {
 +        depthTex = mHPDummyDepth;
 +        flags &= ~8;
 +    }
@@ -404,10 +407,10 @@ index 21300c8..844c62b 100644
 +    p.saturation = cvars->GetFloat(HP_GFX_CVAR("Saturation"), 1.12f);
 +    p.vignette = cvars->GetFloat(HP_GFX_CVAR("Vignette"), 0.25f);
 +    p.warmth = cvars->GetFloat(HP_GFX_CVAR("Warmth"), 0.3f);
-+    p.bloomIntensity = cvars->GetFloat(HP_GFX_CVAR("BloomIntensity"), 0.35f);
-+    p.bloomThreshold = cvars->GetFloat(HP_GFX_CVAR("BloomThreshold"), 0.7f);
-+    p.sharpen = cvars->GetFloat(HP_GFX_CVAR("SharpenAmount"), 0.5f);
-+    p.rimStrength = cvars->GetFloat(HP_GFX_CVAR("RimStrength"), 0.35f);
++    p.bloomIntensity = cvars->GetFloat(HP_GFX_CVAR("BloomIntensity"), 0.25f);
++    p.bloomThreshold = cvars->GetFloat(HP_GFX_CVAR("BloomThreshold"), 0.8f);
++    p.sharpen = cvars->GetFloat(HP_GFX_CVAR("SharpenAmount"), 0.3f);
++    p.rimStrength = cvars->GetFloat(HP_GFX_CVAR("RimStrength"), 0.25f);
 +    p.rimRadius = std::max(1.0f, (float)src->height() / 540.0f); // ~2 px at 1080p
 +    p.flags = flags;
 +    p.srcIsSrgb = (src->pixelFormat() == MTL::PixelFormatBGRA8Unorm_sRGB) ? 1 : 0;
@@ -457,10 +460,10 @@ index 21300c8..844c62b 100644
  bool Metal_IsSupported() {
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
-index 0000000..275443e
+index 0000000..f3aa797
 --- /dev/null
 +++ b/src/fast/backends/hp_gfx_shaders.h
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,306 @@
 +// HarkinianPad graphics enhancements: Metal shader sources.
 +//
 +// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
@@ -497,7 +500,7 @@ index 0000000..275443e
 +    float  sharpen;        // 0..1 (CAS style)
 +    float  rimStrength;    // 0..1
 +    float  rimRadius;      // in source pixels
-+    int    flags;          // bit0 tonemap, bit1 bloom, bit2 sharpen, bit3 rim, bit4 grading
++    int    flags;          // bit0 tonemap, bit1 bloom, bit2 sharpen, bit3 rim, bit4 grading, bit5 fxaa
 +    int    srcIsSrgb;      // 1 if the source texture is an _sRGB format (hardware decodes it)
 +    int    pad0;
 +};
@@ -507,6 +510,7 @@ index 0000000..275443e
 +#define HP_SHARPEN 4
 +#define HP_RIM     8
 +#define HP_GRADING 16
++#define HP_FXAA    32
 +
 +struct HPVOut {
 +    float4 pos [[position]];
@@ -585,27 +589,54 @@ index 0000000..275443e
 +                             sampler smp [[sampler(0)]],
 +                             constant HPPostParams& p [[buffer(0)]]) {
 +    float2 uv = in.uv;
++    float2 t = p.srcTexel;
 +    half3 c = src.sample(smp, uv).rgb;
++    half3 n = src.sample(smp, uv + float2(0.0, -t.y)).rgb;
++    half3 s = src.sample(smp, uv + float2(0.0, t.y)).rgb;
++    half3 e = src.sample(smp, uv + float2(t.x, 0.0)).rgb;
++    half3 w = src.sample(smp, uv + float2(-t.x, 0.0)).rgb;
 +
-+    // 1) Contrast Adaptive Sharpening (AMD CAS, "lite" 5-tap cross version).
-+    if (p.flags & HP_SHARPEN) {
-+        float2 t = p.srcTexel;
-+        half3 n = src.sample(smp, uv + float2(0.0, -t.y)).rgb;
-+        half3 s = src.sample(smp, uv + float2(0.0, t.y)).rgb;
-+        half3 e = src.sample(smp, uv + float2(t.x, 0.0)).rgb;
-+        half3 w = src.sample(smp, uv + float2(-t.x, 0.0)).rgb;
++    // 1) FXAA (Lottes, "FXAA 3.11 console" style): smooths jagged polygon edges. Runs only
++    //    where the local luma contrast says there is an edge, so flat areas cost 5 fetches.
++    bool onEdge = false;
++    if (p.flags & HP_FXAA) {
++        half lM = hpLuma(c), lN = hpLuma(n), lS = hpLuma(s), lE = hpLuma(e), lW = hpLuma(w);
++        half lMin = min(lM, min(min(lN, lS), min(lE, lW)));
++        half lMax = max(lM, max(max(lN, lS), max(lE, lW)));
++        if (lMax - lMin > max(half(0.0312), lMax * half(0.125))) {
++            onEdge = true;
++            half lNW = hpLuma(src.sample(smp, uv + float2(-t.x, -t.y)).rgb);
++            half lNE = hpLuma(src.sample(smp, uv + float2(t.x, -t.y)).rgb);
++            half lSW = hpLuma(src.sample(smp, uv + float2(-t.x, t.y)).rgb);
++            half lSE = hpLuma(src.sample(smp, uv + float2(t.x, t.y)).rgb);
++            float2 dir = float2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
++            float reduce = max(float(lNW + lNE + lSW + lSE) * (0.25 / 8.0), 1.0 / 128.0);
++            float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
++            dir = clamp(dir * rcpMin, float2(-8.0), float2(8.0)) * t;
++            half3 a = half(0.5) * (src.sample(smp, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
++                                   src.sample(smp, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
++            half3 b = a * half(0.5) + half(0.25) * (src.sample(smp, uv - dir * 0.5).rgb +
++                                                    src.sample(smp, uv + dir * 0.5).rgb);
++            half lB = hpLuma(b);
++            c = (lB < lMin || lB > lMax) ? a : b;
++        }
++    }
++
++    // 2) Contrast Adaptive Sharpening (AMD CAS, "lite" 5-tap cross version). Skipped on the
++    //    edges FXAA just smoothed, otherwise it would bring the stair steps back.
++    if ((p.flags & HP_SHARPEN) && !onEdge) {
 +        half3 mn = min(c, min(min(n, s), min(e, w)));
 +        half3 mx = max(c, max(max(n, s), max(e, w)));
 +        // Less sharpening where local contrast is already high -> no halos.
 +        half3 amp = sqrt(saturate(min(mn, half3(1.0) - mx) / max(mx, half3(1e-3))));
-+        half peak = -half(1.0) / mix(half(8.0), half(5.0), half(p.sharpen));
++        half peak = -half(1.0) / mix(half(10.0), half(5.0), half(p.sharpen));
 +        half3 wgt = amp * peak;
 +        c = saturate((c + (n + s + e + w) * wgt) / (half3(1.0) + half(4.0) * wgt));
 +    }
 +
 +    c = hpToLinear(c, p.srcIsSrgb);
 +
-+    // 2) Screen-space rim light from the depth buffer: a pixel whose neighbours are much
++    // 3) Screen-space rim light from the depth buffer: a pixel whose neighbours are much
 +    //    farther away sits on a silhouette (Link, enemies, NPCs, props). Brighten that edge
 +    //    like a back light. Ratio of linearised depths keeps it scale independent.
 +    if (p.flags & HP_RIM) {
@@ -620,36 +651,41 @@ index 0000000..275443e
 +                           max(depth.read(uint2(clamp(pc + int2(0, rr), int2(0), dmax))),
 +                               depth.read(uint2(clamp(pc - int2(0, rr), int2(0), dmax)))));
 +            float ratio = (1.0 - dc) / max(1.0 - dn, 1e-6); // = far distance / near distance
-+            half edge = half(saturate((ratio - 1.3) * 1.5));
++            // Soft ramp instead of a hard threshold: no flickering, pixel-sized rim.
++            half edge = half(smoothstep(1.25, 2.5, ratio));
 +            half3 rimColor = half3(1.0h, 0.93h, 0.80h);
 +            c += rimColor * edge * half(p.rimStrength) * (half(0.35) + hpLuma(c));
 +        }
 +    }
 +
-+    // 3) Bloom composite (linear light, additive).
++    // 4) Bloom composite (linear light, additive).
 +    if (p.flags & HP_BLOOM) {
 +        c += bloom.sample(smp, uv).rgb * half(p.bloomIntensity);
 +    }
 +
-+    // 4) Filmic tone mapping. Exposure 0.5 keeps mid grey (0.18) where it was and maps
++    // 5) Filmic tone mapping. Exposure 0.5 keeps mid grey (0.18) where it was and maps
 +    //    white to white, so the picture gets the ACES toe/shoulder without getting darker.
 +    if (p.flags & HP_TONEMAP) {
 +        const half kWhite = half(0.6163); // hpAces(0.5)
 +        c = hpAces(c * half(0.5 * p.exposure)) / kWhite;
 +    }
 +
-+    // 5) Colour grading: saturation, warmth, vignette.
++    // 6) Colour grading: saturation, warmth, vignette.
 +    if (p.flags & HP_GRADING) {
 +        half l = hpLuma(c);
 +        c = max(mix(half3(l), c, half(p.saturation)), half3(0.0));
-+        half w = half(p.warmth) * half(0.06);
-+        c *= half3(1.0h + w, 1.0h, 1.0h - w);
++        half warm = half(p.warmth) * half(0.06);
++        c *= half3(1.0h + warm, 1.0h, 1.0h - warm);
 +        float2 v = (uv - 0.5) * float2(1.0, 0.8);
 +        half vig = half(1.0 - p.vignette * smoothstep(0.25, 0.75, length(v) * 1.15));
 +        c *= vig;
 +    }
 +
-+    return half4(hpToGamma(saturate(c), p.srcIsSrgb), 1.0h);
++    // 7) Tiny ordered noise (+-0.5/255) hides colour banding in skies and fog. Invisible.
++    half3 outc = hpToGamma(saturate(c), p.srcIsSrgb);
++    float hn = fract(52.9829189 * fract(dot(in.pos.xy, float2(0.06711056, 0.00583715))));
++    outc += half((hn - 0.5) / 255.0);
++    return half4(saturate(outc), 1.0h);
 +}
 +)MSL";
 +
