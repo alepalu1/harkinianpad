@@ -532,10 +532,10 @@ index 21300c8..1b61942 100644
  bool Metal_IsSupported() {
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
-index 0000000..4a1cf44
+index 0000000..1e7f282
 --- /dev/null
 +++ b/src/fast/backends/hp_gfx_shaders.h
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,394 @@
 +// HarkinianPad graphics enhancements: Metal shader sources.
 +//
 +// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
@@ -709,9 +709,12 @@ index 0000000..4a1cf44
 +
 +    c = hpToLinear(c, p.srcIsSrgb);
 +
-+    // 2b) Contact shadows ("AO lite") from the depth buffer: a pixel surrounded by closer
-+    //     geometry (corners, where objects touch the floor, folds of clothes) gets darker.
-+    //     8 exact depth reads on a small ring; a range check avoids dark halos around silhouettes.
++    // 2b) Contact shadows ("AO lite") from the depth buffer: a pixel sitting in a crease (corners,
++    //     where objects touch the floor, folds of clothes) gets darker.
++    //     Depth is affine in 1/z, so on any flat surface (even a floor seen at a grazing angle) the
++    //     centre depth is exactly the average of two opposite neighbours. Only when both neighbours of
++    //     a pair are, on average, closer than the centre is there a crease. 4 pairs = 8 exact reads;
++    //     a range check avoids dark halos around silhouettes.
 +    if (p.flags & HP_AO) {
 +        int2 dmax = int2(depth.get_width(), depth.get_height()) - 1;
 +        int2 pc = clamp(int2(uv * float2(dmax + 1)), int2(0), dmax);
@@ -722,14 +725,15 @@ index 0000000..4a1cf44
 +            const int2 offs[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
 +                                   int2(1, 1), int2(-1, -1), int2(1, -1), int2(-1, 1) };
 +            float occ = 0.0;
-+            float zc = 1.0 - dc;
-+            for (int k = 0; k < 8; k++) {
++            float wc = max(1.0 - dc, 1e-6); // larger = nearer (same convention as the rim light)
++            for (int k = 0; k < 8; k += 2) {
 +                int rr = (k < 4) ? r2 : r1;
-+                float dn = depth.read(uint2(clamp(pc + offs[k] * rr, int2(0), dmax)));
-+                float q = (1.0 - dn) / max(zc, 1e-6); // > 1 when the neighbour is closer
-+                occ += smoothstep(1.015, 1.12, q) * (1.0 - smoothstep(1.6, 2.6, q));
++                float wa = 1.0 - depth.read(uint2(clamp(pc + offs[k] * rr, int2(0), dmax)));
++                float wb = 1.0 - depth.read(uint2(clamp(pc + offs[k + 1] * rr, int2(0), dmax)));
++                float e = (wa + wb) * 0.5 / wc; // 1 on a plane, > 1 in a crease
++                occ += smoothstep(1.004, 1.04, e) * (1.0 - smoothstep(1.2, 1.5, e));
 +            }
-+            c *= half(1.0 - p.aoStrength * 0.55 * saturate(occ / 6.0));
++            c *= half(1.0 - p.aoStrength * 0.55 * saturate(occ / 3.0));
 +        }
 +    }
 +

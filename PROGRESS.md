@@ -162,3 +162,18 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   gaussiano, scintille affusolate, anello netto, fumo a nuvola, foglie con venature, stella d'impatto, fendente
   a mezzaluna). Controllate esportandole in un'immagine.
 - Da provare sul dispositivo: tutto quanto sopra.
+
+## Revisione completa (bug, glitch e "jank")
+
+- Link Oscuro usa lo stesso codice di Link: schivata perfetta, capriola con aggancio, stamina della parata,
+  rotante facile e cronologia della levetta ora valgono solo per il vero Link (prima Link Oscuro poteva
+  consumare la stamina di Link, ottenere/dare invincibilità o reagire agli input del giocatore).
+- Rotante senza magia: il limite di carica non lasciava margine al passo di carica di Link, così poteva
+  partire il rotante grande senza magia. Ora resta sotto la soglia.
+- Stordimento leggero: niente più stordimento sui colpi parati o che rimbalzano (scudi, armature, metallo).
+- Fuoco di Din veloce: la tinta rossa dello schermo veniva tagliata di colpo; ora dura quanto il fuoco.
+- Ombre di contatto (AO): i pavimenti visti di taglio si sarebbero scuriti; ora il test a coppie riconosce
+  le superfici piane e scurisce solo angoli e punti di contatto.
+- Guida di Navi: niente consigli senza Navi, da morti o in prima persona; nuvoletta più in basso e più
+  stretta per non coprire cuori e pulsanti; gli a capo non fanno più saltare le parole mentre si scrivono.
+- Barra della postura con cornice bronzo, coerente con le barre stile Dark Souls.
