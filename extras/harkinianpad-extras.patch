@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..1f642ff7
+index 00000000..ff0716be
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2434 @@
+@@ -0,0 +1,2455 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -58,6 +58,7 @@ index 00000000..1f642ff7
 +#include "soh/OTRGlobals.h"
 +#include "soh/Enhancements/HarkinianPad/HPStrings.h"
 +#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
++#include "soh/Enhancements/HarkinianPad/HPProgress.h"
 +#include <imgui_internal.h>
 +#include <ship/Context.h>
 +#include <fast/Fast3dGui.h>
@@ -191,7 +192,7 @@ index 00000000..1f642ff7
 +        return false;
 +    }
 +    Posture* p = PostureFor(a);
-+    p->value += amount;
++    p->value += amount * HPProg_PostureMult(); // la spada conta
 +    p->lastGain = play->gameplayFrames;
 +    if (p->value < 100.0f) {
 +        return false;
@@ -231,14 +232,19 @@ index 00000000..1f642ff7
 +}
 +
 +int ParryWindowFrames() {
++    int base;
 +    switch (CVarGetInteger(HPC("HPParry.Window"), 1)) {
 +        case 0:
-+            return 6; // permissiva (0,3 s)
++            base = 6; // permissiva (0,3 s)
++            break;
 +        case 2:
-+            return 3; // difficile
++            base = 3; // difficile
++            break;
 +        default:
-+            return 4; // normale (0,2 s)
++            base = 4; // normale (0,2 s)
++            break;
 +    }
++    return std::max(2, base + HPProg_ParryBonus()); // scudo specchio: un frame in piu'
 +}
 +
 +// ---------------------------------------------------------------------------------------------
@@ -278,8 +284,9 @@ index 00000000..1f642ff7
 +}
 +
 +void StaminaUpdate(PlayState* play, Player* player) {
++    const float maxSt = HPProg_StaminaMax();
 +    if (!StaminaOn()) {
-+        sStamina = 100.0f;
++        sStamina = maxSt;
 +        sExhausted = false;
 +        return;
 +    }
@@ -293,9 +300,12 @@ index 00000000..1f642ff7
 +        if (sExhausted) {
 +            rate *= 0.75f;
 +        }
-+        sStamina = std::min(100.0f, sStamina + rate);
++        // stessa durata da vuota a piena qualunque sia il massimo, poi il moltiplicatore degli oggetti
++        rate *= (maxSt / 100.0f) * HPProg_RegenMult();
++        sStamina = std::min(maxSt, sStamina + rate);
 +    }
-+    if (sExhausted && sStamina >= 50.0f) {
++    sStamina = std::min(sStamina, maxSt); // il massimo puo' scendere (da adulto a bambino)
++    if (sExhausted && sStamina >= maxSt * 0.5f) {
 +        sExhausted = false;
 +    }
 +}
@@ -1210,7 +1220,7 @@ index 00000000..1f642ff7
 +    }
 +    const double now = ImGui::GetTime();
 +    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
-+    const float frac = std::clamp(sStamina / 100.0f, 0.0f, 1.0f);
++    const float frac = std::clamp(sStamina / HPProg_StaminaMax(), 0.0f, 1.0f);
 +    // parte chiara che segue con un po' di ritardo quello che hai appena speso
 +    sStaminaHudLag = frac >= sStaminaHudLag ? frac : std::max(frac, sStaminaHudLag - dt * 0.6f);
 +    if (now - sStaminaDenied < 0.4) {
@@ -1922,7 +1932,8 @@ index 00000000..1f642ff7
 +    y = HudHearts() ? HeartsBottom(vp, scale) + 8.0f * scale : vp->Pos.y + 80.0f * scale;
 +    if (HudHearts() && StaminaOn() && play->pauseCtx.state == 0) {
 +        const float sh = 6.0f * scale; // riempimento; la cornice sporge 3/7 sopra e 6/7 sotto
-+        DrawStaminaBar(dl, vp->Pos.x + 30.0f * scale, y + sh * 3.0f / 7.0f, 120.0f * scale, sh, scale, std::max(ha, 0.0f));
++        DrawStaminaBar(dl, vp->Pos.x + 30.0f * scale, y + sh * 3.0f / 7.0f, 120.0f * scale * HPCombat_StaminaBarScale(), sh, scale,
++                       std::max(ha, 0.0f));
 +        y += sh * 16.0f / 7.0f + 4.0f * scale;
 +    }
 +    if (HudMagic() && ma > 0.01f) {
@@ -2074,6 +2085,7 @@ index 00000000..1f642ff7
 +            if (play->pauseCtx.state == 0) {
 +                DrawParryFx(dl, vp, sc, play);
 +                HPNaviGuide_Draw(dl, vp, sc, HudFont());
++                HPProg_Draw(dl, vp, sc, HudFont());
 +            }
 +        }
 +        if (CVarGetInteger(HPC("HPReticle.Enabled"), 0)) {
@@ -2180,11 +2192,12 @@ index 00000000..1f642ff7
 +    if (StaminaOn() && static_cast<u32>(play->gameplayFrames - sStaminaBlockFrame) > 6) {
 +        sStaminaBlockFrame = play->gameplayFrames;
 +        if (perfect) {
-+            sStamina = std::min(100.0f, sStamina + 10.0f);
++            sStamina = std::min(HPProg_StaminaMax(), sStamina + 10.0f);
 +        } else {
 +            const float dmg = static_cast<float>(std::clamp<s32>(hitDamage, 0, 48));
-+            const float cost = hostile ? (10.0f + 1.1f * dmg) * HPAI_Weight(attacker) * StaminaDrain()
-+                                       : (8.0f + 0.6f * dmg) * StaminaDrain();
++            const float cost = (hostile ? (10.0f + 1.1f * dmg) * HPAI_Weight(attacker) * StaminaDrain()
++                                        : (8.0f + 0.6f * dmg) * StaminaDrain()) *
++                               HPProg_BlockCostMult(); // scudo, tunica e difesa doppia
 +            if (sStamina < cost) {
 +                sBlockDamage = std::max<s32>(4, hitDamage / 2);
 +                GuardBreak(play, player, hostile);
@@ -2343,9 +2356,17 @@ index 00000000..1f642ff7
 +            sStaminaDenied = ImGui::GetTime(); // niente stamina: salto laterale normale
 +            return 0;
 +        }
-+        StaminaSpend(play, 16.0f * StaminaDrain());
++        StaminaSpend(play, 16.0f * StaminaDrain() * HPProg_RollCostMult());
 +    }
 +    return 1;
++}
++
++// Lunghezza della barra della stamina rispetto a quella di riferimento: cresce con la stamina massima.
++extern "C" f32 HPCombat_StaminaBarScale(void) {
++    if (!StaminaOn()) {
++        return 1.0f;
++    }
++    return std::clamp(HPProg_StaminaMax() / 100.0f, 0.6f, 1.5f);
 +}
 +
 +// Stamina per l'HUD originale (disegnata in z_parameter). 0 = non disegnare.
@@ -2358,7 +2379,7 @@ index 00000000..1f642ff7
 +    const double now = ImGui::GetTime();
 +    const float dt = static_cast<float>(std::clamp(now - sLast, 0.0, 0.1));
 +    sLast = now;
-+    const float f = std::clamp(sStamina / 100.0f, 0.0f, 1.0f);
++    const float f = std::clamp(sStamina / HPProg_StaminaMax(), 0.0f, 1.0f);
 +    sLag = f >= sLag ? f : std::max(f, sLag - dt * 0.6f);
 +    *frac = f;
 +    *lag = sLag;
@@ -2474,10 +2495,10 @@ index 00000000..1f642ff7
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..943e64ac
+index 00000000..f54814cf
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,66 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -2514,6 +2535,8 @@ index 00000000..943e64ac
 +s32 HPCombat_ModernEnemyBars(void);
 +// Spazio (unita' N64) di cui scende la barra della magia originale per far posto alla stamina.
 +s32 HPCombat_VanillaStaminaGap(void);
++// Lunghezza della barra della stamina (1 = normale; cresce con la stamina massima).
++f32 HPCombat_StaminaBarScale(void);
 +// Stamina dell'HUD originale: frazione, parte appena spesa, colore e lampeggio. 0 = non disegnare.
 +s32 HPCombat_VanillaStamina(f32* frac, f32* lag, u8* rgb, f32* blink);
 +// Minimappa: posizione di Link e dell'ingresso (coordinate dell'HUD N64, origine al centro, y in alto).
@@ -3108,10 +3131,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..29e14499
+index 00000000..f12fedb3
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1416 @@
+@@ -0,0 +1,1463 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -3742,6 +3765,53 @@ index 00000000..29e14499
 +        p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
 +        p->rotVel = (s16)Rand_CenteredFloat(0x400);
 +        p->flags |= HPFX_FLAG_FADE_IN;
++    }
++}
++
++// Capriola: scia "fantasma" azzurra lungo il corpo di Link durante i frame di invincibilita'.
++void HP_SpawnGhostTrail(PlayState* play, Vec3f* pos, f32 height) {
++    const HPFxPalette* pal = HPFx_Palette();
++    Color_RGBA8 prim = { 200, 235, 255, 0 };
++    Color_RGBA8 env = { 60, 140, 255, 0 };
++    s32 i;
++
++    if ((play == NULL) || (pos == NULL) || !HPFx_ParticlesEnabled()) {
++        return;
++    }
++    prim.a = (u8)(120 * pal->bright);
++    for (i = 0; i < 3; i++) {
++        Vec3f p = *pos;
++        HPFxParticle* fx;
++        p.x += Rand_CenteredFloat(8.0f);
++        p.y += height * (0.2f + 0.3f * i) + Rand_CenteredFloat(4.0f);
++        p.z += Rand_CenteredFloat(8.0f);
++        fx = HPFx_Spawn(&p, HPFX_TEX_GLOW, 8, 16.0f * pal->size, 4.0f * pal->size, prim, env);
++        fx->vel.y = 0.3f;
++    }
++}
++
++// Rupie perse alla morte: bagliore verde che pulsa dove sei caduto (stile "macchia di sangue").
++void HP_SpawnSoulStain(PlayState* play, Vec3f* pos) {
++    const HPFxPalette* pal = HPFx_Palette();
++    Color_RGBA8 prim = { 190, 255, 190, 0 };
++    Color_RGBA8 env = { 20, 200, 60, 0 };
++    Vec3f p;
++    HPFxParticle* fx;
++
++    if ((play == NULL) || (pos == NULL) || !HPFx_ParticlesEnabled() || ((play->gameplayFrames % 3) != 0)) {
++        return;
++    }
++    prim.a = (u8)(190 * pal->bright);
++    p = *pos;
++    p.x += Rand_CenteredFloat(10.0f);
++    p.y += 4.0f + Rand_ZeroOne() * 6.0f;
++    p.z += Rand_CenteredFloat(10.0f);
++    fx = HPFx_Spawn(&p, HPFX_TEX_GLOW, 24, 10.0f * pal->size, 3.0f * pal->size, prim, env);
++    fx->vel.y = 1.2f;
++    if ((play->gameplayFrames % 12) == 0) {
++        p = *pos;
++        p.y += 6.0f;
++        HPFx_Spawn(&p, HPFX_TEX_GLOW, 12, 34.0f * pal->size, 20.0f * pal->size, prim, env);
 +    }
 +}
 +
@@ -4530,10 +4600,10 @@ index 00000000..29e14499
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..8a8bee4a
+index 00000000..ddfdb4a8
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,64 @@
 +#ifndef HARKINIANPAD_HPFX_H
 +#define HARKINIANPAD_HPFX_H
 +
@@ -4566,6 +4636,8 @@ index 00000000..8a8bee4a
 +void HP_SpawnDodgeSparkles(PlayState* play, Vec3f* pos);
 +void HP_SpawnExplosionParticles(PlayState* play, Vec3f* pos);
 +void HP_SpawnNaviGlow(PlayState* play, Vec3f* pos, Color_RGBA8* inner, Color_RGBA8* outer);
++void HP_SpawnGhostTrail(PlayState* play, Vec3f* pos, f32 height);
++void HP_SpawnSoulStain(PlayState* play, Vec3f* pos);
 +
 +// Terrain: footsteps, landings and splashes by ground type (floorSfxOffset of the player).
 +void HP_SpawnTerrainEffect(PlayState* play, Vec3f* pos, s32 floorSfxOffset, s32 landing);
@@ -5709,6 +5781,542 @@ index 00000000..f5b9e192
 +}
 +
 +static RegisterShipInitFunc hpNaviGuideInit(RegisterHPNaviGuide, { HPC("HPNaviGuide.Enabled") });
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp b/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp
+new file mode 100644
+index 00000000..8c56dcc1
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp
+@@ -0,0 +1,488 @@
++// HarkinianPad: progressione e morte "alla Dark Souls". Vedi HPProgress.h.
++// Le statistiche si leggono dal salvataggio a ogni chiamata (niente stato da tenere in sincronia).
++#include "HPProgress.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <deque>
++#include <string>
++#include <vector>
++#include <imgui.h>
++#include <libultraship/bridge/consolevariablebridge.h>
++
++#include "soh/ShipInit.hpp"
++#include "soh/Enhancements/game-interactor/GameInteractor.h"
++#include "soh/cvar_prefixes.h"
++#include "soh/Enhancements/HarkinianPad/HPStrings.h"
++
++extern "C" {
++#include "functions.h"
++#include "macros.h"
++#include "variables.h"
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
++extern PlayState* gPlayState;
++}
++
++#define HPC(name) CVAR_ENHANCEMENT(name)
++
++namespace {
++
++bool Italian() {
++    return HPStr_Language() != HP_LANG_ENGLISH;
++}
++const char* L(const char* en, const char* it) {
++    return Italian() ? it : en;
++}
++
++bool InSave() {
++    return gSaveContext.fileNum >= 0 && gSaveContext.fileNum <= 2 && gSaveContext.healthCapacity > 0;
++}
++
++int Shield() {
++    return CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD); // 0 nessuno, 1 Deku, 2 Hyliano, 3 Specchio
++}
++int Tunic() {
++    return CUR_EQUIP_VALUE(EQUIP_TYPE_TUNIC); // 1 Kokiri, 2 Goron, 3 Zora
++}
++int Boots() {
++    return CUR_EQUIP_VALUE(EQUIP_TYPE_BOOTS); // 1 normali, 2 ferro, 3 volanti
++}
++int Sword() {
++    return CUR_EQUIP_VALUE(EQUIP_TYPE_SWORD); // 1 Kokiri, 2 Master, 3 Biggoron / Coltello del gigante
++}
++int Hearts() {
++    return gSaveContext.healthCapacity / 16;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Notifiche (potenziamenti, rupie perse e recuperate)
++// ---------------------------------------------------------------------------------------------
++struct Toast {
++    std::string title;
++    std::string body;
++    unsigned int color; // colore del titolo
++    double start = -1.0; // -1 = non ancora mostrata
++};
++std::deque<Toast> sToasts;
++
++void PushToast(const std::string& title, const std::string& body, unsigned int color) {
++    if (!CVarGetInteger(HPC("HPProg.Toasts"), 1)) {
++        return;
++    }
++    if (sToasts.size() > 6) {
++        sToasts.pop_front();
++    }
++    sToasts.push_back({ title, body, color, -1.0 });
++}
++
++const unsigned int kGold = IM_COL32(255, 214, 110, 255);
++const unsigned int kGreen = IM_COL32(140, 255, 150, 255);
++const unsigned int kRed = IM_COL32(255, 110, 90, 255);
++
++// ---------------------------------------------------------------------------------------------
++// Cosa possiedi: confronto con il frame precedente per annunciare gli oggetti nuovi.
++// ---------------------------------------------------------------------------------------------
++struct Owned {
++    u16 equipment = 0;
++    int strength = 0;
++    int hearts = 0;
++    int doubleDefense = 0;
++    int magic = 0;
++    int age = 0;
++};
++bool sOwnedValid = false;
++Owned sOwned;
++
++Owned ReadOwned() {
++    Owned o;
++    o.equipment = gSaveContext.inventory.equipment;
++    o.strength = CUR_UPG_VALUE(UPG_STRENGTH);
++    o.hearts = Hearts();
++    o.doubleDefense = gSaveContext.isDoubleDefenseAcquired ? 1 : 0;
++    o.magic = gSaveContext.isDoubleMagicAcquired ? 2 : (gSaveContext.isMagicAcquired ? 1 : 0);
++    o.age = gSaveContext.linkAge;
++    return o;
++}
++
++bool NewEquip(const Owned& now, int type, int value) {
++    const u16 bit = static_cast<u16>(gBitFlags[value + type * 4]);
++    return (now.equipment & bit) && !(sOwned.equipment & bit);
++}
++
++void AnnounceNew(const Owned& now) {
++    char buf[160];
++    const char* get = L("New: ", "Nuovo: ");
++    if (NewEquip(now, EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_KOKIRI)) {
++        PushToast(std::string(get) + L("Kokiri Sword", "Spada Kokiri"),
++                  L("Your first blade. Light, weak against guards.", "La tua prima lama. Leggera, rompe poco le guardie."), kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_MASTER)) {
++        PushToast(std::string(get) + L("Master Sword", "Spada Suprema"),
++                  L("Posture damage +35% over the Kokiri Sword.", "Postura inflitta +35% rispetto alla Spada Kokiri."), kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_BIGGORON)) {
++        PushToast(std::string(get) + L("Giant's blade", "Lama gigante"),
++                  L("Shatters guards: posture damage x1.5.", "Spezza le guardie: postura inflitta x1,5."), kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_SHIELD, EQUIP_INV_SHIELD_DEKU)) {
++        PushToast(std::string(get) + L("Deku Shield", "Scudo Deku"),
++                  L("Light wood: blocking costs +30% stamina.", "Legno leggero: parare costa +30% di stamina."), kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_SHIELD, EQUIP_INV_SHIELD_HYLIAN)) {
++        PushToast(std::string(get) + L("Hylian Shield", "Scudo Hylia"),
++                  L("Solid steel: cheap blocks as an adult. Heavy for a child (shorter roll).",
++                    "Acciaio robusto: parate economiche da adulto. Pesante da bambino (capriola piu' corta)."),
++                  kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_SHIELD, EQUIP_INV_SHIELD_MIRROR)) {
++        PushToast(std::string(get) + L("Mirror Shield", "Scudo Specchio"),
++                  L("Blocking costs -25% stamina, perfect parry window +1 frame.",
++                    "Parare costa -25% di stamina, parata perfetta +1 frame."),
++                  kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_TUNIC, EQUIP_INV_TUNIC_GORON)) {
++        PushToast(std::string(get) + L("Goron Tunic", "Tunica Goron"),
++                  L("Heavy armour: damage taken -15%, blocks -10% stamina.",
++                    "Armatura pesante: danni subiti -15%, parate -10% di stamina."),
++                  kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_TUNIC, EQUIP_INV_TUNIC_ZORA)) {
++        PushToast(std::string(get) + L("Zora Tunic", "Tunica Zora"),
++                  L("Light and fluid: stamina recovers 25% faster.", "Leggera e fluida: la stamina si ricarica il 25% piu' in fretta."),
++                  kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_BOOTS, EQUIP_INV_BOOTS_IRON)) {
++        PushToast(std::string(get) + L("Iron Boots", "Stivali di ferro"),
++                  L("While worn: slow stamina, short and costly rolls.",
++                    "Quando li indossi: stamina lenta, capriole corte e costose."),
++                  kGold);
++    }
++    if (NewEquip(now, EQUIP_TYPE_BOOTS, EQUIP_INV_BOOTS_HOVER)) {
++        PushToast(std::string(get) + L("Hover Boots", "Stivali volanti"),
++                  L("While worn: longer dodge window (+1 frame).", "Quando li indossi: schivata piu' lunga (+1 frame)."), kGold);
++    }
++    if (now.strength > sOwned.strength) {
++        snprintf(buf, sizeof(buf), L("Max stamina +%d. Stronger grip on the shield.", "Stamina massima +%d. Presa piu' salda sullo scudo."),
++                 10 * (now.strength - sOwned.strength));
++        PushToast(L("Strength upgrade", "Forza aumentata"), buf, kGold);
++    }
++    if (now.hearts > sOwned.hearts) {
++        PushToast(L("Heart Container", "Portafortuna cuore"),
++                  L("More life and a little more stamina.", "Piu' vita e un po' piu' di stamina."), kGold);
++    }
++    if (now.doubleDefense && !sOwned.doubleDefense) {
++        PushToast(L("Double defence", "Difesa doppia"),
++                  L("Half damage, and blocking costs -15% stamina.", "Danni dimezzati e parare costa -15% di stamina."), kGold);
++    }
++    if (now.magic == 2 && sOwned.magic < 2) {
++        PushToast(L("Double magic", "Magia doppia"), L("Stamina recovers 10% faster.", "La stamina si ricarica il 10% piu' in fretta."),
++                  kGold);
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Morte: le rupie restano a terra (una sola macchia: se muori di nuovo prima di riprenderle, sono perse).
++// ---------------------------------------------------------------------------------------------
++struct Stain {
++    bool active = false;
++    s16 scene = -1;
++    s32 file = -1;
++    Vec3f pos = { 0.0f, 0.0f, 0.0f };
++    s16 rupees = 0;
++};
++Stain sStain;
++Vec3f sSafePos = { 0.0f, 0.0f, 0.0f };
++s16 sSafeScene = -1;
++s32 sLastGameOver = 0;
++bool sDeathToastPending = false;
++s16 sDeathLost = 0;
++s16 sDeathOldLost = 0;
++
++bool DeathOn() {
++    return HPProg_Enabled() && CVarGetInteger(HPC("HPProg.DeathRupees"), 1) != 0;
++}
++
++void OnDeath(PlayState* play) {
++    sDeathOldLost = sStain.active ? sStain.rupees : 0;
++    sStain.active = false;
++    const s32 rupees = std::max<s32>(0, gSaveContext.rupees + std::max<s16>(gSaveContext.rupeeAccumulator, 0));
++    gSaveContext.rupeeAccumulator = 0;
++    sDeathLost = static_cast<s16>(rupees);
++    sDeathToastPending = true;
++    if (rupees <= 0) {
++        return;
++    }
++    gSaveContext.rupees = 0;
++    sStain.active = true;
++    sStain.scene = play->sceneNum;
++    sStain.file = gSaveContext.fileNum;
++    sStain.pos = sSafeScene == play->sceneNum ? sSafePos : GET_PLAYER(play)->actor.world.pos;
++    sStain.rupees = static_cast<s16>(rupees);
++}
++
++void UpdateStain(PlayState* play, Player* player) {
++    // Ultima posizione sicura: a terra, fuori dall'acqua, non mentre cadi nel vuoto.
++    const bool grounded = (player->actor.bgCheckFlags & 1) && !(player->stateFlags1 & PLAYER_STATE1_IN_WATER) &&
++                          player->actor.floorHeight > -30000.0f;
++    if (grounded && play->gameOverCtx.state == GAMEOVER_INACTIVE) {
++        sSafePos = player->actor.world.pos;
++        sSafeScene = play->sceneNum;
++    }
++
++    const s32 state = play->gameOverCtx.state;
++    if (state == GAMEOVER_DEATH_WAIT_GROUND && sLastGameOver != GAMEOVER_DEATH_WAIT_GROUND) {
++        OnDeath(play); // la fata e' gia' stata controllata: questa e' una morte vera
++    }
++    sLastGameOver = state;
++
++    if (sDeathToastPending && state == GAMEOVER_INACTIVE) {
++        sDeathToastPending = false;
++        char buf[200];
++        if (sDeathLost > 0) {
++            snprintf(buf, sizeof(buf),
++                     L("%d rupees were left where you fell. Go back and touch the green light to recover them. Die again first and they are gone.",
++                       "%d rupie sono rimaste dove sei caduto. Torna li' e tocca la luce verde per riprenderle. Se muori prima, sono perse."),
++                     sDeathLost);
++            PushToast(L("YOU DIED", "SEI MORTO"), buf, kRed);
++        } else if (sDeathOldLost > 0) {
++            snprintf(buf, sizeof(buf), L("The %d rupees you left behind are lost.", "Le %d rupie che avevi lasciato sono perse."),
++                     sDeathOldLost);
++            PushToast(L("YOU DIED", "SEI MORTO"), buf, kRed);
++        }
++        sDeathOldLost = 0;
++    }
++
++    if (!sStain.active || sStain.file != gSaveContext.fileNum || sStain.scene != play->sceneNum || state != GAMEOVER_INACTIVE) {
++        return;
++    }
++    HP_SpawnSoulStain(play, &sStain.pos);
++    const float dx = player->actor.world.pos.x - sStain.pos.x;
++    const float dz = player->actor.world.pos.z - sStain.pos.z;
++    const float dy = player->actor.world.pos.y - sStain.pos.y;
++    if (dx * dx + dz * dz < 45.0f * 45.0f && std::fabs(dy) < 70.0f) {
++        Rupees_ChangeBy(sStain.rupees);
++        Sfx_PlaySfxCentered(NA_SE_SY_CORRECT_CHIME);
++        char buf[120];
++        snprintf(buf, sizeof(buf), L("+%d rupees", "+%d rupie"), sStain.rupees);
++        PushToast(L("Rupees recovered", "Rupie recuperate"), buf, kGreen);
++        sStain.active = false;
++    }
++}
++
++void OnPlayerUpdateProg() {
++    PlayState* play = gPlayState;
++    if (play == nullptr || !InSave()) {
++        return;
++    }
++    Player* player = GET_PLAYER(play);
++    if (player == nullptr) {
++        return;
++    }
++    const Owned now = ReadOwned();
++    if (sOwnedValid && now.age == sOwned.age) { // il viaggio nel tempo non conta come "trovato"
++        AnnounceNew(now);
++    }
++    sOwned = now;
++    sOwnedValid = true;
++    if (DeathOn()) {
++        UpdateStain(play, player);
++    }
++}
++
++void OnLoadGameProg(int32_t) {
++    sOwnedValid = false; // il primo frame del file legge cosa possiedi senza annunciarlo
++    sToasts.clear();
++    sLastGameOver = 0;
++    sDeathToastPending = false;
++    sSafeScene = -1;
++}
++
++void RegisterHPProgress() {
++    COND_HOOK(OnPlayerUpdate, HPProg_Enabled(), OnPlayerUpdateProg);
++    COND_HOOK(OnLoadGame, HPProg_Enabled(), OnLoadGameProg);
++}
++
++static RegisterShipInitFunc hpProgInit(RegisterHPProgress, { HPC("HPProg.Enabled") });
++
++} // namespace
++
++// ---------------------------------------------------------------------------------------------
++// Statistiche
++// ---------------------------------------------------------------------------------------------
++extern "C" s32 HPProg_Enabled(void) {
++    return CVarGetInteger(HPC("HPProg.Enabled"), 1) != 0;
++}
++
++extern "C" f32 HPProg_StaminaMax(void) {
++    if (!HPProg_Enabled() || !InSave()) {
++        return 100.0f;
++    }
++    float m = LINK_IS_ADULT ? 90.0f : 70.0f;
++    m += 10.0f * CUR_UPG_VALUE(UPG_STRENGTH);
++    m += 1.5f * std::max(0, Hearts() - 3);
++    return std::clamp(m, 60.0f, 150.0f);
++}
++
++extern "C" f32 HPProg_RegenMult(void) {
++    if (!HPProg_Enabled() || !InSave()) {
++        return 1.0f;
++    }
++    float r = LINK_IS_ADULT ? 1.0f : 1.2f; // il bambino e' agile ma ha poco fiato
++    if (Tunic() == 3) {
++        r *= 1.25f;
++    }
++    if (Boots() == 2) {
++        r *= 0.6f;
++    }
++    if (gSaveContext.isDoubleMagicAcquired) {
++        r *= 1.1f;
++    }
++    return r;
++}
++
++extern "C" f32 HPProg_BlockCostMult(void) {
++    if (!HPProg_Enabled() || !InSave()) {
++        return 1.0f;
++    }
++    float c;
++    switch (Shield()) {
++        case 1:
++            c = 1.3f;
++            break;
++        case 2:
++            c = LINK_IS_ADULT ? 1.0f : 1.2f;
++            break;
++        case 3:
++            c = 0.75f;
++            break;
++        default:
++            c = 1.0f;
++            break;
++    }
++    if (Tunic() == 2) {
++        c *= 0.9f;
++    }
++    if (gSaveContext.isDoubleDefenseAcquired) {
++        c *= 0.85f;
++    }
++    if (CUR_UPG_VALUE(UPG_STRENGTH) >= 3) {
++        c *= 0.9f;
++    }
++    return c;
++}
++
++extern "C" f32 HPProg_RollCostMult(void) {
++    if (!HPProg_Enabled() || !InSave()) {
++        return 1.0f;
++    }
++    float c = LINK_IS_ADULT ? 1.0f : 0.8f;
++    if (Boots() == 2) {
++        c *= 1.6f;
++    }
++    return c;
++}
++
++extern "C" s32 HPProg_ParryBonus(void) {
++    if (!HPProg_Enabled() || !InSave()) {
++        return 0;
++    }
++    return Shield() == 3 ? 1 : 0;
++}
++
++extern "C" s32 HPProg_RollIFrameBonus(void) {
++    if (!HPProg_Enabled() || !InSave()) {
++        return 0;
++    }
++    s32 b = 0;
++    if (!LINK_IS_ADULT) {
++        b += 2;
++        if (Shield() == 2) {
++            b -= 1; // lo Scudo Hylia sulla schiena di un bambino
++        }
++    }
++    if (Boots() == 2) {
++        b -= 3;
++    } else if (Boots() == 3) {
++        b += 1;
++    }
++    return b;
++}
++
++extern "C" f32 HPProg_PostureMult(void) {
++    if (!HPProg_Enabled() || !InSave()) {
++        return 1.0f;
++    }
++    switch (Sword()) {
++        case 1:
++            return 0.85f;
++        case 2:
++            return 1.15f;
++        case 3:
++            if (gSaveContext.bgsFlag) {
++                return 1.5f;
++            }
++            return gSaveContext.swordHealth > 0 ? 1.4f : 0.6f;
++        default:
++            return 0.6f;
++    }
++}
++
++extern "C" s32 HPProg_ScaleDamage(s32 healthChange) {
++    if (!HPProg_Enabled() || !InSave() || healthChange >= 0) {
++        return healthChange;
++    }
++    float m = LINK_IS_ADULT ? 1.1f : 1.2f;
++    if (Tunic() == 2) {
++        m *= 0.85f;
++    } else if (Tunic() == 3) {
++        m *= 0.95f;
++    }
++    const s32 scaled = static_cast<s32>(std::lround(healthChange * m));
++    return std::min(scaled, -1);
++}
++
++// ---------------------------------------------------------------------------------------------
++// Disegno delle notifiche: una alla volta, in alto al centro.
++// ---------------------------------------------------------------------------------------------
++void HPProg_Draw(ImDrawList* dl, ImGuiViewport* vp, float scale, ImFont* font) {
++    if (sToasts.empty() || font == nullptr) {
++        return;
++    }
++    const double now = ImGui::GetTime();
++    Toast& t = sToasts.front();
++    if (t.start < 0.0) {
++        t.start = now;
++    }
++    const double dur = 5.0;
++    const double age = now - t.start;
++    if (age > dur) {
++        sToasts.pop_front();
++        return;
++    }
++    const float a = static_cast<float>(std::min({ 1.0, age / 0.25, (dur - age) / 0.5 }));
++    const float slide = (1.0f - std::min(1.0f, static_cast<float>(age / 0.25))) * 16.0f * scale;
++
++    const float titleSize = 30.0f * scale;
++    const float bodySize = 21.0f * scale;
++    const float wrap = std::min(vp->Size.x * 0.7f, 760.0f * scale);
++    const ImVec2 ts = font->CalcTextSizeA(titleSize, FLT_MAX, 0.0f, t.title.c_str());
++    const ImVec2 bs = font->CalcTextSizeA(bodySize, FLT_MAX, wrap, t.body.c_str());
++    const float pad = 16.0f * scale;
++    const float w = std::max(ts.x, bs.x) + pad * 2.0f;
++    const float h = ts.y + bs.y + pad * 2.0f + 6.0f * scale;
++    const float cx = vp->Pos.x + vp->Size.x * 0.5f;
++    const ImVec2 p0(cx - w * 0.5f, vp->Pos.y + vp->Size.y * 0.16f - slide);
++    const ImVec2 p1(p0.x + w, p0.y + h);
++    const int bgA = static_cast<int>(185 * a);
++    dl->AddRectFilled(p0, p1, IM_COL32(8, 10, 20, bgA), 10.0f * scale);
++    const unsigned int line = (t.color & 0x00FFFFFF) | (static_cast<unsigned int>(200 * a) << 24);
++    dl->AddRect(p0, p1, line, 10.0f * scale, 0, 1.5f * scale);
++    // Titolo con un leggero bagliore
++    const ImVec2 tp(cx - ts.x * 0.5f, p0.y + pad);
++    const unsigned int title = (t.color & 0x00FFFFFF) | (static_cast<unsigned int>(255 * a) << 24);
++    dl->AddText(font, titleSize, ImVec2(tp.x + 2.0f, tp.y + 2.0f), IM_COL32(0, 0, 0, static_cast<int>(180 * a)), t.title.c_str());
++    dl->AddText(font, titleSize, tp, title, t.title.c_str());
++    const ImVec2 bp(cx - bs.x * 0.5f, tp.y + ts.y + 6.0f * scale);
++    dl->AddText(font, bodySize, bp, IM_COL32(235, 235, 240, static_cast<int>(255 * a)), t.body.c_str(), nullptr, wrap);
++}
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPProgress.h b/soh/soh/Enhancements/HarkinianPad/HPProgress.h
+new file mode 100644
+index 00000000..be9e15e8
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPProgress.h
+@@ -0,0 +1,36 @@
++#pragma once
++// HarkinianPad: progressione. Eta', scudo, tunica, stivali, spada, forza, cuori e difesa doppia
++// cambiano davvero le statistiche di combattimento (stamina, costo delle parate, finestra della parata
++// perfetta e della capriola, danni subiti, rottura della postura). Il gioco parte piu' duro e ogni
++// oggetto nuovo si sente. Morte "alla Dark Souls": le rupie restano dove sei caduto, le riprendi tornando li'.
++// Tutto spento se "Progressione HarkinianPad" e' disattivata (valori neutri).
++#include "z64.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++s32 HPProg_Enabled(void);
++// Stamina massima (100 = valore di riferimento; da ~70 a ~150).
++f32 HPProg_StaminaMax(void);
++// Moltiplicatori: ricarica della stamina, costo delle parate, costo delle capriole.
++f32 HPProg_RegenMult(void);
++f32 HPProg_BlockCostMult(void);
++f32 HPProg_RollCostMult(void);
++// Frame in piu' (o in meno) per la parata perfetta e per l'invincibilita' della capriola.
++s32 HPProg_ParryBonus(void);
++s32 HPProg_RollIFrameBonus(void);
++// Postura inflitta ai nemici (dipende dalla spada).
++f32 HPProg_PostureMult(void);
++// Danno subito da Link: riceve il cambio di vita (negativo) e lo restituisce scalato.
++s32 HPProg_ScaleDamage(s32 healthChange);
++
++#ifdef __cplusplus
++}
++
++struct ImDrawList;
++struct ImGuiViewport;
++struct ImFont;
++// Notifiche dei potenziamenti e delle rupie perse/recuperate (overlay dell'HUD).
++void HPProg_Draw(ImDrawList* dl, ImGuiViewport* vp, float scale, ImFont* font);
++#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPRematch.cpp b/soh/soh/Enhancements/HarkinianPad/HPRematch.cpp
 new file mode 100644
 index 00000000..9eef233e
@@ -6012,10 +6620,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..91ae951c
+index 00000000..0e8ff0be
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,268 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -6040,7 +6648,11 @@ index 00000000..91ae951c
 +        { "Navi Guide (Vague Hints)", { "Guida di Navi (consigli vaghi)", "Premi il tasto Navi e lei ti dà un consiglio vago e senza spoiler su quello\nche hai davanti: il boss o il nemico agganciato, la stanza (torce spente, interruttori,\nporte chiuse, muri sospetti, blocchi, forzieri), come ragionare in questo dungeon\no dove andare nella storia. Premi ancora per il consiglio successivo; dopo un giro\ncompleto i consigli diventano un po' più chiari.\nIl tasto Navi è un tasto vero del controller: di base Select/View/Share sul joystick\ne N sulla tastiera. Si cambia in Impostazioni > Controlli > Controller Bindings >\n\"Navi (HarkinianPad)\"." } },
 +        { "Navi Guide Button:", { "Tasto N64 per Navi (facoltativo):", "Facoltativo: anche un tasto N64 (utile con i comandi touch).\nLascia vuoto per usare solo il tasto Navi del controller." } },
 +        { "Roll I-Frames (Dark Souls Dodge)", { "Invincibilità nella capriola (stile Dark Souls)", "Schivata stile Dark Souls: una breve finestra di invincibilità appena inizia la capriola.\nCon il tempismo giusto l'attacco ti attraversa (niente danni, niente contraccolpo).\nCon il tempismo sbagliato vieni colpito. La comoda finestra di fine capriola del gioco originale viene tolta." } },
-+        { "Dodge Window: %d frames", { "Finestra di schivata: %d frame", "1 frame = 1/20 di secondo. 5 = 0,25 s (difficile). 3 = molto difficile. 9 = vicino alla capriola media di Dark Souls." } },
++        { "Dodge Window: %d frames", { "Finestra di schivata: %d frame", "1 frame = 1/20 di secondo. 6 = 0,3 s. 3 = molto difficile. 9-12 = vicino alla capriola media di Dark Souls.\nCon la Progressione HarkinianPad: bambino +2, stivali volanti +1, stivali di ferro -3,\nScudo Hylia da bambino -1." } },
++        { "Ghost Look While Invulnerable", { "Effetto fantasma quando sei invulnerabile", "Durante i frame di invincibilità Link diventa pallido e spettrale e lascia una scia blu,\ncosì vedi esattamente quando gli attacchi lo attraversano." } },
++        { "HarkinianPad Progression", { "Progressione HarkinianPad", "Ogni oggetto cambia davvero come combatti. Il gioco parte più duro e diventa più giusto man mano che cresci:\n- Bambino: stamina massima 70, capriole più economiche e lunghe, +20% di danni subiti.\n- Adulto: stamina massima 90, +10% di danni subiti. Ogni potenziamento della forza +10 stamina,\n  i cuori un po' di più.\n- Scudi: Deku parate +30% di stamina, Hylia normale (pesante da bambino), Specchio -25%\n  e +1 frame di parata perfetta.\n- Tuniche: Goron -15% danni e parate più economiche, Zora stamina più veloce.\n- Stivali: di ferro lenti e pesanti (capriole corte), volanti +1 frame di schivata.\n- Spade: Kokiri postura x0,85, Suprema x1,15, lama gigante x1,5.\n- Difesa doppia e magia doppia aiutano anche la stamina.\nUn banner ti dice cosa ti dà ogni oggetto nuovo." } },
++        { "Lose Rupees on Death (Souls)", { "Perdi le rupie quando muori (Souls)", "Morire fa parte del gioco: le rupie restano dove sei caduto, segnate da una luce verde.\nTorna lì e toccala per riprenderle tutte. Se muori prima, sono perse.\n(La luce non resta se chiudi il gioco.)" } },
++        { "Upgrade Banners", { "Banner dei potenziamenti", "Mostra cosa ti dà ogni oggetto o potenziamento nuovo." } },
 +        { "Jump Button", { "Tasto di salto", "Salta quando vuoi mentre sei fermo, cammini o corri a terra.\nAssegna \"Modificatore 2\" nell'editor dei comandi, oppure scegli un altro tasto qui sotto." } },
 +        { "Jump Button Combination:", { "Tasto per saltare:", "Tasto che fa saltare Link." } },
 +        { "Jump Height: %.1f", { "Altezza del salto: %.1f", "Quanto in alto salta Link. 6,5 è un saltello naturale." } },
@@ -6610,10 +7222,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..1d54ea23
+index 00000000..acb687d1
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,682 @@
+@@ -0,0 +1,717 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -6769,8 +7381,18 @@ index 00000000..1d54ea23
 +            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0;
 +        })
 +        .CVar(CVAR_ENHANCEMENT("HPRollIFrames.Window"))
-+        .Options(IntSliderOptions().Min(3).Max(9).DefaultValue(5).Tooltip(
-+            "1 frame = 1/20 s. 5 = 0.25 s (hard). 3 = very hard. 9 = close to Dark Souls' medium roll."));
++        .Options(IntSliderOptions().Min(3).Max(12).DefaultValue(6).Tooltip(
++            "1 frame = 1/20 s. 6 = 0.3 s. 3 = very hard. 9-12 = close to Dark Souls' medium roll.\n"
++            "With HarkinianPad Progression on: child +2, Hover Boots +1, Iron Boots -3,\n"
++            "Hylian Shield as a child -1."));
++    AddWidget(path, "Ghost Look While Invulnerable", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPRollIFrames.Ghost"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "During the invincibility frames Link turns pale and spectral and leaves a blue trail,\n"
++            "so you can see exactly when attacks pass through him."));
 +    AddWidget(path, "Jump Button", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPJump.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Jump whenever you want while standing, walking or running on the ground.\n"
@@ -6856,6 +7478,31 @@ index 00000000..1d54ea23
 +        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
 +            "Screen shake when you block. A perfect parry also gets a short\n"
 +            "zoom punch and a split second of slow motion for the enemies. 0 turns it off."));
++    AddWidget(path, "HarkinianPad Progression", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPProg.Enabled"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Every item really changes how you fight. The game starts harder and gets fairer as you grow:\n"
++            "- Child: max stamina 70, rolls cheaper and longer, takes +20% damage.\n"
++            "- Adult: max stamina 90, takes +10% damage. Strength upgrades +10 stamina each,\n"
++            "  hearts a little more.\n"
++            "- Shields: Deku blocks cost +30%, Hylian normal (heavy for a child), Mirror -25%\n"
++            "  and +1 frame of perfect parry.\n"
++            "- Tunics: Goron -15% damage and cheaper blocks, Zora faster stamina.\n"
++            "- Boots: Iron slow and heavy (short rolls), Hover +1 dodge frame.\n"
++            "- Swords: Kokiri x0.85 posture damage, Master x1.15, Giant's blade x1.5.\n"
++            "- Double defence and double magic help stamina too.\n"
++            "A banner tells you what every new item gives you."));
++    AddWidget(path, "Lose Rupees on Death (Souls)", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPProg.Enabled"), 1) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPProg.DeathRupees"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Dying is part of the game: your rupees stay where you fell, marked by a green light.\n"
++            "Go back and touch it to get them all back. Die again first and they are gone.\n"
++            "(The light is not kept if you quit the game.)"));
++    AddWidget(path, "Upgrade Banners", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPProg.Enabled"), 1) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPProg.Toasts"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Show what each new item or upgrade gives you."));
 +    AddWidget(path, "Stamina (Blocking and Rolls)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPStamina.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Blocking is no longer free: every blocked hit and every lock-on roll\n"
@@ -7798,7 +8445,7 @@ index 88c2343c..369de726 100644
                  }
  
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
-index c4661b4d..1521a587 100644
+index c4661b4d..8ea366c7 100644
 --- a/soh/src/code/z_parameter.c
 +++ b/soh/src/code/z_parameter.c
 @@ -9,6 +9,7 @@
@@ -7850,7 +8497,7 @@ index c4661b4d..1521a587 100644
 +    if (alpha == 0) {
 +        return;
 +    }
-+    const s16 len = 48;                 // inner length (N64 units)
++    const s16 len = (s16)(48.0f * HPCombat_StaminaBarScale()); // inner length (N64 units), grows with max stamina
 +    const s16 h = 10;                   // frame height (the magic meter is 16)
 +    const u16 dt = (16 << 10) / h;      // squeeze the 16-row frame texture into h rows
 +    const u16 fillDt = (7 << 10) / 4;   // fill: the 7 coloured rows of the texture into 4 rows
@@ -9890,10 +10537,10 @@ index 18fbd3f5..253990e9 100644
              }
              break;
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..4f3170fd 100644
+index 6dc2e125..7034c685 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-@@ -38,6 +38,24 @@
+@@ -38,6 +38,27 @@
  #include <assert.h>
  #include <libultraship/bridge/consolevariablebridge.h>
  
@@ -9901,12 +10548,15 @@ index 6dc2e125..4f3170fd 100644
 +#include "soh/Enhancements/HarkinianPad/HPFx.h"
 +#include "soh/Enhancements/HarkinianPad/HPCombat.h"
 +#include "soh/Enhancements/HarkinianPad/HPRematch.h"
++#include "soh/Enhancements/HarkinianPad/HPProgress.h"
 +
 +// HarkinianPad extras: Dark Souls style dodge. The roll marks the game frames inside its i-frame window;
 +// a hit checked on the next frame passes through Link with no damage, knockback or stun.
 +static u32 sHPDodgeStamp = 0;
 +static u8 sHPDodgeValid = false;
 +static u8 sHPDodgeFlashShown = false;
++// Last game frame of the i-frame window: Link is drawn as a pale "ghost" until then.
++static u32 sHPGhostFrame = 0xFFFF0000;
 +// HarkinianPad extras: roll while locked on (A + left/right/back instead of sidehop/backflip).
 +static u32 sHPLockRollStamp = 0xFFFF0000;
 +
@@ -9918,7 +10568,7 @@ index 6dc2e125..4f3170fd 100644
  // Some player animations are played at this reduced speed, for reasons yet unclear.
  // This is called "adjusted" for now.
  #define PLAYER_ANIM_ADJUSTED_SPEED (2.0f / 3.0f)
-@@ -1538,6 +1556,16 @@ static u16 sItemButtons[] = { BTN_B, BTN_CLEFT, BTN_CDOWN, BTN_CRIGHT, BTN_DUP,
+@@ -1538,6 +1559,16 @@ static u16 sItemButtons[] = { BTN_B, BTN_CLEFT, BTN_CDOWN, BTN_CRIGHT, BTN_DUP,
  
  static u8 sMagicSpellCosts[] = { 12, 24, 24, 12, 24, 12 };
  
@@ -9935,7 +10585,7 @@ index 6dc2e125..4f3170fd 100644
  static u16 D_80854398[] = { NA_SE_IT_BOW_DRAW, NA_SE_IT_SLING_DRAW, NA_SE_IT_HOOKSHOT_READY };
  
  static u8 sMagicArrowCosts[] = { 4, 4, 8 };
-@@ -1767,6 +1795,11 @@ void Player_PlaySteppingSfx(Player* this, f32 pitchAdjustment) {
+@@ -1767,6 +1798,11 @@ void Player_PlaySteppingSfx(Player* this, f32 pitchAdjustment) {
      }
  
      func_800F4010(&this->actor.projectedPos, sfxId, pitchAdjustment);
@@ -9947,7 +10597,7 @@ index 6dc2e125..4f3170fd 100644
      // Gameplay stats: Count footsteps
      // Only count while game isn't complete and don't count Link's idle animations or crawling in crawlspaces
      if (!gSaveContext.ship.stats.gameComplete && !(this->stateFlags2 & PLAYER_STATE2_IDLE_FIDGET) &&
-@@ -1796,6 +1829,11 @@ void Player_PlayLandingSfx(Player* this) {
+@@ -1796,6 +1832,11 @@ void Player_PlayLandingSfx(Player* this) {
          sfxId = Player_ApplyFloorAndAgeSfxOffsets(this, NA_SE_PL_LAND);
      }
  
@@ -9959,7 +10609,7 @@ index 6dc2e125..4f3170fd 100644
      Player_PlaySfx(this, sfxId);
  }
  
-@@ -2039,6 +2077,51 @@ void Player_AnimReplaceNormalPlayLoopAdjusted(PlayState* play, Player* this, Lin
+@@ -2039,6 +2080,51 @@ void Player_AnimReplaceNormalPlayLoopAdjusted(PlayState* play, Player* this, Lin
      Player_AnimReplacePlayLoopAdjusted(play, this, anim, 0x1C);
  }
  
@@ -10011,7 +10661,7 @@ index 6dc2e125..4f3170fd 100644
  void Player_ProcessControlStick(PlayState* play, Player* this) {
      s8 spinAngle;
      s8 direction;
-@@ -2062,6 +2145,14 @@ void Player_ProcessControlStick(PlayState* play, Player* this) {
+@@ -2062,6 +2148,14 @@ void Player_ProcessControlStick(PlayState* play, Player* this) {
  
      GameInteractor_ExecuteOnPlayerProcessStick();
  
@@ -10026,7 +10676,7 @@ index 6dc2e125..4f3170fd 100644
      this->controlStickSpinAngles[this->controlStickDataIndex] = spinAngle;
      this->controlStickDirections[this->controlStickDataIndex] = direction;
  }
-@@ -3459,7 +3550,7 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
+@@ -3459,7 +3553,7 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
                  // Handle magic spells
                  if (((itemAction == PLAYER_IA_FARORES_WIND) && (gSaveContext.respawn[RESPAWN_MODE_TOP].data > 0)) ||
                      ((gSaveContext.magicCapacity != 0) && (gSaveContext.magicState == MAGIC_STATE_IDLE) &&
@@ -10035,7 +10685,7 @@ index 6dc2e125..4f3170fd 100644
                      this->itemAction = itemAction;
                      this->unk_6AD = 4;
                  } else {
-@@ -3831,7 +3922,8 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
+@@ -3831,7 +3925,8 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
  
                  // Get saved Z Target setting.
                  // Dark Link uses Hold Targeting.
@@ -10045,7 +10695,7 @@ index 6dc2e125..4f3170fd 100644
  
                  this->stateFlags1 |= PLAYER_STATE1_Z_TARGETING;
  
-@@ -4276,6 +4368,10 @@ s32 Player_CanSpinAttack(Player* this) {
+@@ -4276,6 +4371,10 @@ s32 Player_CanSpinAttack(Player* this) {
          return false;
      }
  
@@ -10056,17 +10706,18 @@ index 6dc2e125..4f3170fd 100644
      iter = &this->controlStickSpinAngles[0];
      iter2 = &sp3C[0];
  
-@@ -4496,6 +4592,9 @@ s32 func_80837B18_modified(PlayState* play, Player* this, s32 damage, u8 modifie
+@@ -4496,6 +4595,10 @@ s32 func_80837B18_modified(PlayState* play, Player* this, s32 damage, u8 modifie
      s32 modifiedDamage = damage;
      if (modified) {
          modifiedDamage *= (1 << CVarGetInteger(CVAR_ENHANCEMENT("DamageMult"), 0));
 +        if (modifiedDamage < 0) {
 +            modifiedDamage = (s32)(modifiedDamage * HPRematch_DamageScale());
++            modifiedDamage = HPProg_ScaleDamage(modifiedDamage); // age, tunic and defence (progression)
 +        }
      }
  
      return Health_ChangeBy(play, modifiedDamage);
-@@ -4766,6 +4865,18 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4766,6 +4869,18 @@ s32 func_808382DC(Player* this, PlayState* play) {
              Player_PlayVoiceSfx(this, NA_SE_VO_LI_TAKEN_AWAY);
              play->haltAllActors = true;
              Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
@@ -10085,7 +10736,7 @@ index 6dc2e125..4f3170fd 100644
          } else if ((this->knockbackType != PLAYER_KNOCKBACK_NONE) &&
                     ((this->knockbackType >= PLAYER_KNOCKBACK_LARGE) || (this->invincibilityTimer == 0))) {
              u8 knockbackResponse[] = {
-@@ -4794,6 +4905,24 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4794,6 +4909,24 @@ s32 func_808382DC(Player* this, PlayState* play) {
                           (this->cylinder.info.atHit != NULL) && (this->cylinder.info.atHit->atFlags & 0x20000000))) {
  
                  Player_RequestRumble(this, 180, 20, 100, 0);
@@ -10110,7 +10761,7 @@ index 6dc2e125..4f3170fd 100644
  
                  if (!Player_IsChildWithHylianShield(this)) {
                      if (this->invincibilityTimer >= 0) {
-@@ -5921,7 +6050,7 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
+@@ -5921,7 +6054,7 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
      //! When `MAGIC_STATE_CONSUME_SETUP` is set in `Player_Action_808507F4`, magic will eventually be
      //! consumed to a stale target value. If that stale target value is higher than the current
      //! magic value, it will be consumed to zero.
@@ -10119,7 +10770,7 @@ index 6dc2e125..4f3170fd 100644
  
      u8 isFastFarores = CVarGetInteger(CVAR_ENHANCEMENT("FastFarores"), 0) && this->itemAction == PLAYER_IA_FARORES_WIND;
  
-@@ -6143,6 +6272,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
+@@ -6143,6 +6276,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
      s32 forceTalkToNavi = false;
      s32 canTalkToLockOnWithCUp;
  
@@ -10139,7 +10790,7 @@ index 6dc2e125..4f3170fd 100644
      canTalkToLockOnWithCUp =
          (lockOnActor != NULL) &&
          (CHECK_FLAG_ALL(lockOnActor->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_TALK_WITH_C_UP) ||
-@@ -6319,6 +6461,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
+@@ -6319,6 +6465,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
  }
  
  void func_8083BCD0(Player* this, PlayState* play, s32 controlStickDirection) {
@@ -10161,7 +10812,7 @@ index 6dc2e125..4f3170fd 100644
      func_80838940(this, D_80853D4C[controlStickDirection][0], !(controlStickDirection & 1) ? 5.8f : 3.5f, play,
                    NA_SE_VO_LI_SWORD_N);
  
-@@ -9771,7 +9928,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9932,33 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -10171,7 +10822,8 @@ index 6dc2e125..4f3170fd 100644
 +        // measured in game frames (1/20 s), replaces the long vanilla window at the end of the roll.
 +        f32 rollSpeed = (this->skelAnime.playSpeed > 0.1f) ? this->skelAnime.playSpeed : 1.0f;
 +        f32 gameFrames = this->skelAnime.curFrame / rollSpeed;
-+        s32 window = CLAMP(CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Window"), 5), 3, 9);
++        s32 window = CLAMP(CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Window"), 6), 3, 12);
++        window = CLAMP(window + HPProg_RollIFrameBonus(), 2, 14); // child, boots and shield (progression)
 +
 +        if (gameFrames < 2.0f) {
 +            sHPDodgeValid = true;
@@ -10179,6 +10831,15 @@ index 6dc2e125..4f3170fd 100644
 +        }
 +        if ((gameFrames >= 2.0f) && (gameFrames < 2.0f + window)) {
 +            sHPDodgeStamp = play->gameplayFrames;
++            // Truly invulnerable: a negative timer keeps the hurtbox (so the dodge is noticed) but blocks
++            // every source of damage, even hits the dodge check above does not see.
++            if ((this->invincibilityTimer <= 0) && (this->invincibilityTimer > -2)) {
++                this->invincibilityTimer = -2;
++            }
++            if (CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Ghost"), 1)) {
++                sHPGhostFrame = play->gameplayFrames;
++                HP_SpawnGhostTrail(play, &this->actor.world.pos, LINK_IS_ADULT ? 50.0f : 34.0f);
++            }
 +        } else if (gameFrames >= 2.0f + window) {
 +            sHPDodgeStamp = play->gameplayFrames - 100;
 +        }
@@ -10186,7 +10847,7 @@ index 6dc2e125..4f3170fd 100644
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -9845,6 +10018,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9845,6 +10032,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
                  if ((speedTarget < 3.0f) || (this->controlStickDirections[this->controlStickDataIndex] != 0)) {
                      speedTarget = 3.0f;
                  }
@@ -10197,7 +10858,7 @@ index 6dc2e125..4f3170fd 100644
  
                  GameInteractor_Should(VB_PLAYER_ROLL_STEER, false, this, play, yawTarget);
                  func_8083DF68(this, speedTarget, this->actor.shape.rot.y);
-@@ -9952,7 +10129,8 @@ void func_80844DC8(Player* this, PlayState* play) {
+@@ -9952,7 +10143,8 @@ void func_80844DC8(Player* this, PlayState* play) {
  }
  
  void func_80844E3C(Player* this) {
@@ -10207,7 +10868,7 @@ index 6dc2e125..4f3170fd 100644
  }
  
  void Player_Action_80844E68(Player* this, PlayState* play) {
-@@ -12234,6 +12412,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -12234,6 +12426,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
                  input.cur.button &= ~(BTN_A | BTN_B | BTN_CUP);
                  input.press.button &= ~(BTN_A | BTN_B | BTN_CUP);
              }
@@ -10219,7 +10880,35 @@ index 6dc2e125..4f3170fd 100644
          }
  
          if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
-@@ -16610,3 +16793,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -12472,6 +12669,8 @@ void Player_Draw(Actor* thisx, PlayState* play2) {
+             lod = 0;
+         }
+ 
++        s32 hpGhost = (this->actor.category == ACTORCAT_PLAYER) && ((u32)(play->gameplayFrames - sHPGhostFrame) <= 1);
++
+         func_80093C80(play);
+         Gfx_SetupDL_25Xlu(play->state.gfxCtx);
+ 
+@@ -12479,6 +12678,9 @@ void Player_Draw(Actor* thisx, PlayState* play2) {
+             this->damageFlickerAnimCounter += CLAMP(50 - this->invincibilityTimer, 8, 40);
+             POLY_OPA_DISP = Gfx_SetFog2(POLY_OPA_DISP, 255, 0, 0, 0, 0,
+                                         4000 - (s32)(Math_CosS(this->damageFlickerAnimCounter * 256) * 2000.0f));
++        } else if (hpGhost) {
++            // HarkinianPad: roll i-frames, Link turns pale and spectral (strong blue-white fog).
++            POLY_OPA_DISP = Gfx_SetFog2(POLY_OPA_DISP, 175, 220, 255, 0, 0, 1400 + (play->gameplayFrames & 1) * 300);
+         }
+ 
+         func_8002EBCC(&this->actor, play, 0);
+@@ -12524,7 +12726,7 @@ void Player_Draw(Actor* thisx, PlayState* play2) {
+ 
+         Player_DrawGameplay(play, this, lod, gCullBackDList, overrideLimbDraw);
+ 
+-        if (this->invincibilityTimer > 0) {
++        if ((this->invincibilityTimer > 0) || hpGhost) {
+             POLY_OPA_DISP = Play_SetFog(play, POLY_OPA_DISP);
+         }
+ 
+@@ -16610,3 +16812,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)

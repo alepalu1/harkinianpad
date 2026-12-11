@@ -309,3 +309,24 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   - mipmap con filtro trilineare e anisotropico;
   - three-point solo in ingrandimento;
   - dither del post-FX in spazio gamma.
+
+## Capriola invulnerabile, progressione e morte alla Souls
+
+- **Capriola:** durante la finestra di schivata Link è davvero invulnerabile (timer di invincibilità negativo:
+  nessun danno da nessuna fonte, la hurtbox resta per riconoscere la schivata). Finestra di default 6 frame
+  (massimo 12).
+- **Effetto fantasma:** negli stessi frame Link viene disegnato pallido e azzurro (nebbia spettrale) e lascia una
+  scia blu (`HP_SpawnGhostTrail`). CVar `HPRollIFrames.Ghost`, attivo di default.
+- **Progressione** (`HPProgress.cpp`, CVar `HPProg.Enabled`, **attiva di default** su richiesta): le statistiche si
+  leggono dal salvataggio.
+  - Stamina massima: bambino 70, adulto 90, +10 per livello di forza, +1,5 per cuore oltre il terzo.
+  - Costo delle parate: Deku +30%, Hylia normale (+20% da bambino), Specchio -25% e +1 frame di parata perfetta.
+  - Tuniche: Goron -15% danni e -10% costo parate; Zora +25% ricarica.
+  - Stivali: ferro (ricarica x0,6, capriola -3 frame e x1,6 costo); volanti +1 frame.
+  - Spade: postura x0,85, x1,15 e x1,5.
+  - Danni subiti: bambino x1,2, adulto x1,1.
+  - Barra della stamina più lunga con la stamina massima (sia nell'HUD moderno sia in quello originale).
+- **Banner** dei potenziamenti: quando ottieni un oggetto nuovo compare cosa ti dà. CVar `HPProg.Toasts`.
+- **Morte alla Souls** (CVar `HPProg.DeathRupees`, attiva di default): quando muori (senza fata), le rupie restano
+  nell'ultimo punto sicuro e sono segnate da una luce verde. Toccandola le riprendi; se muori prima, sono perse.
+  La macchia non viene salvata se chiudi il gioco.
