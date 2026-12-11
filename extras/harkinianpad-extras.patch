@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..54bb254f
+index 00000000..c6a0dc6f
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2334 @@
+@@ -0,0 +1,2341 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -479,6 +479,10 @@ index 00000000..54bb254f
 +    }
 +}
 +
++const char* EnemyName(Actor* a);
++void SoulsBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 top, ImU32 bottom, float alpha, float scale,
++              bool bright = false);
++
 +const char* MiniBossName(s16 id) {
 +    switch (id) {
 +        case ACTOR_EN_TORCH2:
@@ -558,6 +562,9 @@ index 00000000..54bb254f
 +        sBoss.id = best->id;
 +        sBoss.mini = mini;
 +        sBoss.name = mini ? MiniBossName(best->id) : BossName(best->id);
++        if (sBoss.name == nullptr && mini) {
++            sBoss.name = EnemyName(best);
++        }
 +        sBoss.maxHealth = best->colChkInfo.health;
 +        if (mini) {
 +            sBoss.introFrames = 60; // niente titolo da cinema per i mini-boss
@@ -959,8 +966,6 @@ index 00000000..54bb254f
 +    const double now = ImGui::GetTime();
 +    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
 +    const bool cb = Colorblind();
-+    const bool english = HPStr_Language() == HP_LANG_ENGLISH;
-+    ImFont* font = HudFont();
 +
 +    for (Actor* a = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; a != nullptr; a = a->next) {
 +        if (a->update == nullptr) {
@@ -1002,31 +1007,14 @@ index 00000000..54bb254f
 +            continue;
 +        }
 +        const float al = b.alpha;
-+        const float w = (isTarget ? 112.0f : 92.0f) * scale;
-+        const float hh = (isTarget ? 9.0f : 8.0f) * scale;
++        // Stile Dark Souls: barra sottile e squadrata, rosso scuro, cornice bronzo scuro, niente nome.
++        const float w = (isTarget ? 104.0f : 86.0f) * scale;
++        const float hh = (isTarget ? 6.0f : 5.0f) * scale;
 +        const float x0 = c.x - w * 0.5f;
 +        const float y = c.y - 10.0f * scale;
-+        const ImU32 t = cb ? IM_COL32(110, 180, 255, 255) : IM_COL32(236, 70, 64, 255);
-+        const ImU32 d = cb ? IM_COL32(40, 110, 200, 255) : IM_COL32(170, 30, 42, 255);
-+        const ImU32 rim = isTarget ? IM_COL32(255, 226, 150, 255) : kCream;
-+        OotBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + hh), frac, b.lag, t, d, al, scale, rim);
-+        if (isTarget) {
-+            // piccoli rombi ai lati: questo e' il bersaglio agganciato
-+            const float r = 4.0f * scale, my = y + hh * 0.5f;
-+            for (float sx : { x0 - r - 3.5f * scale, x0 + w + r + 3.5f * scale }) {
-+                const ImVec2 q0(sx, my - r), q1(sx + r, my), q2(sx, my + r), q3(sx - r, my);
-+                dl->AddQuadFilled(q0, q1, q2, q3, WithAlpha(rim, al));
-+                dl->AddQuad(q0, q1, q2, q3, IM_COL32(0, 0, 0, static_cast<int>(220 * al)), std::max(1.0f, scale));
-+            }
-+        }
-+        if (const char* name = EnemyName(a)) {
-+            const std::string label = english ? std::string(name) : HPTr(name);
-+            const float fs = kHudBase * (isTarget ? 0.95f : 0.82f) * std::max(scale / 0.75f, 0.8f);
-+            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label.c_str());
-+            const ImVec2 tp(c.x - ts.x * 0.5f, y - ts.y - 3.0f * scale);
-+            dl->AddText(font, fs, ImVec2(tp.x + 1.5f, tp.y + 1.5f), IM_COL32(0, 0, 0, static_cast<int>(200 * al)), label.c_str());
-+            dl->AddText(font, fs, tp, WithAlpha(isTarget ? IM_COL32(255, 240, 200, 255) : kCream, al), label.c_str());
-+        }
++        const ImU32 t = cb ? IM_COL32(96, 160, 240, 255) : IM_COL32(176, 34, 30, 255);
++        const ImU32 d = cb ? IM_COL32(34, 92, 178, 255) : IM_COL32(112, 14, 16, 255);
++        SoulsBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + hh), frac, b.lag, t, d, b.alpha, scale, isTarget);
 +    }
 +}
 +
@@ -1399,6 +1387,34 @@ index 00000000..54bb254f
 +        if (i1.y - i0.y > 3.0f * scale && fx - i0.x > ir * 2.0f) {
 +            dl->AddLine(ImVec2(i0.x + ir, i0.y + scale), ImVec2(fx - ir, i0.y + scale), IM_COL32(255, 255, 255, A(95)),
 +                        std::max(1.0f, scale));
++        }
++    }
++}
++
++// Barra in stile Dark Souls: rettangolo sottile senza arrotondamenti, ombra, bordo nero, filetto
++// bronzo scuro, fondo quasi nero e riempimento rosso scuro con una leggera sfumatura verticale.
++// La parte del danno appena fatto e' giallo-ocra. bright = bersaglio agganciato (filetto piu' chiaro).
++void SoulsBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 top, ImU32 bottom, float alpha, float scale,
++              bool bright) {
++    auto A = [&](int v) { return static_cast<int>(v * alpha); };
++    const float o = std::max(1.0f, scale);
++    dl->AddRectFilled(ImVec2(p0.x - o, p0.y - o + 1.5f * scale), ImVec2(p1.x + o, p1.y + o + 1.5f * scale), IM_COL32(0, 0, 0, A(70)));
++    dl->AddRectFilled(ImVec2(p0.x - 2 * o, p0.y - 2 * o), ImVec2(p1.x + 2 * o, p1.y + 2 * o), IM_COL32(0, 0, 0, A(220)));
++    const ImU32 frame = bright ? IM_COL32(176, 148, 96, A(255)) : IM_COL32(104, 86, 58, A(255));
++    dl->AddRect(ImVec2(p0.x - o, p0.y - o), ImVec2(p1.x + o, p1.y + o), frame, 0.0f, 0, o);
++    dl->AddRectFilled(p0, p1, IM_COL32(14, 10, 10, A(235)));
++    const float w = p1.x - p0.x;
++    frac = std::clamp(frac, 0.0f, 1.0f);
++    lag = std::clamp(lag, frac, 1.0f);
++    if (lag > frac + 0.002f) {
++        dl->AddRectFilled(ImVec2(p0.x + w * frac, p0.y), ImVec2(p0.x + w * lag, p1.y), IM_COL32(214, 168, 72, A(225)));
++    }
++    if (frac > 0.0f) {
++        const float fx = p0.x + w * frac;
++        dl->AddRectFilledMultiColor(p0, ImVec2(fx, p1.y), WithAlpha(top, alpha), WithAlpha(top, alpha), WithAlpha(bottom, alpha),
++                                    WithAlpha(bottom, alpha));
++        if (p1.y - p0.y >= 4.0f * scale) {
++            dl->AddLine(ImVec2(p0.x, p0.y + 0.5f), ImVec2(fx, p0.y + 0.5f), IM_COL32(255, 190, 170, A(60)), 1.0f);
 +        }
 +    }
 +}
@@ -2023,8 +2039,8 @@ index 00000000..54bb254f
 +        if (gPlayState != nullptr && gPlayState->pauseCtx.state != 0) {
 +            return;
 +        }
-+        const float w = vp->Size.x * 0.62f;
-+        const float h = 11.0f * scale;
++        const float w = vp->Size.x * 0.58f;
++        const float h = 7.0f * scale;
 +        const float x0 = vp->Pos.x + (vp->Size.x - w) * 0.5f;
 +        const float y0 = vp->Pos.y + vp->Size.y - 54.0f * scale - h;
 +        const float frac = std::clamp(static_cast<float>(sBoss.health) / sBoss.maxHealth, 0.0f, 1.0f);
@@ -2035,23 +2051,14 @@ index 00000000..54bb254f
 +        }
 +        const int a = static_cast<int>(255 * fade);
 +        auto A = [&](int v) { return v * a / 255; };
-+        const float pad = 2.0f * scale;
++        const float pad = 0.0f;
 +        const ImVec2 o0(x0 - pad, y0 - pad), o1(x0 + w + pad, y0 + h + pad);
 +
-+        // Stile HUD di Ocarina: bordo nero, cornice crema, riempimento piatto in due toni.
++        // Stile Dark Souls: barra lunga e sottile, rosso scuro, cornice bronzo, nome in alto a sinistra.
 +        const bool cb = Colorblind();
-+        const ImU32 t = cb ? IM_COL32(100, 170, 250, 255) : IM_COL32(222, 56, 50, 255);
-+        const ImU32 d = cb ? IM_COL32(36, 96, 190, 255) : IM_COL32(150, 22, 30, 255);
-+        OotBar(dl, o0, o1, frac, lag, t, d, fade, scale);
-+        // terminali a rombo
-+        const float r = 5.0f * scale, my = (o0.y + o1.y) * 0.5f;
-+        const float ob = std::max(1.0f, 1.3f * scale);
-+        for (float sx : { o0.x - r * 0.9f, o1.x + r * 0.9f }) {
-+            dl->AddQuadFilled(ImVec2(sx, my - r - ob), ImVec2(sx + r + ob, my), ImVec2(sx, my + r + ob), ImVec2(sx - r - ob, my),
-+                              IM_COL32(0, 0, 0, A(235)));
-+            dl->AddQuadFilled(ImVec2(sx, my - r), ImVec2(sx + r, my), ImVec2(sx, my + r), ImVec2(sx - r, my),
-+                              WithAlpha(kCream, fade));
-+        }
++        const ImU32 t = cb ? IM_COL32(96, 160, 240, 255) : IM_COL32(170, 30, 28, 255);
++        const ImU32 d = cb ? IM_COL32(34, 92, 178, 255) : IM_COL32(104, 12, 14, 255);
++        SoulsBar(dl, o0, o1, frac, lag, t, d, fade, scale, true);
 +        if (!sBoss.mini && sBoss.introFrames < 60 && sBoss.name != nullptr) {
 +            // Barre da cinema all'inizio dello scontro.
 +            const float t = sBoss.introFrames < 40 ? 1.0f : (60 - sBoss.introFrames) / 20.0f;
@@ -2671,10 +2678,10 @@ index 00000000..978e53a1
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..ade42c6d
+index 00000000..2cfe1667
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,140 @@
 +#include "HPExtra.h"
 +
 +#include <cstdio>
@@ -2700,6 +2707,7 @@ index 00000000..ade42c6d
 +    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"), CVAR_ENHANCEMENT("HPMap.ShowLink"), CVAR_ENHANCEMENT("HPHitStop.Enabled"),
 +    CVAR_ENHANCEMENT("HPStamina.Enabled"), CVAR_ENHANCEMENT("HPLockRoll.Enabled"), CVAR_ENHANCEMENT("HPEnemyBars.Enabled"),
 +    CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), CVAR_ENHANCEMENT("HPFx.ModernImpacts"),
++    CVAR_ENHANCEMENT("HPHitStun.Enabled"), CVAR_ENHANCEMENT("HPGfx.AO"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
 +constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
@@ -2766,6 +2774,7 @@ index 00000000..ade42c6d
 +    // Aggiunti dopo (in fondo per non spostare i valori salvati):
 +    { CVAR_ENHANCEMENT("HPStamina.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPLockRoll.Enabled"), 1 },
 +    { CVAR_ENHANCEMENT("HPEnemyBars.Enabled"), 1 },  { CVAR_ENHANCEMENT("HPFx.ModernImpacts"), 1 },
++    { CVAR_ENHANCEMENT("HPHitStun.Enabled"), 1 },
 +};
 +constexpr int kModernCount = sizeof(kModern) / sizeof(kModern[0]);
 +constexpr const char* kModernActive = CVAR_ENHANCEMENT("HPModern.Active");
@@ -2836,10 +2845,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..54d77602
+index 00000000..9703b20c
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1265 @@
+@@ -0,0 +1,1303 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -3813,6 +3822,43 @@ index 00000000..54d77602
 +    HPFx_Shake(play, y, countdown, HPFx_ShakeStrength());
 +}
 +
++// Stordimento leggero: il nemico colpito dalla spada si ferma per una frazione di secondo
++// (3 frame = 0,15 s; 1 frame per i boss) cosi' e' piu' facile concatenare i colpi.
++// Ogni nemico ha una pausa di 12 frame prima di poter essere stordito di nuovo: niente stun-lock.
++static void HPFx_HitStun(PlayState* play, Actor* enemy, u32 flags) {
++    static Actor* sActors[8];
++    static u32 sFrames[8];
++    static s32 sNext = 0;
++    s32 i;
++    s16 frames;
++
++    if (!CVarGetInteger(CVAR_ENHANCEMENT("HPHitStun.Enabled"), 0) || (enemy == NULL) ||
++        !(flags & (DMG_SLASH | DMG_DEKU_STICK | DMG_SPIN_ATTACK | DMG_JUMP_SLASH | DMG_HAMMER_SWING)) ||
++        ((enemy->category != ACTORCAT_ENEMY) && (enemy->category != ACTORCAT_BOSS)) || (enemy->colChkInfo.health <= 0)) {
++        return;
++    }
++    for (i = 0; i < 8; i++) {
++        if ((sActors[i] == enemy) && ((u32)(play->gameplayFrames - sFrames[i]) < 12)) {
++            return;
++        }
++    }
++    for (i = 0; i < 8; i++) {
++        if (sActors[i] == enemy) {
++            break;
++        }
++    }
++    if (i == 8) {
++        i = sNext;
++        sNext = (sNext + 1) % 8;
++    }
++    sActors[i] = enemy;
++    sFrames[i] = play->gameplayFrames;
++    frames = (enemy->category == ACTORCAT_BOSS) ? 1 : 3;
++    if (enemy->freezeTimer < frames) {
++        enemy->freezeTimer = frames;
++    }
++}
++
 +void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, Vec3f* hitPos) {
 +    static u32 sLastStopFrame = 0;
 +    Player* player;
@@ -3831,6 +3877,7 @@ index 00000000..54d77602
 +    HPCombat_OnPlayerHit(play, at, atInfo, ac); // riposta dopo una parata perfetta
 +
 +    flags = atInfo->toucher.dmgFlags;
++    HPFx_HitStun(play, ac->actor, flags);
 +    if (CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) &&
 +        (flags & (DMG_HAMMER | DMG_JUMP_SLASH | DMG_SLASH_GIANT | DMG_SPIN_ATTACK))) {
 +        level = 1;
@@ -4474,10 +4521,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..e2753d1d
+index 00000000..77f5fdbf
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,250 @@
+@@ -0,0 +1,253 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -4571,7 +4618,7 @@ index 00000000..e2753d1d
 +        { "Roll While Locked On", { "Capriola con l'aggancio", "Con l'aggancio attivo, A + sinistra/destra/indietro fa una capriola in quella direzione\n(al posto del salto laterale e del salto all'indietro), con l'invincibilità della capriola.\nMeglio insieme a \"Invincibilità nella capriola\"." } },
 +        { "Section: Enemies", { "Sezione: Nemici", nullptr } },
 +        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Volvagia, Ganon)\n- tutti i boss e quasi tutti i nemici comuni attaccano prima e più spesso\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
-+        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita con il nome sopra i nemici, nello stile dell'HUD del gioco,\ncon una parte gialla che mostra il danno appena fatto. Visibili per il bersaglio\nagganciato e per i nemici colpiti negli ultimi secondi. Sostituiscono la barra di SoH." } },
++        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita sottili sopra i nemici (stile Dark Souls), con una parte gialla\nche mostra il danno appena fatto. Visibili per il bersaglio agganciato e per i\nnemici colpiti negli ultimi secondi. Solo i boss mostrano il nome.\nSostituiscono la barra di SoH." } },
 +        { "Mini-Boss Bars", { "Barra anche per i mini-boss", "Anche Link Oscuro, Nocca di Ferro, Mano Morta e Grande Octorok hanno la barra in basso." } },
 +        { "Stalfos", { "Stalfos", nullptr } },
 +        { "Lizalfos", { "Lizalfos", nullptr } },
@@ -4634,8 +4681,11 @@ index 00000000..e2753d1d
 +        { "Sharpening Amount: %.2f", { "Quantità di nitidezza: %.2f", nullptr } },
 +        { "Rim Light", { "Luce sui contorni", "Una luce morbida sul contorno di personaggi e oggetti, calcolata per pixel dalla profondità." } },
 +        { "Rim Light Strength: %.2f", { "Intensità della luce sui contorni: %.2f", nullptr } },
-+        { "Animated Water (experimental)", { "Acqua animata (sperimentale)", "Acqua che ondeggia con piccoli riflessi di luce (solo Metal).\nRiconosciuta in automatico: può toccare anche qualche altro effetto trasparente." } },
++        { "Animated Water (experimental)", { "Acqua animata (sperimentale)", "Acqua viva (solo Metal): onde a più strati, linee di luce sul fondo,\nriflessi del cielo più forti guardando di taglio e scintille di sole nitide.\nRiconosciuta in automatico: può toccare anche qualche altro effetto trasparente." } },
 +        { "Water Strength: %.2f", { "Intensità dell'acqua: %.2f", nullptr } },
++        { "Contact Shadows (AO)", { "Ombre di contatto (AO)", "Ombre morbide negli angoli e dove gli oggetti toccano terra, calcolate dalla profondità.\nDà più volume alle scene. Leggero per la GPU." } },
++        { "AO Strength: %.2f", { "Intensità ombre di contatto: %.2f", nullptr } },
++        { "Light Hit Stun", { "Stordimento leggero ai colpi", "I nemici si bloccano per una frazione di secondo quando li colpisci con la spada,\ncosì è un po' più facile concatenare i colpi. I boss lo sentono appena e un nemico\nnon può essere stordito di nuovo subito." } },
 +        { "Epona Boost+", { "Scatto di Epona+", nullptr } },
 +        { "Carrots: %d", { "Carote: %d", nullptr } },
 +        { "Sprint Length: %.1fx", { "Durata dello scatto: %.1fx", nullptr } },
@@ -5025,10 +5075,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..49bae01c
+index 00000000..d02317c3
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,603 @@
+@@ -0,0 +1,622 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -5497,10 +5547,15 @@ index 00000000..49bae01c
 +    AddWidget(path, "Section: Enemies", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Modern Enemy Health Bars", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPEnemyBars.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Health bars with the enemy's name above enemies, in the style of the\n"
-+                                           "game's HUD, with a yellow part that shows the damage you just did.\n"
-+                                           "Shown for the locked-on target and for enemies you hit in the last\n"
-+                                           "few seconds. Replaces SoH's bar."));
++        .Options(CheckboxOptions().Tooltip("Thin health bars above enemies (Dark Souls style), with a yellow part\n"
++                                           "that shows the damage you just did. Shown for the locked-on target and\n"
++                                           "for enemies you hit in the last few seconds. Only bosses show their\n"
++                                           "name. Replaces SoH's bar."));
++    AddWidget(path, "Light Hit Stun", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHitStun.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Enemies freeze for a split second when your sword hits them, so it is a\n"
++                                           "little easier to chain hits. Bosses barely notice it, and an enemy\n"
++                                           "can't be stunned again right away."));
 +    path = { "Extra", "Graphics", SECTION_COLUMN_2 };
 +    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Native Retina Resolution", WIDGET_CVAR_CHECKBOX)
@@ -5575,9 +5630,23 @@ index 00000000..49bae01c
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.RimStrength"))
 +        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.25f).Format("%.2f"));
++    AddWidget(path, "Contact Shadows (AO)", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.AO"))
++        .Options(CheckboxOptions().Tooltip(
++            "Soft shadows in corners and where objects touch the ground, computed from depth.\n"
++            "Gives the scenes more volume. Light on the GPU."));
++    AddWidget(path, "AO Strength: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0 ||
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.AO"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPGfx.AOStrength"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.6f).Format("%.2f"));
 +    AddWidget(path, "Animated Water (experimental)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Water"))
-+        .Options(CheckboxOptions().Tooltip("Rippling water with small light glints (Metal only).\n"
++        .Options(CheckboxOptions().Tooltip("Living water (Metal only): layered waves, caustic light lines,\n"
++                                           "sky reflections that grow at grazing angles and sharp sun glints.\n"
 +                                           "Detected automatically: may also touch a few other see-through effects."));
 +    AddWidget(path, "Water Strength: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.Water"), 0) == 0; })

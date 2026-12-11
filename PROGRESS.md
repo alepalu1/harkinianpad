@@ -133,3 +133,15 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Nemici comuni: Octorok (raffiche, resta fuori), Deku Baba, Tektite, Keese (picchiate più frequenti
   e da più lontano), ReDead/Gibdo (più veloci, urlo da più lontano), Dodongo, Floormaster, Danzatore di
   fuoco, Freezard, Armos, Shell Blade, Wallmaster (ombra più rapida, stesso avviso), Stalchild.
+
+## Barre stile Dark Souls, stordimento leggero, acqua e ombre di contatto
+
+- Barre della vita dei nemici più sottili e squadrate in stile Dark Souls (rosso scuro, cornice bronzo,
+  danno recente giallo-ocra); il nome compare solo su boss e mini-boss. Anche la barra del boss è più sottile.
+- Nuovo interruttore "Stordimento leggero ai colpi" (spento di default): il nemico colpito con la spada si
+  ferma 0,15 s (i boss 1 frame), con una pausa di 12 frame per evitare lo stun-lock.
+- Acqua animata v2 (Metal): campo d'onde procedurale con gradienti analitici, rifrazione, linee di luce,
+  riflesso del cielo tipo Fresnel e scintille di sole; se lo shader non compila si torna all'acqua normale.
+- Nuova opzione "Ombre di contatto (AO)" nel post-processing (spenta di default, 8 letture di profondità) e
+  un leggero dithering finale contro le bande di colore.
+- Da provare sul dispositivo: aspetto dell'acqua, prestazioni, AO, sensazione dello stordimento.

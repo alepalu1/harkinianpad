@@ -170,7 +170,7 @@ index 237a502..914ea53 100644
      interpreter->mGameWindowViewport.y = (int16_t)mainPos.y;
      interpreter->mGameWindowViewport.width = (int16_t)size.x;
 diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
-index 21300c8..1b52531 100644
+index 21300c8..1b61942 100644
 --- a/src/fast/backends/gfx_metal.cpp
 +++ b/src/fast/backends/gfx_metal.cpp
 @@ -34,6 +34,7 @@
@@ -181,14 +181,16 @@ index 21300c8..1b52531 100644
  
  #include "libultraship/libultra/abi.h"
  #include "ship/Context.h"
-@@ -234,6 +235,16 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+@@ -234,10 +235,33 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
      MTL::VertexDescriptor* vertex_descriptor =
          gfx_metal_build_shader(buf, numFloats, cc_features, mCurrentFilterMode == FILTER_THREE_POINT);
  
 +    // HarkinianPad animated water variant (only for the standard Fast3D template).
 +    bool hpWater = false;
++    std::string hpPlainSource;
 +    if (cc_features.opt_hp_water && cc_features.usedTextures[0] && cc_features.usedTextures[1] &&
 +        cc_features.shader_id == -1) {
++        hpPlainSource = buf;
 +        hpWater = HPInjectWater(buf);
 +        if (!hpWater) {
 +            SPDLOG_WARN("HarkinianPad water: shader layout not recognised, using the normal shader");
@@ -198,7 +200,22 @@ index 21300c8..1b52531 100644
      NS::Error* error = nullptr;
      MTL::Library* library =
          mDevice->newLibrary(NS::String::string(buf.data(), NS::UTF8StringEncoding), nullptr, &error);
-@@ -279,6 +290,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+ 
++    // HarkinianPad: if the water variant does not compile on this device, fall back to the normal
++    // shader instead of crashing (the water just looks vanilla).
++    if (hpWater && (error != nullptr || library == nullptr)) {
++        SPDLOG_ERROR("HarkinianPad water shader failed to compile, using the normal shader: {}",
++                     error != nullptr ? error->localizedDescription()->cString(NS::UTF8StringEncoding) : "?");
++        hpWater = false;
++        buf = hpPlainSource;
++        error = nullptr;
++        library = mDevice->newLibrary(NS::String::string(buf.data(), NS::UTF8StringEncoding), nullptr, &error);
++    }
++
+     if (error != nullptr)
+         SPDLOG_ERROR("Failed to compile shader library, error {}",
+                      error->localizedDescription()->cString(NS::UTF8StringEncoding));
+@@ -279,6 +303,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
      prg->usedTextures[5] = cc_features.used_blend[1];
      prg->numInputs = cc_features.numInputs;
      prg->numFloats = numFloats;
@@ -206,19 +223,26 @@ index 21300c8..1b52531 100644
  
      // Prepoluate pipeline state cache with program and available msaa levels
      for (int i = 0; i < ARRAY_COUNT(mMsaaNumQualityLevels); i++) {
-@@ -547,6 +559,11 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
+@@ -547,6 +572,18 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
          mPrimDepthDirty = false;
      }
  
 +    if (mShaderProgram->hpWater) {
-+        // Tiny (16 byte) inline constants: time + strength for the water ripples.
++        // Tiny (16 byte) inline constants: time, strength, viewport origin y and height.
++        if (current_framebuffer.mViewport != nullptr) {
++            mHPWaterParams.z = (float)current_framebuffer.mViewport->originY;
++            mHPWaterParams.w = (float)current_framebuffer.mViewport->height;
++        } else {
++            mHPWaterParams.z = 0.0f;
++            mHPWaterParams.w = 0.0f;
++        }
 +        current_framebuffer.mCommandEncoder->setFragmentBytes(&mHPWaterParams, sizeof(mHPWaterParams), 2);
 +    }
 +
      if (current_framebuffer.mLastShaderProgram != mShaderProgram) {
          current_framebuffer.mLastShaderProgram = mShaderProgram;
  
-@@ -580,6 +597,15 @@ void GfxRenderingAPIMetal::StartFrame() {
+@@ -580,6 +617,15 @@ void GfxRenderingAPIMetal::StartFrame() {
  
      mCurrentVertexBufferOffset = 0;
  
@@ -234,7 +258,7 @@ index 21300c8..1b52531 100644
      mFrameAutoreleasePool = NS::AutoreleasePool::alloc()->init();
  }
  
-@@ -1288,6 +1314,269 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
+@@ -1288,6 +1334,271 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
  void GfxRenderingAPIMetal::SetSrgbMode() {
      mSrgbMode = true;
  }
@@ -398,7 +422,7 @@ index 21300c8..1b52531 100644
 +    float rimRadius;
 +    int32_t flags;
 +    int32_t srcIsSrgb;
-+    int32_t pad0;
++    float aoStrength;
 +};
 +
 +uintptr_t GfxRenderingAPIMetal::PostProcessGameFramebuffer(int fbId, uintptr_t srcTexture) {
@@ -418,6 +442,7 @@ index 21300c8..1b52531 100644
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("RimLight"), 0) ? 8 : 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("Grading"), 1) ? 16 : 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("AntiAlias"), 1) ? 32 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("AO"), 0) ? 64 : 0;
 +    if (flags == 0) {
 +        return srcTexture;
 +    }
@@ -436,7 +461,7 @@ index 21300c8..1b52531 100644
 +    if (depthTex == nullptr || depthTex->width() != src->width() || depthTex->height() != src->height() ||
 +        depthTex->sampleCount() > 1 || depthTex->textureType() != MTL::TextureType2D) {
 +        depthTex = mHPDummyDepth;
-+        flags &= ~8;
++        flags &= ~(8 | 64);
 +    }
 +
 +    // The game's render encoder for this frame is finished: close it and append our passes to
@@ -458,6 +483,7 @@ index 21300c8..1b52531 100644
 +    p.sharpen = cvars->GetFloat(HP_GFX_CVAR("SharpenAmount"), 0.3f);
 +    p.rimStrength = cvars->GetFloat(HP_GFX_CVAR("RimStrength"), 0.25f);
 +    p.rimRadius = std::max(1.0f, (float)src->height() / 540.0f); // ~2 px at 1080p
++    p.aoStrength = cvars->GetFloat(HP_GFX_CVAR("AOStrength"), 0.6f);
 +    p.flags = flags;
 +    p.srcIsSrgb = (src->pixelFormat() == MTL::PixelFormatBGRA8Unorm_sRGB) ? 1 : 0;
 +
@@ -506,10 +532,10 @@ index 21300c8..1b52531 100644
  bool Metal_IsSupported() {
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
-index 0000000..08ad63e
+index 0000000..4a1cf44
 --- /dev/null
 +++ b/src/fast/backends/hp_gfx_shaders.h
-@@ -0,0 +1,302 @@
+@@ -0,0 +1,390 @@
 +// HarkinianPad graphics enhancements: Metal shader sources.
 +//
 +// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
@@ -546,9 +572,9 @@ index 0000000..08ad63e
 +    float  sharpen;        // 0..1 (CAS style)
 +    float  rimStrength;    // 0..1
 +    float  rimRadius;      // in source pixels
-+    int    flags;          // bit0 tonemap, bit1 bloom, bit2 sharpen, bit3 rim, bit4 grading, bit5 fxaa
++    int    flags;          // bit0 tonemap, bit1 bloom, bit2 sharpen, bit3 rim, bit4 grading, bit5 fxaa, bit6 ao
 +    int    srcIsSrgb;      // 1 if the source texture is an _sRGB format (hardware decodes it)
-+    int    pad0;
++    float  aoStrength;     // 0..1 (replaces the old padding field)
 +};
 +
 +#define HP_TONEMAP 1
@@ -557,6 +583,7 @@ index 0000000..08ad63e
 +#define HP_RIM     8
 +#define HP_GRADING 16
 +#define HP_FXAA    32
++#define HP_AO      64
 +
 +struct HPVOut {
 +    float4 pos [[position]];
@@ -682,6 +709,30 @@ index 0000000..08ad63e
 +
 +    c = hpToLinear(c, p.srcIsSrgb);
 +
++    // 2b) Contact shadows ("AO lite") from the depth buffer: a pixel surrounded by closer
++    //     geometry (corners, where objects touch the floor, folds of clothes) gets darker.
++    //     8 exact depth reads on a small ring; a range check avoids dark halos around silhouettes.
++    if (p.flags & HP_AO) {
++        int2 dmax = int2(depth.get_width(), depth.get_height()) - 1;
++        int2 pc = clamp(int2(uv * float2(dmax + 1)), int2(0), dmax);
++        float dc = depth.read(uint2(pc));
++        if (dc < 0.99999) {
++            int r1 = max(int(p.rimRadius * 2.0 + 0.5), 2);
++            int r2 = r1 * 2;
++            const int2 offs[8] = { int2(1, 0), int2(-1, 0), int2(0, 1), int2(0, -1),
++                                   int2(1, 1), int2(-1, -1), int2(1, -1), int2(-1, 1) };
++            float occ = 0.0;
++            float zc = 1.0 - dc;
++            for (int k = 0; k < 8; k++) {
++                int rr = (k < 4) ? r2 : r1;
++                float dn = depth.read(uint2(clamp(pc + offs[k] * rr, int2(0), dmax)));
++                float q = (1.0 - dn) / max(zc, 1e-6); // > 1 when the neighbour is closer
++                occ += smoothstep(1.015, 1.12, q) * (1.0 - smoothstep(1.6, 2.6, q));
++            }
++            c *= half(1.0 - p.aoStrength * 0.55 * saturate(occ / 6.0));
++        }
++    }
++
 +    // 3) Screen-space rim light from the depth buffer: a pixel whose neighbours are much
 +    //    farther away sits on a silhouette (Link, enemies, NPCs, props). Brighten that edge
 +    //    like a back light. Ratio of linearised depths keeps it scale independent.
@@ -727,7 +778,11 @@ index 0000000..08ad63e
 +        c *= vig;
 +    }
 +
-+    return half4(hpToGamma(saturate(c), p.srcIsSrgb), 1.0h);
++    // 7) Tiny dithering: removes the colour banding that tone mapping can show on skies and fog.
++    half3 outc = hpToGamma(saturate(c), p.srcIsSrgb);
++    float2 px = in.pos.xy;
++    half dith = half(fract(52.9829189 * fract(dot(px, float2(0.06711056, 0.00583715)))) - 0.5) * half(1.0 / 255.0);
++    return half4(saturate(outc + dith), 1.0h);
 +}
 +)MSL";
 +
@@ -738,9 +793,12 @@ index 0000000..08ad63e
 +
 +// Helpers placed before the fragment function.
 +static const char* kHPWaterHelpers = R"MSL(
-+// HarkinianPad water: multi-layer sinusoidal UV distortion + fake specular glints.
-+// Frequencies are whole multiples of 2*PI per texture repeat so tiled water stays seamless;
-+// time speeds are whole multiples of the 120 s loop so the animation never jumps.
++// HarkinianPad water v2: a small procedural height field (4 directional waves + 2 octaves of
++// flowing value noise) with analytic gradients -> refraction, sun glints, sky reflection that
++// grows towards the horizon, soft caustic ridges and darker troughs. One evaluation per pixel,
++// no extra textures or passes.
++// Seamless rules: wave vectors and noise periods are whole numbers per texture repeat, and every
++// speed is a whole number of cycles per 120 s loop, so tiled water never shows seams or jumps.
 +static inline float2 hpWaterOffset(float2 uv, float ph, float amt) {
 +    const float TAU = 6.2831853;
 +    float2 o;
@@ -748,35 +806,91 @@ index 0000000..08ad63e
 +    o.y = cos(uv.x * TAU * 2.0 + ph * 29.0) * 0.010 + sin((uv.x - uv.y) * TAU * 4.0 + ph * 53.0) * 0.004;
 +    return o * amt;
 +}
-+static inline half hpWaterSpec(float2 uv, float ph) {
++static inline float hpHash12(float2 p) {
++    float3 p3 = fract(float3(p.xyx) * 0.1031);
++    p3 += dot(p3, p3.yzx + 33.33);
++    return fract((p3.x + p3.y) * p3.z);
++}
++// Periodic value noise: x = value (0..1), yz = gradient in noise space.
++static inline float3 hpNoiseD(float2 p, float period) {
++    float2 i = floor(p);
++    float2 f = p - i;
++    float2 u = f * f * (3.0 - 2.0 * f);
++    float2 du = 6.0 * f * (1.0 - f);
++    float2 i0 = i - period * floor(i / period);
++    float2 i1 = (i0 + 1.0) - period * floor((i0 + 1.0) / period);
++    float a = hpHash12(i0);
++    float b = hpHash12(float2(i1.x, i0.y));
++    float c = hpHash12(float2(i0.x, i1.y));
++    float d = hpHash12(i1);
++    float k = a - b - c + d;
++    float v = a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y;
++    return float3(v, du * float2((b - a) + k * u.y, (c - a) + k * u.x));
++}
++static inline void hpWave(thread float3& r, float2 uv, float ph, float kx, float ky, float amp, float spd) {
 +    const float TAU = 6.2831853;
-+    float w = sin(uv.x * TAU * 3.0 + ph * 41.0) * sin(uv.y * TAU * 3.0 - ph * 33.0) +
-+              0.5 * sin((uv.x + uv.y) * TAU * 7.0 + ph * 71.0);
-+    half h = half(saturate(w * 0.5 + 0.30));
-+    h = h * h;
-+    h = h * h;
-+    return h * h; // ^8: small sharp highlights
++    float a = TAU * (kx * uv.x + ky * uv.y) + ph * spd;
++    float s = sin(a);
++    float c = cos(a);
++    r.x += amp * s;
++    r.y += amp * c * TAU * kx;
++    r.z += amp * c * TAU * ky;
++}
++// Returns (height, dh/du, dh/dv). Height is roughly -1..1.
++static inline float3 hpWaterField(float2 uv, float ph) {
++    const float TAU = 6.2831853;
++    float3 r = float3(0.0);
++    hpWave(r, uv, ph, 2.0, 1.0, 0.30, 3.0);
++    hpWave(r, uv, ph, -1.0, 3.0, 0.22, 4.0);
++    hpWave(r, uv, ph, 3.0, -2.0, 0.14, 5.0);
++    hpWave(r, uv, ph, -4.0, -1.0, 0.09, 7.0);
++    float cyc = ph / TAU; // 0..1 over the loop
++    float3 n1 = hpNoiseD(uv * 6.0 + float2(36.0, 18.0) * cyc, 6.0);
++    float3 n2 = hpNoiseD(uv * 12.0 + float2(-48.0, 96.0) * cyc, 12.0);
++    r += float3(n1.x - 0.5, n1.yz * 6.0) * 0.40;
++    r += float3(n2.x - 0.5, n2.yz * 12.0) * 0.16;
++    return r;
 +}
 +
 +)MSL";
 +
-+// Extra fragment argument (time / strength), bound at buffer index 2.
++// Extra fragment argument (time, strength, viewport origin y, viewport height), buffer index 2.
 +static const char* kHPWaterArgument = "\n    , constant float4 &hpWaterParams [[buffer(2)]]";
 +
-+// First lines of the fragment body: distort both texture layers in opposite directions.
++// First lines of the fragment body: refract the first texture layer along the wave slope and
++// ripple the second one in the opposite direction.
 +static const char* kHPWaterBodyStart = R"MSL(
 +    // HarkinianPad water
 +    float hpPh = hpWaterParams.x * (6.2831853 / 120.0);
-+    float2 hpBaseUV = in.texCoord0;
-+    in.texCoord0 += hpWaterOffset(in.texCoord0, hpPh, hpWaterParams.y);
-+    in.texCoord1 += hpWaterOffset(in.texCoord1 + float2(0.37, 0.61), -hpPh, hpWaterParams.y);
++    float hpAmt = hpWaterParams.y;
++    float3 hpF = hpWaterField(in.texCoord0, hpPh);
++    float2 hpSlope = hpF.yz * 0.06;
++    in.texCoord0 += hpSlope * (0.03 * hpAmt);
++    in.texCoord1 += hpWaterOffset(in.texCoord1 + float2(0.37, 0.61), -hpPh, hpAmt);
 +)MSL";
 +
-+// After the combiner result is clamped: add the glints.
++// After the combiner result is clamped: lighting of the surface.
 +static const char* kHPWaterSpecular = R"MSL(
 +    {
-+        half hpSpec = hpWaterSpec(hpBaseUV, hpPh) * half(0.45 * hpWaterParams.y);
-+        texel.xyz = clamp(texel.xyz + float(hpSpec), 0.0, 1.0);
++        float3 hpN = normalize(float3(-hpSlope * hpAmt, 1.0));
++        float3 hpBase = texel.xyz;
++        float hpLum = dot(hpBase, float3(0.2126, 0.7152, 0.0722));
++        // darker troughs, brighter crests
++        hpBase *= 0.90 + 0.20 * saturate(hpF.x * 0.5 + 0.5);
++        // soft caustic ridges along the wave contours
++        float hpCaus = pow(saturate(1.0 - abs(hpF.x) * 2.2), 6.0) * 0.16 * hpAmt;
++        hpBase += hpCaus * (hpBase + 0.2);
++        // fake Fresnel: water far away (top of the view) and steep wave sides reflect the sky.
++        // The sky tint follows the scene brightness so night and dungeon water stay dark.
++        float hpSy = hpWaterParams.w > 0.0 ? saturate((in.position.y - hpWaterParams.z) / hpWaterParams.w) : 0.5;
++        float hpFres = saturate(mix(0.42, 0.05, hpSy) + (1.0 - hpN.z) * 0.8) * 0.55 * min(hpAmt, 1.5);
++        float3 hpSky = float3(0.82, 0.92, 1.0) * (hpLum * 1.35 + 0.06);
++        float3 hpCol = mix(hpBase, hpSky, hpFres);
++        // sun glints (sharp) + broad sheen
++        float3 hpH = normalize(float3(0.35, -0.45, 0.82) + float3(0.0, 0.0, 1.0));
++        float hpNH = saturate(dot(hpN, hpH));
++        float hpSpec = (pow(hpNH, 260.0) * 2.0 + pow(hpNH, 36.0) * 0.10) * (0.30 + hpLum) * hpAmt;
++        texel.xyz = clamp(hpCol + hpSpec, 0.0, 1.0);
 +    }
 +)MSL";
 +
