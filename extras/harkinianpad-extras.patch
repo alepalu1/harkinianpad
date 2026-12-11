@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..6874c69c
+index 00000000..e9f39fb4
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,1551 @@
+@@ -0,0 +1,1641 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -53,6 +53,7 @@ index 00000000..6874c69c
 +#include "soh/Notification/Notification.h"
 +#include "soh/cvar_prefixes.h"
 +#include "soh/SohGui/ImGuiUtils.h"
++#include "soh/OTRGlobals.h"
 +#include "soh/Enhancements/HarkinianPad/HPStrings.h"
 +#include <imgui_internal.h>
 +#include <ship/Context.h>
@@ -584,12 +585,24 @@ index 00000000..6874c69c
 +
 +void DrawReticle(ImDrawList* dl, ImGuiViewport* vp, float scale) {
 +    PlayState* play = gPlayState;
-+    if (!sReticle.have || play == nullptr || play->pauseCtx.state != 0 ||
-+        play->gameplayFrames > sReticle.stamp + 1) {
++    if (play == nullptr || play->pauseCtx.state != 0 || gSaveContext.gameMode != GAMEMODE_NORMAL) {
 +        return;
 +    }
-+    const float cx = vp->Pos.x + (sReticle.nx * 0.5f + 0.5f) * vp->Size.x;
-+    const float cy = vp->Pos.y + (0.5f - sReticle.ny * 0.5f) * vp->Size.y;
++    const bool fresh = sReticle.have && play->gameplayFrames <= sReticle.stamp + 1;
++    // Mirando in prima persona (arco, fionda, rampino, boomerang) il mirino resta al centro anche se
++    // non punti contro un muro (nel gioco originale in quel caso spariva).
++    bool aiming = false;
++    if (Camera* cam = play->cameraPtrs[play->activeCamera]) {
++        aiming = cam->mode == CAM_MODE_AIM_ADULT || cam->mode == CAM_MODE_AIM_CHILD || cam->mode == CAM_MODE_AIM_BOOMERANG;
++    }
++    if (!fresh && !aiming) {
++        return;
++    }
++    if (!fresh) {
++        sReticle.onEnemy = false;
++    }
++    const float cx = fresh ? vp->Pos.x + (sReticle.nx * 0.5f + 0.5f) * vp->Size.x : vp->Pos.x + vp->Size.x * 0.5f;
++    const float cy = fresh ? vp->Pos.y + (0.5f - sReticle.ny * 0.5f) * vp->Size.y : vp->Pos.y + vp->Size.y * 0.5f;
 +    const ImU32 col = sReticle.onEnemy ? IM_COL32(255, 70, 50, 255) : IM_COL32(255, 255, 255, 235);
 +    const ImU32 shadow = IM_COL32(0, 0, 0, 170);
 +    const float pulse = 1.0f + 0.08f * std::sin(static_cast<float>(ImGui::GetTime()) * 6.0f);
@@ -780,6 +793,13 @@ index 00000000..6874c69c
 +}
 +
 +constexpr ImU32 kCream = IM_COL32(250, 244, 228, 255);
++
++// Font dell'HUD: uno grande (56 px) rimpicciolito resta nitido; quello del menu ingrandito era sgranato.
++ImFont* HudFont() {
++    ImFont* f = OTRGlobals::Instance != nullptr ? OTRGlobals::Instance->fontHud : nullptr;
++    return f != nullptr ? f : ImGui::GetFont();
++}
++constexpr float kHudBase = 20.0f; // dimensione di riferimento (quella del font del menu)
 +ImU32 WithAlpha(ImU32 c, float a) {
 +    const int base = (c >> IM_COL32_A_SHIFT) & 0xFF;
 +    return (c & ~IM_COL32_A_MASK) | (static_cast<ImU32>(std::clamp(base * a, 0.0f, 255.0f)) << IM_COL32_A_SHIFT);
@@ -860,6 +880,12 @@ index 00000000..6874c69c
 +            IM_COL32(26, 20, 28, static_cast<int>(200 * alpha)));
 +    FanFill(dl, ic, inner, N, IM_COL32(234, 66, 76, static_cast<int>(255 * alpha)),
 +            IM_COL32(196, 40, 56, static_cast<int>(255 * alpha)), fill);
++    // Bordi lisci: i triangoli a ventaglio non hanno antialiasing, una linea sottile li ammorbidisce.
++    const float edge = std::max(1.0f, s * 0.07f);
++    dl->AddPolyline(outer, N, WithAlpha(rim, alpha), ImDrawFlags_Closed, edge);
++    if (fill >= 1.0f) {
++        dl->AddPolyline(inner, N, IM_COL32(215, 55, 66, static_cast<int>(255 * alpha)), ImDrawFlags_Closed, edge * 0.8f);
++    }
 +}
 +
 +void DrawHearts(ImDrawList* dl, ImGuiViewport* vp, float scale, float alpha) {
@@ -954,13 +980,13 @@ index 00000000..6874c69c
 +    dl->AddText(font, fs, p, WithAlpha(col, alpha), txt);
 +}
 +
-+void DrawRupeesKeys(ImDrawList* dl, ImGuiViewport* vp, float scale, float alpha, PlayState* play) {
++void DrawRupeesKeys(ImDrawList* dl, ImGuiViewport* vp, float scale, float alpha, PlayState* play, float y) {
 +    static const ImU32 walletCol[] = { IM_COL32(80, 210, 110, 255), IM_COL32(80, 150, 255, 255),
 +                                       IM_COL32(240, 80, 80, 255), IM_COL32(190, 100, 250, 255) };
-+    ImFont* font = ImGui::GetFont();
-+    const float fs = ImGui::GetFontSize() * 1.25f * std::max(scale / 0.75f, 0.8f);
++    ImFont* font = HudFont();
++    const float fs = kHudBase * 1.25f * std::max(scale / 0.75f, 0.8f);
 +    const float s = 11.0f * scale;
-+    const ImVec2 gc(vp->Pos.x + 34.0f * scale, vp->Pos.y + vp->Size.y - 34.0f * scale);
++    const ImVec2 gc(vp->Pos.x + 30.0f * scale + s * 0.6f, y + s);
 +    const int wallet = std::clamp<int>(CUR_UPG_VALUE(UPG_WALLET), 0, 3);
 +    Gem(dl, gc, s, walletCol[wallet], alpha);
 +    char buf[16];
@@ -1047,8 +1073,8 @@ index 00000000..6874c69c
 +        if (ammo >= 0) {
 +            char buf[8];
 +            snprintf(buf, sizeof(buf), "%d", ammo);
-+            ImFont* font = ImGui::GetFont();
-+            const float fs = ImGui::GetFontSize() * 0.95f * std::max(scale / 0.75f, 0.8f);
++            ImFont* font = HudFont();
++            const float fs = kHudBase * 0.95f * std::max(scale / 0.75f, 0.8f);
 +            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, buf);
 +            const ImVec2 p0(c.x - r * 0.95f, c.y + r * 0.45f);
 +            dl->AddRectFilled(p0, ImVec2(p0.x + ts.x + 8 * scale, p0.y + ts.y + 2 * scale),
@@ -1062,11 +1088,59 @@ index 00000000..6874c69c
 +    const ImVec2 bc(c.x + r * 0.70f, c.y + r * 0.70f);
 +    dl->AddCircleFilled(bc, br, WithAlpha(labelCol, alpha), 20);
 +    dl->AddCircle(bc, br, WithAlpha(kCream, alpha), 20, 1.5f * scale);
-+    ImFont* font = ImGui::GetFont();
++    ImFont* font = HudFont();
 +    const float lfs = br * 1.35f;
 +    const ImVec2 ls = font->CalcTextSizeA(lfs, FLT_MAX, 0.0f, label);
 +    dl->AddText(font, lfs, ImVec2(bc.x - ls.x * 0.5f, bc.y - ls.y * 0.5f), IM_COL32(255, 255, 255, static_cast<int>(255 * alpha)),
 +                label);
++}
++
++// Scritta del tasto A (azione del momento), in italiano o inglese.
++const char* ActionLabel(int action) {
++    static const char* const it[] = { "Attacca", "Guarda", "Entra", "Torna", "Apri", "Salta", "OK", "Tuffati",
++                                      "Veloce", "Lancia", "", "Sali", "Molla", "Scendi", "Salva", "Parla",
++                                      "Avanti", "Afferra", "Ferma", "Riponi", "Tira", "1", "2", "3",
++                                      "4", "5", "6", "7", "8" };
++    static const char* const en[] = { "Attack", "Check", "Enter", "Return", "Open", "Jump", "Decide", "Dive",
++                                      "Faster", "Throw", "", "Climb", "Drop", "Down", "Save", "Speak",
++                                      "Next", "Grab", "Stop", "Put Away", "Reel", "1", "2", "3",
++                                      "4", "5", "6", "7", "8" };
++    if (action < 0 || action >= static_cast<int>(sizeof(it) / sizeof(it[0]))) {
++        return "";
++    }
++    return HPStr_Language() == HP_LANG_ENGLISH ? en[action] : it[action];
++}
++
++void DrawActionButton(ImDrawList* dl, ImVec2 c, float r, const char* label, float alpha, bool pressed, float scale) {
++    if (alpha <= 0.01f) {
++        return;
++    }
++    if (pressed) {
++        r *= 0.92f;
++    }
++    const ImU32 blue = IM_COL32(70, 130, 245, 255);
++    dl->AddCircleFilled(ImVec2(c.x + 2 * scale, c.y + 3 * scale), r, IM_COL32(0, 0, 0, static_cast<int>(90 * alpha)), 48);
++    dl->AddCircleFilled(c, r, IM_COL32(18, 20, 28, static_cast<int>(175 * alpha)), 48);
++    dl->AddCircle(c, r - 1.5f * scale, WithAlpha(pressed ? IM_COL32(255, 255, 255, 255) : blue, alpha), 48, 3.0f * scale);
++    ImFont* font = HudFont();
++    if (label != nullptr && label[0] != '\0') {
++        float fs = r * 0.62f;
++        ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label);
++        const float maxW = r * 1.62f;
++        if (ts.x > maxW) {
++            fs *= maxW / ts.x;
++            ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label);
++        }
++        ShadowText(dl, font, fs, ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), kCream, label, alpha);
++    }
++    const float br = r * 0.30f;
++    const ImVec2 bc(c.x + r * 0.72f, c.y + r * 0.72f);
++    dl->AddCircleFilled(bc, br, WithAlpha(blue, alpha), 20);
++    dl->AddCircle(bc, br, WithAlpha(kCream, alpha), 20, 1.5f * scale);
++    const float lfs = br * 1.35f;
++    const ImVec2 ls = font->CalcTextSizeA(lfs, FLT_MAX, 0.0f, "A");
++    dl->AddText(font, lfs, ImVec2(bc.x - ls.x * 0.5f, bc.y - ls.y * 0.5f), IM_COL32(255, 255, 255, static_cast<int>(255 * alpha)),
++                "A");
 +}
 +
 +void DrawButtons(ImDrawList* dl, ImGuiViewport* vp, float scale, PlayState* play) {
@@ -1108,6 +1182,17 @@ index 00000000..6874c69c
 +        }
 +        DrawItemButton(dl, c, r, item, b.label, b.col, alpha, pressed, disabled, scale);
 +    }
++    // Tasto A con l'azione del momento (sostituisce quello blu originale).
++    {
++        ImVec2 c;
++        float r;
++        ButtonCenter(0 /*A*/, vp, scale, ImVec2(right - 300 * scale, top + 70 * scale), &c, &r, 34 * scale);
++        float alpha = std::clamp(ic->aAlpha / 255.0f, 0.0f, 1.0f);
++#ifdef __IOS__
++        alpha = std::clamp(HarkinianPad_GetNativeHudTouchAlpha(ic->aAlpha) / 255.0f, 0.0f, 1.0f);
++#endif
++        DrawActionButton(dl, c, r, ActionLabel(ic->unk_1F0), alpha, CHECK_BTN_ALL(in->cur.button, BTN_A), scale);
++    }
 +}
 +
 +// --- Feedback della parata perfetta -----------------------------------------------------------------
@@ -1148,8 +1233,8 @@ index 00000000..6874c69c
 +    } else if (t > 0.9f) {
 +        a = std::max(0.0f, 1.0f - (t - 0.9f) / 0.4f);
 +    }
-+    ImFont* font = ImGui::GetFont();
-+    const float fs = ImGui::GetFontSize() * 2.6f * std::max(scale / 0.75f, 0.8f) * (1.0f + 0.25f * std::max(0.0f, 0.12f - t) / 0.12f);
++    ImFont* font = HudFont();
++    const float fs = kHudBase * 2.6f * std::max(scale / 0.75f, 0.8f) * (1.0f + 0.25f * std::max(0.0f, 0.12f - t) / 0.12f);
 +    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt);
 +    const float cy = vp->Pos.y + vp->Size.y * 0.70f;
 +    const float cx = vp->Pos.x + vp->Size.x * 0.5f;
@@ -1179,7 +1264,12 @@ index 00000000..6874c69c
 +        DrawMagic(dl, vp, scale, ma, y);
 +    }
 +    if (HudRupees() && ma > 0.01f) {
-+        DrawRupeesKeys(dl, vp, scale, ma, play);
++        // Sotto cuori e magia (in basso a sinistra c'e' il joystick touch che li copriva).
++        float ry = y + 14.0f * scale;
++        if (HudMagic() && gSaveContext.isMagicAcquired && gSaveContext.magicCapacity > 0) {
++            ry += 12.0f * scale + 10.0f * scale;
++        }
++        DrawRupeesKeys(dl, vp, scale, ma, play, ry);
 +    }
 +    if (HudButtons() && play->pauseCtx.state == 0) {
 +        DrawButtons(dl, vp, scale, play);
@@ -1368,14 +1458,14 @@ index 00000000..6874c69c
 +            dl->AddRectFilled(ImVec2(vp->Pos.x, vp->Pos.y + vp->Size.y - bar), ImVec2(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y), IM_COL32(0, 0, 0, 255));
 +        }
 +        if (sBoss.name != nullptr) {
-+            ImFont* font = ImGui::GetFont();
-+            const float size = ImGui::GetFontSize() * 1.5f;
++            ImFont* font = HudFont();
++            const float size = kHudBase * 1.5f;
 +            dl->AddText(font, size, ImVec2(x0, y0 - size - 8.0f * scale), IM_COL32(245, 235, 215, a), sBoss.name);
 +
 +            // Titolo grande all'inizio dello scontro (circa 3 secondi, dissolvenza finale).
 +            if (sBoss.introFrames < 60) {
 +                const float t = sBoss.introFrames < 40 ? 1.0f : (60 - sBoss.introFrames) / 20.0f;
-+                const float big = ImGui::GetFontSize() * 3.4f;
++                const float big = kHudBase * 3.4f;
 +                ImVec2 ts = font->CalcTextSizeA(big, FLT_MAX, 0.0f, sBoss.name);
 +                ImVec2 pos(vp->Pos.x + (vp->Size.x - ts.x) * 0.5f, vp->Pos.y + vp->Size.y * 0.30f);
 +                dl->AddText(font, big, ImVec2(pos.x + 3, pos.y + 3), IM_COL32(0, 0, 0, static_cast<int>(200 * t)), sBoss.name);
@@ -1638,10 +1728,10 @@ index 00000000..34c6a864
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..90c1a7a6
+index 00000000..ed1d3764
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
-@@ -0,0 +1,134 @@
+@@ -0,0 +1,133 @@
 +#include "HPExtra.h"
 +
 +#include <cstdio>
@@ -1726,7 +1816,6 @@ index 00000000..90c1a7a6
 +    { CVAR_ENHANCEMENT("HPReticle.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPMap.ShowLink"), 1 },
 +    { CVAR_ENHANCEMENT("HPNaviInfo.Enabled"), 1 },   { CVAR_ENHANCEMENT("HPNaviHint.Enabled"), 1 },
 +    { CVAR_ENHANCEMENT("HPNaviHint.OnRequestOnly"), 1 },
-+    { CVAR_ENHANCEMENT("HPGfx.PostFX"), 1 },
 +    // Gia' presenti in Ship of Harkinian:
 +    { CVAR_ENHANCEMENT("Autosave"), 1 },             { CVAR_ENHANCEMENT("AutosaveNotification"), 1 },
 +};
@@ -3266,10 +3355,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..f28beb8c
+index 00000000..28974c80
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,184 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -3375,12 +3464,13 @@ index 00000000..f28beb8c
 +        { "Section: Bosses", { "Boss", nullptr } },
 +        { "Section: Graphics", { "Grafica (Metal: iPad e Mac)", nullptr } },
 +        { "Section: General", { "Generale", nullptr } },
++        { "Native Retina Resolution", { "Risoluzione nativa (Retina)", "Disegna il gioco alla vera risoluzione dello schermo di iPad/Mac invece che a metà.\nImmagine molto più nitida. Spegnila solo se il gioco scatta.\nCon questa attiva lascia Impostazioni > Grafica > Risoluzione interna a 1." } },
 +        { "Section: Modern Experience", { "Esperienza moderna", nullptr } },
 +        { "Section: Original Game", { "Gioco originale", nullptr } },
 +        { "Section: Posture", { "Postura", nullptr } },
 +        { "Section: Aiming and Map", { "Mira e mappa", nullptr } },
 +        { "Modern Experience is ON. Fine-tune each option in the other tabs.", { "Esperienza moderna ATTIVA. Puoi regolare ogni opzione nelle altre schede.", nullptr } },
-+        { "One tap turns on a balanced set of extras: modern combat, HUD, effects, graphics and autosave. You can undo it at any time.", { "Un tocco accende un insieme bilanciato di extra: combattimento moderno, HUD, effetti, grafica e salvataggio automatico. Puoi annullare quando vuoi.", nullptr } },
++        { "One tap turns on a balanced set of extras: modern combat, HUD, effects, aiming, minimap and autosave. You can undo it at any time.", { "Un tocco accende un insieme bilanciato di extra: combattimento moderno, HUD, effetti, mirino, minimappa e salvataggio automatico. Puoi annullare quando vuoi.", nullptr } },
 +        { "Turn On Modern Experience", { "Attiva Esperienza moderna", nullptr } },
 +        { "Undo Modern Experience", { "Annulla Esperienza moderna", nullptr } },
 +        { "HUD Size: %.2fx", { "Dimensione HUD: %.2fx", "Ingrandisce o rimpicciolisce l'HUD moderno, le barre dei nemici e i testi." } },
@@ -3604,6 +3694,30 @@ index 4d6ab8fe..912c865c 100644
 -                                                               CVAR_BUNNY_HOOD_NAME, CVAR_SPEED_MODIFIER_JUMP_TOGGLE });
 +                                                               CVAR_BUNNY_HOOD_NAME, CVAR_SPEED_MODIFIER_JUMP_TOGGLE,
 +                                                               CVAR_HP_SPRINT_NAME });
+diff --git a/soh/soh/OTRGlobals.cpp b/soh/soh/OTRGlobals.cpp
+index 30ee980c..91a04abe 100644
+--- a/soh/soh/OTRGlobals.cpp
++++ b/soh/soh/OTRGlobals.cpp
+@@ -357,6 +357,7 @@ OTRGlobals::OTRGlobals() {
+         fontStandardLarger = CreateFontWithSize(20.0f, "fonts/Montserrat-Regular.ttf");
+         fontStandardLargest = CreateFontWithSize(24.0f, "fonts/Montserrat-Regular.ttf");
+         fontJapanese = CreateFontWithSize(24.0f, "fonts/NotoSansJP-Regular.ttf", true);
++        fontHud = CreateFontWithSize(56.0f, "fonts/Montserrat-Regular.ttf");
+         ImGui::GetIO().FontDefault = fontStandardLarger;
+     }
+ 
+diff --git a/soh/soh/OTRGlobals.h b/soh/soh/OTRGlobals.h
+index 1c4745d9..f969bc3f 100644
+--- a/soh/soh/OTRGlobals.h
++++ b/soh/soh/OTRGlobals.h
+@@ -61,6 +61,7 @@ class OTRGlobals {
+     ImFont* fontMonoLarger = nullptr;
+     ImFont* fontMonoLargest = nullptr;
+     ImFont* fontJapanese = nullptr;
++    ImFont* fontHud = nullptr; // HarkinianPad: font grande e nitido per l'HUD moderno
+ 
+     OTRGlobals();
+     ~OTRGlobals();
 diff --git a/soh/soh/SaveManager.cpp b/soh/soh/SaveManager.cpp
 index 5b55b033..cefffdea 100644
 --- a/soh/soh/SaveManager.cpp
@@ -3726,10 +3840,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..669a927c
+index 00000000..89e3e76f
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,544 @@
+@@ -0,0 +1,550 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -3796,7 +3910,7 @@ index 00000000..669a927c
 +        info.name = HPExtra_ModernActive()
 +                        ? HPTr("Modern Experience is ON. Fine-tune each option in the other tabs.")
 +                        : HPTr("One tap turns on a balanced set of extras: modern combat, HUD, effects, "
-+                               "graphics and autosave. You can undo it at any time.");
++                               "aiming, minimap and autosave. You can undo it at any time.");
 +    });
 +    AddWidget(path, "Turn On Modern Experience", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = HPExtra_ModernActive() || HPExtra_IsSuspended(); })
@@ -4151,6 +4265,12 @@ index 00000000..669a927c
 +                                           "The arrow is also bigger and easier to see."));
 +    path = { "Extra", "Graphics", SECTION_COLUMN_2 };
 +    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Native Retina Resolution", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.NativeRes"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Draws the game at the real pixel resolution of the iPad/Mac screen instead of half of it.\n"
++            "Much sharper picture. Turn it off only if the game stutters.\n"
++            "Keep Settings > Graphics > Internal Resolution at 1 with this on."));
 +    auto hpPostHidden = [](WidgetInfo& info) {
 +        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0;
 +    };
@@ -4203,7 +4323,7 @@ index 00000000..669a927c
 +    AddWidget(path, "Sharpening (CAS)", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Sharpen"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Crisper textures without halos."));
++        .Options(CheckboxOptions().Tooltip("Crisper textures without halos."));
 +    AddWidget(path, "Sharpening Amount: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.SharpenAmount"))
@@ -4211,7 +4331,7 @@ index 00000000..669a927c
 +    AddWidget(path, "Rim Light", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.RimLight"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++        .Options(CheckboxOptions().Tooltip(
 +            "A soft light on the outline of characters and objects, computed per pixel from depth."));
 +    AddWidget(path, "Rim Light Strength: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
@@ -4664,7 +4784,7 @@ index 88c2343c..e8c7e5c7 100644
                  }
  
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
-index c4661b4d..72352449 100644
+index c4661b4d..c71dd7e9 100644
 --- a/soh/src/code/z_parameter.c
 +++ b/soh/src/code/z_parameter.c
 @@ -9,6 +9,7 @@
@@ -4675,12 +4795,15 @@ index c4661b4d..72352449 100644
  
  #include <string.h>
  #include <stdlib.h>
-@@ -26,12 +27,15 @@
+@@ -26,12 +27,18 @@
  #else
  #define HARKINIANPAD_TOUCH_ALPHA(alpha) (alpha)
  #endif
 +// HarkinianPad: con i tasti moderni i tasti B/C originali (sfondo, icona, munizioni) diventano invisibili.
-+#define HP_BTN_ALPHA(alpha) (HPHud_ModernButtons() ? 0 : HARKINIANPAD_TOUCH_ALPHA(alpha))
++// Tasti moderni: gli originali spariscono solo in gioco; nel menu di pausa (dove si assegnano gli
++// oggetti ai tasti C) restano quelli originali.
++#define HP_BTN_ALPHA(alpha) \
++    ((HPHud_ModernButtons() && gPlayState != NULL && gPlayState->pauseCtx.state == 0) ? 0 : HARKINIANPAD_TOUCH_ALPHA(alpha))
  #include "soh/Enhancements/gameplaystats.h"
  #include "soh/ObjectExtension/ActorMaximumHealth.h"
  #include "soh/Enhancements/speedrun/Speedrun.h"
@@ -4691,7 +4814,7 @@ index c4661b4d..72352449 100644
  extern MessageTableEntry* sNesMessageEntryTablePtr;
  extern MessageTableEntry* sGerMessageEntryTablePtr;
  extern MessageTableEntry* sFraMessageEntryTablePtr;
-@@ -4216,7 +4220,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4216,7 +4223,7 @@ void Interface_DrawItemButtons(PlayState* play) {
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, bButtonColor.r, bButtonColor.g, bButtonColor.b,
@@ -4700,7 +4823,7 @@ index c4661b4d..72352449 100644
      gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 255);
  
      OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gButtonBackgroundTex, BBtn_Size, BBtn_Size, PosX_BtnB, PosY_BtnB,
-@@ -4225,7 +4229,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4225,7 +4232,7 @@ void Interface_DrawItemButtons(PlayState* play) {
      // C-Left Button Color & Texture
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -4709,7 +4832,7 @@ index c4661b4d..72352449 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Left_BTN_Pos[0] << 2, C_Left_BTN_Pos[1] << 2,
                              (C_Left_BTN_Pos[0] + CLeftDrawSize) << 2,
                              (C_Left_BTN_Pos[1] + CLeftDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4233,7 +4237,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4233,7 +4240,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Down Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cDownButtonColor.r, cDownButtonColor.g, cDownButtonColor.b,
@@ -4718,7 +4841,7 @@ index c4661b4d..72352449 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Down_BTN_Pos[0] << 2, C_Down_BTN_Pos[1] << 2,
                              (C_Down_BTN_Pos[0] + CDownDrawSize) << 2,
                              (C_Down_BTN_Pos[1] + CDownDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4241,7 +4245,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4241,7 +4248,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Right Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cRightButtonColor.r, cRightButtonColor.g, cRightButtonColor.b,
@@ -4727,7 +4850,7 @@ index c4661b4d..72352449 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Right_BTN_Pos[0] << 2, C_Right_BTN_Pos[1] << 2,
                              (C_Right_BTN_Pos[0] + CRightDrawSize) << 2,
                              (C_Right_BTN_Pos[1] + CRightDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4475,13 +4479,13 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4475,13 +4482,13 @@ void Interface_DrawItemButtons(PlayState* play) {
  
              if (temp == 1) {
                  gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -4744,7 +4867,7 @@ index c4661b4d..72352449 100644
              }
  
              OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gButtonBackgroundTex), 32, 32, ItemIconPos[temp - 1][0],
-@@ -5318,7 +5322,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5318,7 +5325,7 @@ void Interface_Draw(PlayState* play) {
      if (pauseCtx->debugState == 0) {
          Interface_InitVertices(play);
          func_8008A994(interfaceCtx);
@@ -4753,7 +4876,7 @@ index c4661b4d..72352449 100644
              HealthMeter_Draw(play);
          }
  
-@@ -5430,7 +5434,8 @@ void Interface_Draw(PlayState* play) {
+@@ -5430,7 +5437,8 @@ void Interface_Draw(PlayState* play) {
                      case SCENE_GANONS_TOWER_COLLAPSE_INTERIOR:
                      case SCENE_INSIDE_GANONS_CASTLE_COLLAPSE:
                      case SCENE_TREASURE_BOX_SHOP:
@@ -4763,7 +4886,7 @@ index c4661b4d..72352449 100644
                              s16 X_Margins_SKC;
                              s16 Y_Margins_SKC;
                              if (CVarGetInteger(CVAR_COSMETIC("HUD.SmallKey.UseMargins"), 0) != 0) {
-@@ -5561,7 +5566,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5561,7 +5569,7 @@ void Interface_Draw(PlayState* play) {
              Interface_DrawLineupTick(play);
          }
  
@@ -4772,7 +4895,7 @@ index c4661b4d..72352449 100644
              Interface_DrawMagicBar(play);
          }
  
-@@ -5579,7 +5584,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5579,7 +5587,7 @@ void Interface_Draw(PlayState* play) {
              }
  
              // Render enemy health bar after Z-target to leverage set variables
@@ -4781,7 +4904,7 @@ index c4661b4d..72352449 100644
                  Interface_DrawEnemyHealthBar(&play->actorCtx.targetCtx, play);
              }
          }
-@@ -5592,7 +5597,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5592,7 +5600,7 @@ void Interface_Draw(PlayState* play) {
  
          gDPPipeSync(OVERLAY_DISP++);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -4790,7 +4913,7 @@ index c4661b4d..72352449 100644
          gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATERGBA_PRIM, G_CC_MODULATERGBA_PRIM);
  
          if (!(interfaceCtx->unk_1FA)) {
-@@ -5612,7 +5617,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5612,7 +5620,7 @@ void Interface_Draw(PlayState* play) {
                      gDPPipeSync(OVERLAY_DISP++);
                      gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
                                        0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
@@ -4799,7 +4922,7 @@ index c4661b4d..72352449 100644
                  }
              }
          } else {
-@@ -5696,13 +5701,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5696,13 +5704,13 @@ void Interface_Draw(PlayState* play) {
          // C-Left Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[1] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -4815,7 +4938,7 @@ index c4661b4d..72352449 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5710,13 +5715,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5710,13 +5718,13 @@ void Interface_Draw(PlayState* play) {
          // C-Down Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[2] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -4831,7 +4954,7 @@ index c4661b4d..72352449 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5724,13 +5729,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5724,13 +5732,13 @@ void Interface_Draw(PlayState* play) {
          // C-Right Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[3] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -4847,7 +4970,25 @@ index c4661b4d..72352449 100644
          }
  
          if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
-@@ -6017,7 +6022,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5905,7 +5913,7 @@ void Interface_Draw(PlayState* play) {
+         gSPClearGeometryMode(OVERLAY_DISP++, G_CULL_BOTH);
+         gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
+         gDPSetPrimColor(OVERLAY_DISP++, 0, 0, aButtonColor.r, aButtonColor.g, aButtonColor.b,
+-                        HARKINIANPAD_TOUCH_ALPHA(interfaceCtx->aAlpha));
++                        HP_BTN_ALPHA(interfaceCtx->aAlpha));
+         if (fullUi) {
+             Interface_DrawActionButton(play, PosX_BtnA, PosY_BtnA);
+         }
+@@ -5914,7 +5922,7 @@ void Interface_Draw(PlayState* play) {
+         gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,
+                           PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
+         gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
+-                        HARKINIANPAD_TOUCH_ALPHA(interfaceCtx->aAlpha));
++                        HP_BTN_ALPHA(interfaceCtx->aAlpha));
+         gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 0);
+         Matrix_Translate(-138.0f + rAIconX, rAIconY, WREG(46 + languageOffset) / 10.0f, MTXMODE_NEW);
+         Matrix_Scale(nativeHudButtonScale, nativeHudButtonScale, nativeHudButtonScale, MTXMODE_APPLY);
+@@ -6017,7 +6025,7 @@ void Interface_Draw(PlayState* play) {
                              CarrotsPosX = -9999;
                          }
                      }

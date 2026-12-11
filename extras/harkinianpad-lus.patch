@@ -123,8 +123,54 @@ index 4c6a705..da3d3ac 100644
      std::map<int, FBInfo>::iterator mActiveFrameBuffer;
      std::map<int, FBInfo> mFrameBuffers;
  
+diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
+index 237a502..914ea53 100644
+--- a/src/fast/Fast3dGui.cpp
++++ b/src/fast/Fast3dGui.cpp
+@@ -1,3 +1,4 @@
++#include <algorithm>
+ #include "fast/Fast3dGui.h"
+ 
+ #include "fast/Fast3dWindow.h"
+@@ -13,6 +14,7 @@
+ #ifdef __APPLE__
+ #include <SDL_hints.h>
+ #include <SDL_video.h>
++#include <SDL_render.h>
+ #include <imgui_impl_metal.h>
+ #include <imgui_impl_sdl2.h>
+ #else
+@@ -320,8 +322,26 @@ void Fast3dGui::CalculateGameViewport() {
+     mainPos.y -= mTemporaryWindowPos.y;
+     ImVec2 size = ImGui::GetContentRegionAvail();
+     const auto interpreter = mInterpreter.lock().get();
+-    interpreter->mCurDimensions.width = (uint32_t)(size.x * mInterpreter.lock()->mCurDimensions.internal_mul);
+-    interpreter->mCurDimensions.height = (uint32_t)(size.y * mInterpreter.lock()->mCurDimensions.internal_mul);
++    // HarkinianPad: su schermi Retina (iPad, Mac) ImGui lavora in "punti" e il gioco veniva disegnato
++    // a meta' dei pixel reali, poi ingrandito (immagine pixelosa). Con questa opzione usa i pixel veri.
++    float hpNative = 1.0f;
++#ifdef __APPLE__
++    // Rapporto pixel reali / punti, letto da SDL (su iPad ImGui riporta 1 anche se lo schermo e' 2x).
++    if (mImpl.Backend == WindowBackend::FAST3D_SDL_METAL && mImpl.Metal.Renderer != nullptr &&
++        mImpl.Metal.Window != nullptr &&
++        Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger("gEnhancements.HPGfx.NativeRes", 1)) {
++        int outW = 0, outH = 0, winW = 0, winH = 0;
++        SDL_GetRendererOutputSize(mImpl.Metal.Renderer, &outW, &outH);
++        SDL_GetWindowSize(static_cast<SDL_Window*>(mImpl.Metal.Window), &winW, &winH);
++        if (outH > 0 && winH > 0) {
++            hpNative = std::clamp(static_cast<float>(outH) / static_cast<float>(winH), 1.0f, 3.0f);
++        }
++    }
++#endif
++    interpreter->mCurDimensions.width =
++        (uint32_t)(size.x * mInterpreter.lock()->mCurDimensions.internal_mul * hpNative);
++    interpreter->mCurDimensions.height =
++        (uint32_t)(size.y * mInterpreter.lock()->mCurDimensions.internal_mul * hpNative);
+     interpreter->mGameWindowViewport.x = (int16_t)mainPos.x;
+     interpreter->mGameWindowViewport.y = (int16_t)mainPos.y;
+     interpreter->mGameWindowViewport.width = (int16_t)size.x;
 diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
-index 21300c8..9cf2cdf 100644
+index 21300c8..1b52531 100644
 --- a/src/fast/backends/gfx_metal.cpp
 +++ b/src/fast/backends/gfx_metal.cpp
 @@ -34,6 +34,7 @@
@@ -368,8 +414,8 @@ index 21300c8..9cf2cdf 100644
 +    int flags = 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("ToneMap"), 1) ? 1 : 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("Bloom"), 1) ? 2 : 0;
-+    flags |= cvars->GetInteger(HP_GFX_CVAR("Sharpen"), 1) ? 4 : 0;
-+    flags |= cvars->GetInteger(HP_GFX_CVAR("RimLight"), 1) ? 8 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("Sharpen"), 0) ? 4 : 0;
++    flags |= cvars->GetInteger(HP_GFX_CVAR("RimLight"), 0) ? 8 : 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("Grading"), 1) ? 16 : 0;
 +    flags |= cvars->GetInteger(HP_GFX_CVAR("AntiAlias"), 1) ? 32 : 0;
 +    if (flags == 0) {
@@ -460,10 +506,10 @@ index 21300c8..9cf2cdf 100644
  bool Metal_IsSupported() {
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
-index 0000000..f3aa797
+index 0000000..08ad63e
 --- /dev/null
 +++ b/src/fast/backends/hp_gfx_shaders.h
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,302 @@
 +// HarkinianPad graphics enhancements: Metal shader sources.
 +//
 +// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
@@ -681,11 +727,7 @@ index 0000000..f3aa797
 +        c *= vig;
 +    }
 +
-+    // 7) Tiny ordered noise (+-0.5/255) hides colour banding in skies and fog. Invisible.
-+    half3 outc = hpToGamma(saturate(c), p.srcIsSrgb);
-+    float hn = fract(52.9829189 * fract(dot(in.pos.xy, float2(0.06711056, 0.00583715))));
-+    outc += half((hn - 0.5) / 255.0);
-+    return half4(saturate(outc), 1.0h);
++    return half4(hpToGamma(saturate(c), p.srcIsSrgb), 1.0h);
 +}
 +)MSL";
 +
