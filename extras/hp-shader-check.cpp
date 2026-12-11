@@ -52,6 +52,32 @@ int main(int argc, char** argv) {
         }
         if (!Write(dir + (alpha ? "/hp_water_rgba.metal" : "/hp_water_rgb.metal"), s)) return 2;
     }
+    // Three-point filter with the mip/LOD switch, laid out like the Fast3D Metal template.
+    {
+        std::string t;
+        t += "#include <metal_stdlib>\nusing namespace metal;\n";
+        t += "#define TEX_OFFSET(tex, texSmplr, texCoord, off, texSize) tex.sample(texSmplr, texCoord - off / texSize)\n";
+        t += "float4 filter3point(thread const texture2d<float> tex, thread const sampler texSmplr, thread const float2& texCoord, thread const float2& texSize) {\n";
+        t += "    float2 offset = fract((texCoord * texSize) - float2(0.5));\n";
+        t += "    offset -= float2(step(1.0, offset.x + offset.y));\n";
+        t += "    float4 c0 = TEX_OFFSET(tex, texSmplr, texCoord, offset, texSize);\n";
+        t += "    float4 c1 = TEX_OFFSET(tex, texSmplr, texCoord, float2(offset.x - sign(offset.x), offset.y), texSize);\n";
+        t += "    float4 c2 = TEX_OFFSET(tex, texSmplr, texCoord, float2(offset.x, offset.y - sign(offset.y)), texSize);\n";
+        t += "    return c0 + abs(offset.x) * (c1 - c0) + abs(offset.y) * (c2 - c0);\n}\n";
+        t += "float4 hookTexture2D(thread const texture2d<float> tex, thread const sampler texSmplr, thread const float2& uv, thread const float2& texSize, thread const int filtering) {\n";
+        t += "    if(filtering == 0) {\n        return filter3point(tex, texSmplr, uv, texSize);\n    }\n";
+        t += "    return tex.sample(texSmplr, uv);\n}\n";
+        t += "struct FragOut { float4 color [[color(0)]]; };\n";
+        t += "struct V { float4 position [[position]]; float2 uv; };\n";
+        t += "fragment FragOut fragmentShader(V in [[stage_in]], texture2d<float> uTex0 [[texture(0)]], sampler s0 [[sampler(0)]], constant int& f [[buffer(1)]]) {\n";
+        t += "    float2 sz = float2(uTex0.get_width(), uTex0.get_height());\n";
+        t += "    FragOut out;\n    out.color = hookTexture2D(uTex0, s0, in.uv, sz, f);\n    return out;\n}\n";
+        if (!Fast::HPInjectMipLod(t) || t.find("hpFp") == std::string::npos) {
+            fprintf(stderr, "three-point LOD injection failed\n");
+            return 1;
+        }
+        if (!Write(dir + "/hp_threepoint_lod.metal", t)) return 2;
+    }
     // Negative test: an unknown layout must be left untouched.
     std::string bad = "fragment FragOut fragmentShader() { }";
     if (Fast::HPInjectWater(bad) || bad != "fragment FragOut fragmentShader() { }") {

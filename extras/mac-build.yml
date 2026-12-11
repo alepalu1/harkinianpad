@@ -34,10 +34,10 @@ jobs:
     env:
       EXTRAS_PATCH: extras/harkinianpad-extras.patch
       # Deve coincidere con l'hash della build iPad (shasum -a 256 della patch).
-      EXTRAS_SHA256: 6d175126a7d579bd78f6fa0b2946342083d7477d3afdbbd46a761b7c86914eb7
+      EXTRAS_SHA256: 60e111a0d4616dfb232c2a38527ec790089ebdcc86708debecee2d49baf80803
       # Patch grafica per libultraship (shader Metal HarkinianPad).
       LUS_PATCH: extras/harkinianpad-lus.patch
-      LUS_SHA256: ecbd600beae4f402b336ed265603b8cbbdf2203f5486d1247155be398c6c1be5
+      LUS_SHA256: a5341bf14d91861481491ade81fb8787f12abce9990a43fea109e798965aaed0
 
     steps:
       - name: Checkout (no credenziali persistenti)

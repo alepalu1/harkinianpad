@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..5b74e98a
+index 00000000..2fe9697c
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2422 @@
+@@ -0,0 +1,2417 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -899,7 +899,7 @@ index 00000000..5b74e98a
 +    return CVarGetInteger(HPC("HPHud.MenuTheme"), 1) != 0;
 +}
 +bool HudParryBanner() {
-+    return CVarGetInteger(HPC("HPHud.ParryBanner"), 1) != 0;
++    return CVarGetInteger(HPC("HPHud.ParryBanner"), 0) != 0;
 +}
 +
 +constexpr ImU32 kCream = IM_COL32(250, 244, 228, 255);
@@ -1263,18 +1263,8 @@ index 00000000..5b74e98a
 +            dl->AddText(font, fs, tp, Colorblind() ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 90, 70, 255), txt);
 +        }
 +    }
-+    if (HudHearts()) {
-+        return; // la barra la disegna l'HUD moderno
-+    }
-+    // Cuori originali: stessa posizione del gioco (unita' N64, ancorate al bordo sinistro).
-+    if (gSaveContext.gameMode != GAMEMODE_NORMAL || play->interfaceCtx.healthAlpha < 3) {
-+        return;
-+    }
-+    const float u = vp->Size.y / 240.0f;
-+    const bool twoRows = (gSaveContext.healthCapacity - 1) / 16 >= 10;
-+    const float n64y = twoRows ? 46.0f : 38.0f; // riempimento alto 4: la cornice va da y-1.7 a y+7.4
-+    DrawStaminaBar(dl, vp->Pos.x + 20.0f * u, vp->Pos.y + n64y * u, 64.0f * u, 4.0f * u, u * 0.5f,
-+                   std::clamp(play->interfaceCtx.healthAlpha / 255.0f, 0.0f, 1.0f));
++    // La barra la disegna l'HUD moderno (ImGui) oppure, con l'HUD originale, il gioco stesso in
++    // z_parameter (HPCombat_VanillaStamina): stessa posizione e stesse texture della barra della magia.
 +}
 +
 +// ---------------------------------------------------------------------------------------------
@@ -1884,52 +1874,38 @@ index 00000000..5b74e98a
 +Vec3f sParryFxPos = {};
 +
 +void DrawParryFx(ImDrawList* dl, ImGuiViewport* vp, float scale, PlayState* play) {
++    // Segnale piccolo sul punto del colpo: un lampo a croce sottile e un anello che si allarga appena
++    // (0,3 s). Niente scritte grandi ne' lampo a tutto schermo.
 +    const float t = static_cast<float>(ImGui::GetTime() - sParryFxTime);
-+    if (t < 0.0f || t > 1.3f) {
++    if (t < 0.0f || t > 0.6f) {
 +        return;
 +    }
 +    ImVec2 c(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
 +    WorldToScreen(play, sParryFxPos, vp, &c);
-+    // Anello che si allarga + raggi (primi 0,45 s)
-+    if (t < 0.45f) {
-+        const float k = t / 0.45f;
++    if (t < 0.3f) {
++        const float k = t / 0.3f;
 +        const float ease = 1.0f - (1.0f - k) * (1.0f - k);
-+        const int a = static_cast<int>(255 * (1.0f - k));
-+        const float r = (30.0f + 110.0f * ease) * scale;
-+        dl->AddCircle(c, r, IM_COL32(255, 240, 190, a), 64, (6.0f - 4.0f * k) * scale);
-+        dl->AddCircle(c, r * 0.7f, IM_COL32(255, 255, 255, a / 2), 64, 2.0f * scale);
-+        for (int i = 0; i < 8; i++) {
-+            const float ang = i * 0.785398f + 0.39f;
-+            const float r0 = r * 0.55f, r1 = r * (0.95f + 0.25f * (i % 2));
-+            dl->AddLine(ImVec2(c.x + std::cos(ang) * r0, c.y + std::sin(ang) * r0),
-+                        ImVec2(c.x + std::cos(ang) * r1, c.y + std::sin(ang) * r1), IM_COL32(255, 250, 230, a),
-+                        3.0f * scale);
-+        }
++        const int a = static_cast<int>(230 * (1.0f - k));
++        const float r = (10.0f + 30.0f * ease) * scale;
++        dl->AddCircle(c, r, IM_COL32(255, 244, 200, a), 48, std::max(1.0f, (2.2f - 1.4f * k) * scale));
++        const float g = (16.0f + 10.0f * ease) * scale * (1.0f - 0.5f * k);
++        const float w = std::max(1.0f, 1.6f * scale);
++        dl->AddLine(ImVec2(c.x - g, c.y), ImVec2(c.x + g, c.y), IM_COL32(255, 255, 255, a), w);
++        dl->AddLine(ImVec2(c.x, c.y - g * 0.7f), ImVec2(c.x, c.y + g * 0.7f), IM_COL32(255, 255, 255, a), w);
++        dl->AddCircleFilled(c, 3.0f * scale * (1.0f - k), IM_COL32(255, 255, 255, a), 16);
 +    }
 +    if (!HudParryBanner()) {
 +        return;
 +    }
-+    // Scritta grande al centro, entra stringendosi e sfuma via.
-+    const char* txt = HPStr_Language() == HP_LANG_ENGLISH ? "PERFECT PARRY" : "PARATA PERFETTA";
-+    float a = 1.0f;
-+    if (t < 0.12f) {
-+        a = t / 0.12f;
-+    } else if (t > 0.9f) {
-+        a = std::max(0.0f, 1.0f - (t - 0.9f) / 0.4f);
-+    }
++    // Facoltativa: scritta piccola sopra il punto del colpo.
++    const char* txt = HPStr_Language() == HP_LANG_ENGLISH ? "Parry" : "Parata";
++    const float a = t < 0.08f ? t / 0.08f : std::max(0.0f, 1.0f - std::max(0.0f, t - 0.35f) / 0.25f);
 +    ImFont* font = HudFont();
-+    const float fs = kHudBase * 2.6f * std::max(scale / 0.75f, 0.8f) * (1.0f + 0.25f * std::max(0.0f, 0.12f - t) / 0.12f);
++    const float fs = kHudBase * 1.05f * std::max(scale / 0.75f, 0.8f);
 +    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt);
-+    const float cy = vp->Pos.y + vp->Size.y * 0.70f;
-+    const float cx = vp->Pos.x + vp->Size.x * 0.5f;
-+    const float padX = 48.0f * scale, padY = 10.0f * scale;
-+    const ImVec2 b0(cx - ts.x * 0.5f - padX, cy - ts.y * 0.5f - padY), b1(cx + ts.x * 0.5f + padX, cy + ts.y * 0.5f + padY);
-+    dl->AddRectFilled(b0, b1, IM_COL32(10, 12, 18, static_cast<int>(150 * a)));
-+    const ImU32 gold = IM_COL32(255, 214, 120, static_cast<int>(255 * a));
-+    dl->AddLine(b0, ImVec2(b1.x, b0.y), gold, 2.0f * scale);
-+    dl->AddLine(ImVec2(b0.x, b1.y), b1, gold, 2.0f * scale);
-+    dl->AddText(font, fs, ImVec2(cx - ts.x * 0.5f + 2, cy - ts.y * 0.5f + 2), IM_COL32(0, 0, 0, static_cast<int>(160 * a)), txt);
-+    dl->AddText(font, fs, ImVec2(cx - ts.x * 0.5f, cy - ts.y * 0.5f), IM_COL32(255, 244, 214, static_cast<int>(255 * a)), txt);
++    const ImVec2 tp(c.x - ts.x * 0.5f, c.y - 44.0f * scale - ts.y - 8.0f * scale * t);
++    dl->AddText(font, fs, ImVec2(tp.x + 1.5f, tp.y + 1.5f), IM_COL32(0, 0, 0, static_cast<int>(170 * a)), txt);
++    dl->AddText(font, fs, tp, IM_COL32(255, 236, 170, static_cast<int>(255 * a)), txt);
 +}
 +
 +void DrawModernHud(ImDrawList* dl, ImGuiViewport* vp, float scale) {
@@ -2235,22 +2211,11 @@ index 00000000..5b74e98a
 +        hit.y += 40.0f;
 +    }
 +    HP_SpawnHitSparkles(play, &hit);
-+    HP_SpawnHitSparkles(play, &hit);
-+    // Corona di scintille attorno al punto di impatto.
-+    for (int i = 0; i < 6; i++) {
-+        const float ang = i * (6.2831853f / 6.0f);
-+        Vec3f ring = { hit.x + 18.0f * std::cos(ang), hit.y + 10.0f * std::sin(ang), hit.z + 18.0f * std::sin(ang) };
-+        HP_SpawnHitSparkles(play, &ring);
-+    }
-+    HPFx_ImpactShake(play, 2, 6);
-+    // Suono: colpo secco di spada + rimbalzo dello scudo + eco metallico.
-+    Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
++    HPFx_ImpactShake(play, 1, 4);
++    // Un solo suono secco e riconoscibile: il "ting" dello scudo, un po' piu' acuto del normale.
++    static f32 sParryFreq = 1.12f;
++    Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REFLECT_SW, &player->actor.projectedPos, 4, &sParryFreq,
 +                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
-+    Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REFLECT_SW, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
-+                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
-+    Audio_PlaySfxGeneral(NA_SE_IT_HAMMER_HIT, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
-+                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
-+    sFlashUntil = ImGui::GetTime() + 0.12; // breve lampo bianco
 +    sParryFxTime = ImGui::GetTime();
 +    sParryFxPos = hit;
 +
@@ -2366,6 +2331,36 @@ index 00000000..5b74e98a
 +    return 1;
 +}
 +
++// Stamina per l'HUD originale (disegnata in z_parameter). 0 = non disegnare.
++extern "C" s32 HPCombat_VanillaStamina(f32* frac, f32* lag, u8* rgb, f32* blink) {
++    if (!StaminaOn() || HudHearts() || gPlayState == nullptr || gPlayState->pauseCtx.state != 0) {
++        return 0;
++    }
++    static double sLast = 0.0;
++    static float sLag = 1.0f;
++    const double now = ImGui::GetTime();
++    const float dt = static_cast<float>(std::clamp(now - sLast, 0.0, 0.1));
++    sLast = now;
++    const float f = std::clamp(sStamina / 100.0f, 0.0f, 1.0f);
++    sLag = f >= sLag ? f : std::max(f, sLag - dt * 0.6f);
++    *frac = f;
++    *lag = sLag;
++    *blink = 1.0f;
++    ImU32 c;
++    if (sExhausted) {
++        *blink = 0.55f + 0.45f * std::sin(static_cast<float>(now) * 12.0f);
++        c = Colorblind() ? IM_COL32(255, 255, 255, 255) : IM_COL32(235, 30, 10, 255);
++    } else if (f < 0.35f) {
++        c = IM_COL32(255, 120, 0, 255);
++    } else {
++        c = IM_COL32(255, 186, 0, 255);
++    }
++    rgb[0] = (c >> IM_COL32_R_SHIFT) & 0xFF;
++    rgb[1] = (c >> IM_COL32_G_SHIFT) & 0xFF;
++    rgb[2] = (c >> IM_COL32_B_SHIFT) & 0xFF;
++    return 1;
++}
++
 +extern "C" s32 HPCombat_VanillaStaminaGap(void) {
 +    return (StaminaOn() && !HudHearts()) ? 12 : 0;
 +}
@@ -2462,10 +2457,10 @@ index 00000000..5b74e98a
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..e59b0406
+index 00000000..943e64ac
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,64 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -2502,6 +2497,8 @@ index 00000000..e59b0406
 +s32 HPCombat_ModernEnemyBars(void);
 +// Spazio (unita' N64) di cui scende la barra della magia originale per far posto alla stamina.
 +s32 HPCombat_VanillaStaminaGap(void);
++// Stamina dell'HUD originale: frazione, parte appena spesa, colore e lampeggio. 0 = non disegnare.
++s32 HPCombat_VanillaStamina(f32* frac, f32* lag, u8* rgb, f32* blink);
 +// Minimappa: posizione di Link e dell'ingresso (coordinate dell'HUD N64, origine al centro, y in alto).
 +s32 HPMap_ModernMarker(void);
 +void HPMap_ReportLink(PlayState* play, f32 x, f32 y, s16 yaw, s16 mapWidth, s32 mirrored);
@@ -5979,7 +5976,7 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..068bb8fe
+index 00000000..081cc394
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 @@ -0,0 +1,259 @@
@@ -6056,7 +6053,7 @@ index 00000000..068bb8fe
 +        { "Rupees and Keys", { "Rupie e chiavi", "Moderno: gemma delle rupie (colore del borsellino) e chiavi del dungeon in basso a sinistra." } },
 +        { "Item Buttons", { "Tasti e oggetti", "Moderno: tasti B e C rotondi con le icone degli oggetti e le munizioni.\nSull'iPad seguono la disposizione dei tasti touch. A e C-Su (Navi) restano originali." } },
 +        { "Modern Menu Theme", { "Tema moderno dei menu", "Colori scuri moderni, angoli arrotondati e più spazio nei menu." } },
-+        { "Perfect Parry Banner", { "Scritta parata perfetta", "Mostra PARATA PERFETTA in grande quando pari alla perfezione\n(l'anello di luce sul punto del colpo c'è sempre)." } },
++        { "Perfect Parry Banner", { "Scritta parata perfetta", "Mostra una piccola scritta \"Parata\" sopra il punto del colpo quando pari alla perfezione\n(il piccolo lampo e il suono dello scudo ci sono sempre)." } },
 +        { "Navi Hint on Request", { "Consiglio di Navi su richiesta", "Premi il tasto di Navi (C-Su, oppure L se \"Rispondi a Navi con L\" è attivo)\nper sentire il consiglio di Navi per dove ti trovi, quando vuoi,\nsenza aspettare che lampeggi. È il suggerimento del gioco, senza spoiler\noltre a quello che Navi dice normalmente. Funziona più volte." } },
 +        { "Navi Stays Quiet Until Asked", { "Navi tace finché non la chiami", "Navi non lampeggia più da sola per offrire un consiglio.\nIl suo aiuto arriva solo quando lo chiedi.\nMeglio insieme a \"Consiglio di Navi su richiesta\"." } },
 +        { "Boss Rematches (experimental)", { "Rivincite coi boss (sperimentale)", "Rivivi un boss che hai già sconfitto, da questo menu. Compaiono solo i boss battuti,\nsolo per l'età attuale di Link. Ogni vittoria rende più difficile la rivincita successiva (più danni subiti,\npoi il boss diventa più veloce) e dà rupie più il pieno di cuori, magia e munizioni.\nDurante una rivincita non viene scritto nulla nel salvataggio e la partita viene ripristinata dopo.\nSe perdi, continui da dove avevi iniziato la rivincita." } },
@@ -6572,7 +6569,7 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..6544c449
+index 00000000..f64f9f9e
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
 @@ -0,0 +1,659 @@
@@ -6680,7 +6677,7 @@ index 00000000..6544c449
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Dark modern colors, rounded corners and more spacing in the menus."));
 +    AddWidget(path, "Perfect Parry Banner", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPHud.ParryBanner"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Shows PERFECT PARRY in big letters when you parry perfectly\n(the ring of light at the hit point is always shown)."));
++        .Options(CheckboxOptions().DefaultValue(false).Tooltip("Shows a small \"Parry\" above the hit point when you parry perfectly\n(the small flash and the shield sound are always there)."));
 +    AddWidget(path, "HUD Size: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
 +        .CVar(CVAR_ENHANCEMENT("HPHud.Scale"))
 +        .Options(FloatSliderOptions().Min(0.6f).Max(1.8f).DefaultValue(1.0f).Format("%.2f").Tooltip(
@@ -7709,7 +7706,7 @@ index 88c2343c..369de726 100644
                  }
  
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
-index c4661b4d..74055f29 100644
+index c4661b4d..d72ed4e3 100644
 --- a/soh/src/code/z_parameter.c
 +++ b/soh/src/code/z_parameter.c
 @@ -9,6 +9,7 @@
@@ -7739,16 +7736,90 @@ index c4661b4d..74055f29 100644
  extern MessageTableEntry* sNesMessageEntryTablePtr;
  extern MessageTableEntry* sGerMessageEntryTablePtr;
  extern MessageTableEntry* sFraMessageEntryTablePtr;
-@@ -3556,6 +3563,8 @@ void Interface_DrawMagicBar(PlayState* play) {
+@@ -3454,6 +3461,72 @@ void Interface_DrawLineupTick(PlayState* play) {
+     CLOSE_DISPS(play->state.gfxCtx);
+ }
+ 
++// HarkinianPad: stamina bar of the original HUD, built like the magic meter (same frame textures and
++// the same anchoring/margins), in the place of the magic meter, which moves down below it.
++static void HPInterface_DrawStaminaMeter(PlayState* play, s16 x, s16 y) {
++    f32 frac;
++    f32 lag;
++    f32 blink;
++    u8 rgb[3];
++    if (x < -1000 || !HPCombat_VanillaStamina(&frac, &lag, rgb, &blink)) {
++        return;
++    }
++    InterfaceContext* interfaceCtx = &play->interfaceCtx;
++    const u8 alpha = interfaceCtx->healthAlpha;
++    if (alpha == 0) {
++        return;
++    }
++    const s16 len = 48;                 // inner length (N64 units)
++    const s16 h = 10;                   // frame height (the magic meter is 16)
++    const u16 dt = (16 << 10) / h;      // squeeze the 16-row frame texture into h rows
++    const u16 fillDt = (7 << 10) / 4;   // fill: the 7 coloured rows of the texture into 4 rows
++
++    OPEN_DISPS(play->state.gfxCtx);
++
++    Gfx_SetupDL_39Overlay(play->state.gfxCtx);
++    gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255, alpha);
++    gDPSetEnvColor(OVERLAY_DISP++, 100, 50, 50, 255);
++    OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gMagicMeterEndTex, 8, 16, x, y, 8, h, 1 << 10, dt);
++    OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gMagicMeterMidTex, 24, 16, x + 8, y, len, h, 1 << 10, dt);
++    gDPLoadTextureBlock(OVERLAY_DISP++, gMagicMeterEndTex, G_IM_FMT_IA, G_IM_SIZ_8b, 8, 16, 0,
++                        G_TX_MIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, 3, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOLOD);
++    gSPWideTextureRectangle(OVERLAY_DISP++, (x + len + 8) << 2, y << 2, (x + len + 16) << 2, (y + h) << 2,
++                            G_TX_RENDERTILE, 256, 0, 1 << 10, dt);
++
++    gDPPipeSync(OVERLAY_DISP++);
++    gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, 0, 0, 0, PRIMITIVE, PRIMITIVE,
++                      ENVIRONMENT, TEXEL0, ENVIRONMENT, 0, 0, 0, PRIMITIVE);
++    gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 255);
++    gDPLoadMultiBlock_4b(OVERLAY_DISP++, gMagicMeterFillTex, 0, G_TX_RENDERTILE, G_IM_FMT_I, 16, 16, 0,
++                         G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOMASK, G_TX_NOLOD,
++                         G_TX_NOLOD);
++    const s16 fx0 = x + 8;
++    const s16 fLag = (s16)(len * lag + 0.5f);
++    const s16 fNow = (s16)(len * frac + 0.5f);
++    if (fLag > fNow) {
++        // what was just spent: pale gold, it drains after a moment
++        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 236, 150, (u8)(alpha * 0.8f));
++        gSPWideTextureRectangle(OVERLAY_DISP++, (fx0 + fNow) << 2, (y + 2) << 2, (fx0 + fLag) << 2, (y + 6) << 2,
++                                G_TX_RENDERTILE, 0, 0, 1 << 10, fillDt);
++        gDPPipeSync(OVERLAY_DISP++);
++    }
++    if (fNow > 0) {
++        gDPSetPrimColor(OVERLAY_DISP++, 0, 0, rgb[0], rgb[1], rgb[2], (u8)(alpha * blink));
++        gSPWideTextureRectangle(OVERLAY_DISP++, fx0 << 2, (y + 2) << 2, (fx0 + fNow) << 2, (y + 6) << 2,
++                                G_TX_RENDERTILE, 0, 0, 1 << 10, fillDt);
++    }
++
++    CLOSE_DISPS(play->state.gfxCtx);
++}
++
++// Same place as the magic meter when the magic meter is not drawn (no magic yet, or hidden HUD parts).
++static void HPInterface_DrawStaminaMeterDefault(PlayState* play) {
++    const s16 y = ((gSaveContext.healthCapacity - 1) / 0x10 >= CVarGetInteger(CVAR_COSMETIC("HUD.Hearts.LineLength"), 10))
++                      ? R_MAGIC_BAR_LARGE_Y
++                      : R_MAGIC_BAR_SMALL_Y;
++    HPInterface_DrawStaminaMeter(play, OTRGetRectDimensionFromLeftEdge(R_MAGIC_BAR_X), y);
++}
++
+ void Interface_DrawMagicBar(PlayState* play) {
+     InterfaceContext* interfaceCtx = &play->interfaceCtx;
+     s16 magicDrop = R_MAGIC_BAR_LARGE_Y - R_MAGIC_BAR_SMALL_Y + 2;
+@@ -3556,6 +3629,9 @@ void Interface_DrawMagicBar(PlayState* play) {
              PosX_MidEnd = PosX_MidEnd_original;
              rMagicFillX = rMagicFillX_original;
          }
 +        // HarkinianPad: la barra della stamina va tra i cuori e la magia.
++        HPInterface_DrawStaminaMeter(play, PosX_Start, magicBarY);
 +        magicBarY += HPCombat_VanillaStaminaGap();
  
          Gfx_SetupDL_39Overlay(play->state.gfxCtx);
  
-@@ -4216,7 +4225,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4216,7 +4292,7 @@ void Interface_DrawItemButtons(PlayState* play) {
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, bButtonColor.r, bButtonColor.g, bButtonColor.b,
@@ -7757,7 +7828,7 @@ index c4661b4d..74055f29 100644
      gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 255);
  
      OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gButtonBackgroundTex, BBtn_Size, BBtn_Size, PosX_BtnB, PosY_BtnB,
-@@ -4225,7 +4234,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4225,7 +4301,7 @@ void Interface_DrawItemButtons(PlayState* play) {
      // C-Left Button Color & Texture
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -7766,7 +7837,7 @@ index c4661b4d..74055f29 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Left_BTN_Pos[0] << 2, C_Left_BTN_Pos[1] << 2,
                              (C_Left_BTN_Pos[0] + CLeftDrawSize) << 2,
                              (C_Left_BTN_Pos[1] + CLeftDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4233,7 +4242,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4233,7 +4309,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Down Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cDownButtonColor.r, cDownButtonColor.g, cDownButtonColor.b,
@@ -7775,7 +7846,7 @@ index c4661b4d..74055f29 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Down_BTN_Pos[0] << 2, C_Down_BTN_Pos[1] << 2,
                              (C_Down_BTN_Pos[0] + CDownDrawSize) << 2,
                              (C_Down_BTN_Pos[1] + CDownDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4241,7 +4250,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4241,7 +4317,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Right Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cRightButtonColor.r, cRightButtonColor.g, cRightButtonColor.b,
@@ -7784,7 +7855,7 @@ index c4661b4d..74055f29 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Right_BTN_Pos[0] << 2, C_Right_BTN_Pos[1] << 2,
                              (C_Right_BTN_Pos[0] + CRightDrawSize) << 2,
                              (C_Right_BTN_Pos[1] + CRightDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4475,13 +4484,13 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4475,13 +4551,13 @@ void Interface_DrawItemButtons(PlayState* play) {
  
              if (temp == 1) {
                  gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -7801,7 +7872,7 @@ index c4661b4d..74055f29 100644
              }
  
              OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gButtonBackgroundTex), 32, 32, ItemIconPos[temp - 1][0],
-@@ -5318,7 +5327,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5318,7 +5394,7 @@ void Interface_Draw(PlayState* play) {
      if (pauseCtx->debugState == 0) {
          Interface_InitVertices(play);
          func_8008A994(interfaceCtx);
@@ -7810,7 +7881,7 @@ index c4661b4d..74055f29 100644
              HealthMeter_Draw(play);
          }
  
-@@ -5430,7 +5439,8 @@ void Interface_Draw(PlayState* play) {
+@@ -5430,7 +5506,8 @@ void Interface_Draw(PlayState* play) {
                      case SCENE_GANONS_TOWER_COLLAPSE_INTERIOR:
                      case SCENE_INSIDE_GANONS_CASTLE_COLLAPSE:
                      case SCENE_TREASURE_BOX_SHOP:
@@ -7820,16 +7891,22 @@ index c4661b4d..74055f29 100644
                              s16 X_Margins_SKC;
                              s16 Y_Margins_SKC;
                              if (CVarGetInteger(CVAR_COSMETIC("HUD.SmallKey.UseMargins"), 0) != 0) {
-@@ -5561,7 +5571,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5561,8 +5638,13 @@ void Interface_Draw(PlayState* play) {
              Interface_DrawLineupTick(play);
          }
  
 -        if (fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) {
 +        if ((fullUi || gSaveContext.magicState > MAGIC_STATE_IDLE) && !HPHud_ModernMagic()) {
              Interface_DrawMagicBar(play);
++            if (gSaveContext.magicLevel == 0) {
++                HPInterface_DrawStaminaMeterDefault(play);
++            }
++        } else {
++            HPInterface_DrawStaminaMeterDefault(play);
          }
  
-@@ -5579,7 +5589,8 @@ void Interface_Draw(PlayState* play) {
+         Minimap_Draw(play);
+@@ -5579,7 +5661,8 @@ void Interface_Draw(PlayState* play) {
              }
  
              // Render enemy health bar after Z-target to leverage set variables
@@ -7839,7 +7916,7 @@ index c4661b4d..74055f29 100644
                  Interface_DrawEnemyHealthBar(&play->actorCtx.targetCtx, play);
              }
          }
-@@ -5592,7 +5603,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5592,7 +5675,7 @@ void Interface_Draw(PlayState* play) {
  
          gDPPipeSync(OVERLAY_DISP++);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7848,7 +7925,7 @@ index c4661b4d..74055f29 100644
          gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATERGBA_PRIM, G_CC_MODULATERGBA_PRIM);
  
          if (!(interfaceCtx->unk_1FA)) {
-@@ -5612,7 +5623,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5612,7 +5695,7 @@ void Interface_Draw(PlayState* play) {
                      gDPPipeSync(OVERLAY_DISP++);
                      gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
                                        0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
@@ -7857,7 +7934,7 @@ index c4661b4d..74055f29 100644
                  }
              }
          } else {
-@@ -5696,13 +5707,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5696,13 +5779,13 @@ void Interface_Draw(PlayState* play) {
          // C-Left Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[1] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7873,7 +7950,7 @@ index c4661b4d..74055f29 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5710,13 +5721,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5710,13 +5793,13 @@ void Interface_Draw(PlayState* play) {
          // C-Down Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[2] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7889,7 +7966,7 @@ index c4661b4d..74055f29 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5724,13 +5735,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5724,13 +5807,13 @@ void Interface_Draw(PlayState* play) {
          // C-Right Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[3] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7905,7 +7982,7 @@ index c4661b4d..74055f29 100644
          }
  
          if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
-@@ -5905,7 +5916,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5905,7 +5988,7 @@ void Interface_Draw(PlayState* play) {
          gSPClearGeometryMode(OVERLAY_DISP++, G_CULL_BOTH);
          gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, aButtonColor.r, aButtonColor.g, aButtonColor.b,
@@ -7914,7 +7991,7 @@ index c4661b4d..74055f29 100644
          if (fullUi) {
              Interface_DrawActionButton(play, PosX_BtnA, PosY_BtnA);
          }
-@@ -5914,7 +5925,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5914,7 +5997,7 @@ void Interface_Draw(PlayState* play) {
          gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,
                            PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7923,7 +8000,7 @@ index c4661b4d..74055f29 100644
          gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 0);
          Matrix_Translate(-138.0f + rAIconX, rAIconY, WREG(46 + languageOffset) / 10.0f, MTXMODE_NEW);
          Matrix_Scale(nativeHudButtonScale, nativeHudButtonScale, nativeHudButtonScale, MTXMODE_APPLY);
-@@ -6017,7 +6028,7 @@ void Interface_Draw(PlayState* play) {
+@@ -6017,7 +6100,7 @@ void Interface_Draw(PlayState* play) {
                              CarrotsPosX = -9999;
                          }
                      }

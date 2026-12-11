@@ -232,3 +232,19 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Ora su iOS la finestra chiede l'alta risoluzione (opzione `gEnhancements.HPGfx.NativeRes`, attiva di
   default): gioco e interfaccia disegnati ai pixel veri dello schermo, come su Mac Retina.
 - Barra magia piu' piccola (1.6 px per unita' invece di 2.2) e stamina piu' sottile.
+
+## Grana delle texture: mipmap (causa trovata dallo screenshot)
+
+- Analisi dello screenshot iPad: i bordi dei poligoni hanno gradini di 1 pixel, quindi la scena ora e'
+  a risoluzione piena. La grana veniva dalle texture: il renderer Metal le caricava senza mipmap, cosi'
+  pavimenti e muri lontani leggevano pochi texel a caso per pixel (grana che sfarfalla).
+- Ora (`gEnhancements.HPGfx.Mipmaps`, attivo): catena di mipmap generata al caricamento
+  (`hp_gfx_mips.h`, colore pesato per l'alpha, copertura delle texture ritagliate mantenuta cosi' erba e
+  recinzioni non spariscono), filtro trilineare + anisotropico 8x da lontano; da vicino resta il filtro
+  a 3 punti del N64 (lo shader lo usa solo quando la texture e' ingrandita). Test shader nuovo
+  `hp_threepoint_lod.metal` compilato da Codemagic.
+- Stamina con l'HUD originale: ora la disegna il gioco stesso accanto alla barra della magia (stesse
+  texture, stessi margini e aggancio ai bordi): prima era calcolata a mano e risultava spostata.
+- Parata perfetta: niente scritta grande ne' lampo a tutto schermo. Piccolo lampo a croce e anello sul
+  punto del colpo, un solo suono (il "ting" dello scudo un po' piu' acuto). Scritta piccola "Parata"
+  facoltativa (spenta di default).
