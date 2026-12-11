@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..807b426a
+index 00000000..2879876e
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2446 @@
+@@ -0,0 +1,2422 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -908,11 +908,16 @@ index 00000000..807b426a
 +ImTextureID BarShade() {
 +    return HPHudTex_Get(gMagicMeterFillTex, IM_COL32(255, 255, 255, 255), IM_COL32(0, 0, 0, 255), false).id;
 +}
-+constexpr ImU32 kBronze = IM_COL32(176, 148, 96, 255); // cornici stile Dark Souls / Sekiro
 +ImU32 WithAlpha(ImU32 c, float a);
 +void OotBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 top, ImU32 bottom, float alpha, float scale,
 +            ImU32 rim = kCream);
 +float sStaminaHudLag = 1.0f;
++struct MeterFill {
++    float u0, u1; // da/a in unita' N64 dentro la barra
++    ImU32 col;    // colore (alpha compreso)
++};
++bool GameMeter(ImDrawList* dl, float x0, float y, float u, float cap, float alpha, const MeterFill* fills, int n);
++ImU32 Darker(ImU32 c, float k);
 +
 +// Font dell'HUD: uno grande (56 px) rimpicciolito resta nitido; quello del menu ingrandito era sgranato.
 +ImFont* HudFont() {
@@ -1045,8 +1050,7 @@ index 00000000..807b426a
 +        if (!WorldToScreen(play, top, vp, &c)) {
 +            continue;
 +        }
-+        const float al = b.alpha;
-+        // Stile Dark Souls: barra sottile e squadrata, rosso scuro, cornice bronzo scuro, niente nome.
++        // Barra sottile con la cornice chiara della magia originale, niente nome.
 +        const float w = (isTarget ? 96.0f : 76.0f) * scale;
 +        const float hh = (isTarget ? 3.5f : 3.0f) * scale;
 +        const float x0 = c.x - w * 0.5f;
@@ -1120,91 +1124,43 @@ index 00000000..807b426a
 +    const float al = sPostureHud.alpha;
 +    auto A = [&](int v) { return static_cast<int>(std::clamp(v * al, 0.0f, 255.0f)); };
 +
++    // Barra centrata in basso con la cornice originale della magia; si riempie dal centro verso i lati
++    // (giallo -> arancio -> rosso); quando la guardia si rompe lampeggia e fa un lampo.
 +    const float W = std::min(vp->Size.x * 0.34f, 440.0f * scale);
-+    const float h = 7.0f * scale;
++    const float u = 1.05f * scale;
++    const float cap = std::max(W / u - 16.0f, 16.0f);
 +    const float cx = vp->Pos.x + vp->Size.x * 0.5f;
-+    const float cy = vp->Pos.y + vp->Size.y - 26.0f * scale;
-+    const float x0 = cx - W * 0.5f, x1 = cx + W * 0.5f;
-+    const float y0 = cy - h * 0.5f, y1 = cy + h * 0.5f;
-+    const float o = std::max(1.0f, 1.3f * scale);
-+
-+    // Piastra: rettangolo con le punte affusolate (esagono allungato), bordo nero + filo bronzo.
-+    const float tip = 14.0f * scale;
-+    auto Plate = [&](float grow, ImU32 col) {
-+        ImVec2 pts[6] = { ImVec2(x0 - grow, y0 - grow), ImVec2(x1 + grow, y0 - grow), ImVec2(x1 + tip + grow * 1.6f, cy),
-+                          ImVec2(x1 + grow, y1 + grow), ImVec2(x0 - grow, y1 + grow), ImVec2(x0 - tip - grow * 1.6f, cy) };
-+        dl->AddConvexPolyFilled(pts, 6, col);
-+    };
-+    Plate(o + 2.5f * scale, IM_COL32(0, 0, 0, A(70)));
-+    Plate(o + 1.5f * scale, IM_COL32(0, 0, 0, A(235)));
-+    Plate(1.5f * scale, WithAlpha(kBronze, al * 0.95f)); // filo bronzo, come le barre stile Dark Souls
-+    Plate(0.0f, IM_COL32(16, 13, 12, A(240)));
-+
-+    // Riempimento dal centro.
-+    const float half = (W * 0.5f) * f;
-+    if (f > 0.001f) {
-+        ImU32 inner, outer;
-+        if (broken) {
-+            const float blink = 0.55f + 0.45f * std::sin(static_cast<float>(now) * 16.0f);
-+            inner = BrokenColor(A(static_cast<int>(255 * blink)));
-+            outer = inner;
-+        } else {
-+            inner = PostureColor(f * 0.6f, A(250));
-+            outer = PostureColor(std::min(1.0f, f * 1.1f), A(250));
-+        }
-+        const float mid = y0 + h * 0.55f;
-+        dl->AddRectFilledMultiColor(ImVec2(cx - half, y0), ImVec2(cx, y1), outer, inner, inner, outer);
-+        dl->AddRectFilledMultiColor(ImVec2(cx, y0), ImVec2(cx + half, y1), inner, outer, outer, inner);
-+        dl->AddRectFilled(ImVec2(cx - half, mid), ImVec2(cx + half, y1), IM_COL32(90, 20, 0, A(70)));
-+        dl->AddLine(ImVec2(cx - half, y0 + scale), ImVec2(cx + half, y0 + scale), IM_COL32(255, 250, 220, A(110)),
-+                    std::max(1.0f, scale));
-+        // bordi del riempimento luminosi, con un alone quando e' quasi piena
-+        const float glow = f > 0.7f ? (f - 0.7f) / 0.3f * (0.7f + 0.3f * std::sin(static_cast<float>(now) * 9.0f)) : 0.0f;
-+        for (float ex : { cx - half, cx + half }) {
-+            dl->AddRectFilled(ImVec2(ex - 1.2f * scale, y0 - 1.0f * scale), ImVec2(ex + 1.2f * scale, y1 + 1.0f * scale),
-+                              IM_COL32(255, 248, 225, A(230)));
-+            if (glow > 0.0f) {
-+                dl->AddCircleFilled(ImVec2(ex, cy), 8.0f * scale, IM_COL32(255, 120, 40, A(static_cast<int>(90 * glow))), 20);
-+            }
++    const float x0 = cx - (cap + 16.0f) * u * 0.5f;
++    const float y0 = vp->Pos.y + vp->Size.y - 34.0f * scale;
++    const float c = cap * 0.5f, half = c * f;
++    ImU32 col;
++    if (broken) {
++        col = WithAlpha(BrokenColor(255), 0.55f + 0.45f * std::sin(static_cast<float>(now) * 16.0f));
++    } else {
++        col = PostureColor(f, 255);
++    }
++    const MeterFill fill = { c - half, c + half, col };
++    if (!GameMeter(dl, x0, y0, u, cap, al, &fill, f > 0.001f ? 1 : 0)) {
++        HPDraw_HealthBar(dl, ImVec2(x0 + 8.0f * u, y0 + 3.0f * u), ImVec2(x0 + (8.0f + cap) * u, y0 + 10.0f * u), 1.0f, 1.0f,
++                         IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0), al, scale, false, false);
++        if (f > 0.001f) {
++            dl->AddRectFilled(ImVec2(x0 + (8.0f + c - half) * u, y0 + 3.0f * u), ImVec2(x0 + (8.0f + c + half) * u, y0 + 10.0f * u),
++                              WithAlpha(col, al));
 +        }
 +    }
++    // Segno sottile al centro, come riferimento.
++    const float midX = std::round(x0 + (8.0f + c) * u);
++    dl->AddRectFilled(ImVec2(midX - std::max(1.0f, 0.5f * scale), y0 + 2.0f * u), ImVec2(midX + std::max(1.0f, 0.5f * scale), y0 + 11.0f * u),
++                      IM_COL32(255, 250, 230, A(150)));
 +
-+    // Punte decorative alle estremita' (piccoli rombi bronzo con il bordo nero).
-+    for (float sx : { x0 - tip - 6.0f * scale, x1 + tip + 6.0f * scale }) {
-+        const float r = 4.5f * scale;
-+        const ImVec2 q0(sx, cy - r), q1(sx + r, cy), q2(sx, cy + r), q3(sx - r, cy);
-+        dl->AddQuadFilled(ImVec2(sx, cy - r - o), ImVec2(sx + r + o, cy), ImVec2(sx, cy + r + o), ImVec2(sx - r - o, cy),
-+                          IM_COL32(0, 0, 0, A(235)));
-+        dl->AddQuadFilled(q0, q1, q2, q3, WithAlpha(kBronze, al));
-+    }
-+
-+    // Gioiello centrale: rombo verticale con il bordo bronzo; si accende quando la postura e' alta.
-+    {
-+        const float rw = 9.0f * scale, rh = 13.0f * scale;
-+        const ImVec2 g0(cx, cy - rh), g1(cx + rw, cy), g2(cx, cy + rh), g3(cx - rw, cy);
-+        dl->AddQuadFilled(ImVec2(cx, cy - rh - o * 1.8f), ImVec2(cx + rw + o * 1.8f, cy), ImVec2(cx, cy + rh + o * 1.8f),
-+                          ImVec2(cx - rw - o * 1.8f, cy), IM_COL32(0, 0, 0, A(240)));
-+        dl->AddQuadFilled(g0, g1, g2, g3, WithAlpha(kBronze, al));
-+        const float k = 0.62f;
-+        const ImVec2 i0(cx, cy - rh * k), i1(cx + rw * k, cy), i2(cx, cy + rh * k), i3(cx - rw * k, cy);
-+        ImU32 gem = IM_COL32(30, 22, 20, A(255));
-+        if (broken) {
-+            gem = BrokenColor(A(255));
-+        } else if (f > 0.5f) {
-+            gem = PostureColor(f, A(static_cast<int>(120 + 135 * (f - 0.5f) * 2.0f)));
-+        }
-+        dl->AddQuadFilled(i0, i1, i2, i3, gem);
-+        dl->AddLine(ImVec2(cx - rw * 0.25f, cy - rh * 0.35f), ImVec2(cx, cy - rh * 0.55f), IM_COL32(255, 255, 255, A(120)),
-+                    std::max(1.0f, scale));
-+    }
-+
-+    // Postura rotta: lampo bianco-arancio che si allarga dal centro.
++    // Postura rotta: lampo che si allarga dal centro.
 +    const double since = now - sPostureHud.brokeAt;
 +    if (since >= 0.0 && since < 0.45) {
 +        const float t = static_cast<float>(since / 0.45);
-+        const float ww = W * (0.5f + 0.7f * t);
-+        dl->AddRectFilled(ImVec2(cx - ww * 0.5f, cy - h * (1.0f + 2.0f * t)), ImVec2(cx + ww * 0.5f, cy + h * (1.0f + 2.0f * t)),
-+                          IM_COL32(255, 200, 120, A(static_cast<int>(170 * (1.0f - t)))), h);
++        const float ww = cap * u * (0.4f + 0.7f * t);
++        const float cy = y0 + 6.5f * u, hh = 3.5f * u * (1.0f + 1.5f * t);
++        dl->AddRectFilled(ImVec2(cx - ww * 0.5f, cy - hh), ImVec2(cx + ww * 0.5f, cy + hh),
++                          IM_COL32(255, 220, 140, A(static_cast<int>(160 * (1.0f - t)))), hh);
 +    }
 +}
 +
@@ -1260,21 +1216,27 @@ index 00000000..807b426a
 +    if (now - sStaminaDenied < 0.4) {
 +        x0 += std::sin(static_cast<float>(now) * 60.0f) * 3.0f * scale;
 +    }
-+    ImU32 top, bot;
-+    float al = alpha;
++    // Colori pieni (niente pastello): oro, arancio quando e' bassa, rossa lampeggiante quando e' vuota.
++    ImU32 col;
++    float blink = 1.0f;
 +    if (sExhausted) {
-+        al *= 0.6f + 0.4f * std::sin(static_cast<float>(now) * 12.0f);
-+        top = Colorblind() ? IM_COL32(255, 255, 255, 255) : IM_COL32(240, 80, 60, 255);
-+        bot = Colorblind() ? IM_COL32(190, 190, 190, 255) : IM_COL32(176, 40, 34, 255);
++        blink = 0.55f + 0.45f * std::sin(static_cast<float>(now) * 12.0f);
++        col = Colorblind() ? IM_COL32(255, 255, 255, 255) : IM_COL32(235, 30, 10, 255);
 +    } else if (frac < 0.35f) {
-+        top = IM_COL32(255, 160, 60, 255);
-+        bot = IM_COL32(214, 104, 26, 255);
++        col = IM_COL32(255, 120, 0, 255);
 +    } else {
-+        top = IM_COL32(252, 214, 84, 255);
-+        bot = IM_COL32(214, 156, 36, 255);
++        col = IM_COL32(255, 186, 0, 255);
 +    }
-+    OotBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + h), frac, sStaminaHudLag, WithAlpha(top, al / std::max(alpha, 0.01f)),
-+           WithAlpha(bot, al / std::max(alpha, 0.01f)), alpha, scale);
++    // h = altezza del riempimento (7 unita' della barra magia originale): cornice da y-3u a y+13u.
++    const float u = h / 7.0f;
++    const float cap = std::max(w / u - 16.0f, 8.0f);
++    const MeterFill fills[2] = { { cap * frac, cap * sStaminaHudLag, IM_COL32(255, 236, 150, 200) },
++                                 { 0.0f, cap * frac, WithAlpha(col, blink) } };
++    if (GameMeter(dl, x0, y - 3.0f * u, u, cap, alpha, fills, 2)) {
++        return;
++    }
++    OotBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + h), frac, sStaminaHudLag, WithAlpha(col, blink), WithAlpha(Darker(col, 0.7f), blink),
++           alpha, scale);
 +}
 +
 +void DrawStamina(ImDrawList* dl, ImGuiViewport* vp, float scale) {
@@ -1310,8 +1272,8 @@ index 00000000..807b426a
 +    }
 +    const float u = vp->Size.y / 240.0f;
 +    const bool twoRows = (gSaveContext.healthCapacity - 1) / 16 >= 10;
-+    const float n64y = (twoRows ? 42.0f : 34.0f) + 3.0f;
-+    DrawStaminaBar(dl, vp->Pos.x + 20.0f * u, vp->Pos.y + n64y * u, 64.0f * u, 6.0f * u, u * 0.5f,
++    const float n64y = twoRows ? 46.0f : 38.0f; // riempimento alto 4: la cornice va da y-1.7 a y+7.4
++    DrawStaminaBar(dl, vp->Pos.x + 20.0f * u, vp->Pos.y + n64y * u, 64.0f * u, 4.0f * u, u * 0.5f,
 +                   std::clamp(play->interfaceCtx.healthAlpha / 255.0f, 0.0f, 1.0f));
 +}
 +
@@ -1524,6 +1486,43 @@ index 00000000..807b426a
 +                    std::max(1.0f, s * 0.10f));
 +}
 +
++// Barra con la cornice originale della magia (estremita' + pezzo centrale ripetuto) e il riempimento
++// con la sfumatura della texture originale. x0/y = angolo in alto a sinistra della cornice, u = pixel per
++// unita' N64 (cornice alta 16, riempimento da 3 a 10), cap = lunghezza interna. false = texture mancanti.
++bool GameMeter(ImDrawList* dl, float x0, float y, float u, float cap, float alpha, const MeterFill* fills, int n) {
++    const ImU32 frameP = IM_COL32(255, 255, 255, 255);
++    const ImU32 frameE = IM_COL32(100, 50, 50, 255);
++    ImTextureID shade = BarShade();
++    if (shade == 0 || HPHudTex_Get(gMagicMeterEndTex, frameP, frameE).id == 0 ||
++        HPHudTex_Get(gMagicMeterMidTex, frameP, frameE).id == 0) {
++        return false;
++    }
++    x0 = std::round(x0);
++    y = std::round(y);
++    cap = std::max(cap, 1.0f);
++    const float sh = std::max(1.0f, 0.5f * u);
++    const float midX = x0 + 8.0f * u;
++    const float endX = std::round(midX + cap * u);
++    HudImage(dl, gMagicMeterEndTex, frameP, frameE, ImVec2(x0, y), ImVec2(midX, y + 16.0f * u), alpha, sh);
++    for (float o = 0.0f; o < cap; o += 24.0f) { // ripetuto come sul N64, niente stiramento
++        const float seg = std::min(24.0f, cap - o);
++        HudImage(dl, gMagicMeterMidTex, frameP, frameE, ImVec2(midX + o * u, y), ImVec2(midX + (o + seg) * u, y + 16.0f * u),
++                 alpha, sh, true, ImVec2(0, 0), ImVec2(seg / 24.0f, 1));
++    }
++    HudImage(dl, gMagicMeterEndTex, frameP, frameE, ImVec2(endX, y), ImVec2(endX + 8.0f * u, y + 16.0f * u), alpha, sh, true,
++             ImVec2(1, 0), ImVec2(0, 1));
++    const float fy0 = y + 3.0f * u, fy1 = y + 10.0f * u;
++    for (int i = 0; i < n; i++) {
++        const float a = std::clamp(fills[i].u0, 0.0f, cap), b = std::clamp(fills[i].u1, 0.0f, cap);
++        if (b - a <= 0.01f) {
++            continue;
++        }
++        dl->AddImage(shade, ImVec2(midX + a * u, fy0), ImVec2(midX + b * u, fy1), ImVec2(0.25f, 0.0f),
++                     ImVec2(0.75f, 7.0f / 16.0f), WithAlpha(fills[i].col, alpha));
++    }
++    return true;
++}
++
 +void DrawHeart(ImDrawList* dl, ImVec2 c, float s, float fill, bool dd, float alpha) {
 +    if (DrawHeartTex(dl, c, s, fill, dd, alpha)) {
 +        return;
@@ -1602,39 +1601,15 @@ index 00000000..807b426a
 +    // Colori di z_parameter (verde 0,200,0 e giallo 250,250,0 per la parte che si sta consumando).
 +    const ImU32 green = IM_COL32(0, 200, 0, 255);
 +    const ImU32 yellow = IM_COL32(250, 250, 0, 255);
-+    const ImU32 frameP = IM_COL32(255, 255, 255, 255);
-+    const ImU32 frameE = IM_COL32(100, 50, 50, 255);
-+    const ImU32 black = IM_COL32(0, 0, 0, 255);
-+    const float sh = std::max(1.0f, 1.1f * scale);
-+    const float midX = x0 + 8.0f * u;
-+    const float endX = midX + cap * u;
-+    bool ok = HudImage(dl, gMagicMeterEndTex, frameP, frameE, ImVec2(x0, y), ImVec2(midX, y + 16.0f * u), alpha, sh);
-+    if (ok) {
-+        // Pezzo centrale ripetuto ogni 24 unita' come sul N64 (niente stiramento).
-+        for (float o = 0.0f; o < cap; o += 24.0f) {
-+            const float seg = std::min(24.0f, cap - o);
-+            ok &= HudImage(dl, gMagicMeterMidTex, frameP, frameE, ImVec2(midX + o * u, y),
-+                           ImVec2(midX + (o + seg) * u, y + 16.0f * u), alpha, sh, true, ImVec2(0, 0),
-+                           ImVec2(seg / 24.0f, 1));
-+        }
-+        ok &= HudImage(dl, gMagicMeterEndTex, frameP, frameE, ImVec2(endX, y), ImVec2(endX + 8.0f * u, y + 16.0f * u), alpha,
-+                       sh, true, ImVec2(1, 0), ImVec2(0, 1));
++    MeterFill fills[2];
++    int n = 0;
++    if (flash2) {
++        fills[n++] = { 0.0f, static_cast<float>(gSaveContext.magic), yellow };
++        fills[n++] = { 0.0f, static_cast<float>(gSaveContext.magicTarget), green };
++    } else {
++        fills[n++] = { 0.0f, cap * f, green };
 +    }
-+    if (ok) {
-+        // Riempimento: righe 0-6 della texture, da y+3 a y+10 come nell'originale.
-+        const float fy0 = y + 3.0f * u, fy1 = y + 10.0f * u;
-+        auto fill = [&](float units, ImU32 col) {
-+            if (units > 0.0f) {
-+                HudImage(dl, gMagicMeterFillTex, col, black, ImVec2(midX, fy0), ImVec2(midX + units * u, fy1), alpha, 0.0f,
-+                         false, ImVec2(0.25f, 0), ImVec2(0.75f, 7.0f / 16.0f)); // uniforme in orizzontale
-+            }
-+        };
-+        if (flash2) {
-+            fill(static_cast<float>(gSaveContext.magic), yellow);
-+            fill(static_cast<float>(gSaveContext.magicTarget), green);
-+        } else {
-+            fill(cap * f, green);
-+        }
++    if (GameMeter(dl, x0, y, u, cap, alpha, fills, n)) {
 +        return;
 +    }
 +    const float w = cap * u, h = 12.0f * scale;
@@ -1970,8 +1945,9 @@ index 00000000..807b426a
 +    }
 +    y = HudHearts() ? HeartsBottom(vp, scale) + 8.0f * scale : vp->Pos.y + 80.0f * scale;
 +    if (HudHearts() && StaminaOn() && play->pauseCtx.state == 0) {
-+        DrawStaminaBar(dl, vp->Pos.x + 30.0f * scale, y, 120.0f * scale, 9.0f * scale, scale, std::max(ha, 0.0f));
-+        y += 9.0f * scale + 9.0f * scale;
++        const float sh = 8.0f * scale; // riempimento; la cornice sporge 3/7 sopra e 6/7 sotto
++        DrawStaminaBar(dl, vp->Pos.x + 30.0f * scale, y + sh * 3.0f / 7.0f, 120.0f * scale, sh, scale, std::max(ha, 0.0f));
++        y += sh * 16.0f / 7.0f + 4.0f * scale;
 +    }
 +    if (HudMagic() && ma > 0.01f) {
 +        DrawMagic(dl, vp, scale, ma, y);
@@ -2391,7 +2367,7 @@ index 00000000..807b426a
 +}
 +
 +extern "C" s32 HPCombat_VanillaStaminaGap(void) {
-+    return (StaminaOn() && !HudHearts()) ? 10 : 0;
++    return (StaminaOn() && !HudHearts()) ? 12 : 0;
 +}
 +
 +extern "C" s32 HPCombat_ModernEnemyBars(void) {

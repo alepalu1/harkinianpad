@@ -671,10 +671,10 @@ index 21300c8..1fedf67 100644
  bool Metal_IsSupported() {
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
-index 0000000..f758df2
+index 0000000..0cdf7cb
 --- /dev/null
 +++ b/src/fast/backends/hp_gfx_shaders.h
-@@ -0,0 +1,394 @@
+@@ -0,0 +1,400 @@
 +// HarkinianPad graphics enhancements: Metal shader sources.
 +//
 +// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
@@ -922,9 +922,15 @@ index 0000000..f758df2
 +    }
 +
 +    // 7) Tiny dithering: removes the colour banding that tone mapping can show on skies and fog.
++    //    It must be added in gamma space: on an sRGB target the value is still linear here, and the
++    //    same 1/255 step in linear light turns into visible grain in dark scenes.
 +    half3 outc = hpToGamma(saturate(c), p.srcIsSrgb);
 +    float2 px = in.pos.xy;
 +    half dith = half(fract(52.9829189 * fract(dot(px, float2(0.06711056, 0.00583715)))) - 0.5) * half(1.0 / 255.0);
++    if (p.srcIsSrgb) {
++        half3 g = pow(outc, half3(1.0h / 2.2h)) + dith;
++        return half4(pow(saturate(g), half3(2.2h)), 1.0h);
++    }
 +    return half4(saturate(outc + dith), 1.0h);
 +}
 +)MSL";
@@ -1029,10 +1035,10 @@ index 0000000..f758df2
 +        float hpFres = saturate(mix(0.42, 0.05, hpSy) + (1.0 - hpN.z) * 0.8) * 0.55 * min(hpAmt, 1.5);
 +        float3 hpSky = float3(0.82, 0.92, 1.0) * (hpLum * 1.35 + 0.06);
 +        float3 hpCol = mix(hpBase, hpSky, hpFres);
-+        // sun glints (sharp) + broad sheen
++        // sun glints + broad sheen (a very sharp highlight sparkles pixel by pixel = grainy water)
 +        float3 hpH = normalize(float3(0.35, -0.45, 0.82) + float3(0.0, 0.0, 1.0));
 +        float hpNH = saturate(dot(hpN, hpH));
-+        float hpSpec = (pow(hpNH, 260.0) * 2.0 + pow(hpNH, 36.0) * 0.10) * (0.30 + hpLum) * hpAmt;
++        float hpSpec = (pow(hpNH, 96.0) * 0.9 + pow(hpNH, 36.0) * 0.10) * (0.30 + hpLum) * hpAmt;
 +        texel.xyz = clamp(hpCol + hpSpec, 0.0, 1.0);
 +    }
 +)MSL";

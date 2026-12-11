@@ -210,3 +210,15 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   gEffHitMark2Tex, gDust3Tex, gWitheredLeafTex) ingranditi in modo morbido; bagliore, anello, scia e
   fendente restano forme semplici procedurali. Se una texture non si carica si usa il disegno vecchio.
 - Da provare su iPad: aspetto di cuori/magia/rupie, barre nemici, effetti dei colpi.
+
+## Controllo errori, barre stamina/postura, shader
+
+- Stamina e postura rifatte con la cornice originale della barra magia (stesse texture del gioco) e il
+  riempimento con la sfumatura originale. Stamina oro, arancio se bassa, rossa lampeggiante se vuota.
+  Postura centrata in basso, si riempie dal centro (giallo -> rosso), lampeggia quando si rompe.
+  Tolte le forme vettoriali (piastra esagonale, rombi, gioiello).
+- Corretto un errore di tipo (`const ImTextureID` con la macro `void*`) e due avvisi; nessun avviso nei
+  file HarkinianPad, controllo iOS a zero errori.
+- Shader: il dithering finale ora si aggiunge in spazio gamma (su schermo sRGB faceva grana nelle scene
+  scure); riflesso del sole sull'acqua meno puntiforme (sfarfallava pixel per pixel). La compilazione
+  vera delle shader la fa Codemagic con `xcrun metal` prima della build dell'app.

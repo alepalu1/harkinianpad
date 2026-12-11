@@ -41,10 +41,10 @@ jobs:
       IPA_NAME: ShipOfHarkinian.ipa
       EXTRAS_PATCH: extras/harkinianpad-extras.patch
       # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
-      EXTRAS_SHA256: 1a820794aff6a1ef4779b5a4d8caa08ce8b65599ceb40436b0f4bc134c0584ef
+      EXTRAS_SHA256: 83a172f579f3fc173d231e06fec4397dfa9dc99f3795bbcbad456fe7552c0272
       # Patch grafica per libultraship (shader Metal HarkinianPad).
       LUS_PATCH: extras/harkinianpad-lus.patch
-      LUS_SHA256: 3c8b53fed796bb9a88d26c6bfbc792e2ac0f639fedc7311886fdedd977c45819
+      LUS_SHA256: c9a8ee7e09f03cb567970d871bd9dd27183e4856eae162bc37aa8bfedfd562c6
 
     steps:
       - name: Checkout (no credenziali persistenti)
