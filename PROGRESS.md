@@ -346,3 +346,19 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   negativo con l'id personalizzato `0x7E5A` fa volare Navi da Link (come i suoi richiami). Il testo arriva tramite
   il hook `OnOpenText` come `CustomMessage` nel box blu originale (`TEXTBOX_TYPE_BLUE`), con font, suoni e
   impaginazione del gioco. Le lettere accentate che il font non ha (ì, ò) diventano lettere semplici.
+
+## Epona agile (stile Torrent)
+
+CVar `HPEpona.Agile`, **attiva di default** su richiesta. Tasto del salto: `HPEpona.JumpBtn`, di default R.
+Modifiche in `z_en_horse.c`:
+
+- **Sterzo relativo alla camera:** in `EnHorse_UpdateStick` la levetta viene ruotata da direzione su schermo a
+  direzione rispetto al cavallo. Il resto del codice di Epona resta quello originale.
+- **Sterzata quasi lineare:** l'originale è cubica, quindi le piccole correzioni quasi non giravano il cavallo.
+  Ora il limite è 1,8 volte quello originale.
+- **Accelerazione e frenata:** accelera due volte più in fretta e si ferma in fretta quando lasci la levetta.
+- **Niente scatti all'indietro:** tirando indietro non frena più sbandando e non va in retromarcia: curva stretta.
+  Gira sul posto molto più rapida e non aspetta più 8 frame prima di partire.
+- **Salto a comando:** di passo o al trotto il salto basso, al galoppo quello alto. Usa le stesse animazioni,
+  suoni e atterraggi dei salti delle staccionate e rispetta `ENHORSE_CANT_JUMP`. In aria si può correggere un po'
+  la direzione.

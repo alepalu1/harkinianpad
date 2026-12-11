@@ -3131,10 +3131,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..29e14499
+index 00000000..f2354492
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1416 @@
+@@ -0,0 +1,1424 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -4544,6 +4544,14 @@ index 00000000..29e14499
 +    return CLAMP(CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Carrots"), 8), 6, 10);
 +}
 +
++s32 HPFx_EponaAgile(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Agile"), 1) != 0;
++}
++
++s32 HPFx_EponaJumpBtn(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.JumpBtn"), BTN_R);
++}
++
 +// How fast a boost wears off, per game frame. Vanilla is 0.06.
 +f32 HPFx_EponaBoostDecel(void) {
 +    if (!CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0)) {
@@ -4553,10 +4561,10 @@ index 00000000..29e14499
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..8a8bee4a
+index 00000000..6a4c7b2c
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,66 @@
 +#ifndef HARKINIANPAD_HPFX_H
 +#define HARKINIANPAD_HPFX_H
 +
@@ -4609,6 +4617,10 @@ index 00000000..8a8bee4a
 +// Epona: more carrots and a longer sprint ("Epona Boost" settings). Return vanilla values when off.
 +s32 HPFx_EponaMaxBoosts(void);
 +f32 HPFx_EponaBoostDecel(void);
++// Agile Epona (Torrent style): camera-relative steering, quick response, pivots and a jump button.
++s32 HPFx_EponaAgile(void);
++// N64 button mask that makes Epona jump (0 = none).
++s32 HPFx_EponaJumpBtn(void);
 +
 +// Sword trail: textured soft edge, used by z_eff_blure.c.
 +void HPFx_SetupSwordTrail(GraphicsContext* gfxCtx);
@@ -6495,10 +6507,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..a872f655
+index 00000000..a516a4dd
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,270 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -6513,6 +6525,8 @@ index 00000000..a872f655
 +const std::unordered_map<std::string, HPEntry>& Table() {
 +    static const std::unordered_map<std::string, HPEntry> table = {
 +        { "Language", { "Lingua", nullptr } },
++        { "Agile Epona (Torrent Style)", { "Epona agile (stile Torrent)", "Epona si guida come Torrent di Elden Ring:\n- la levetta indica dove vuoi andare sullo schermo (relativa alla camera);\n- la sterzata segue anche le piccole correzioni, curve più strette a tutta levetta;\n- accelera più in fretta e si ferma poco dopo che lasci la levetta;\n- tirando indietro gira su se stessa in curva invece di sbandare o andare in retromarcia;\n- gira sul posto in un attimo;\n- salta quando vuoi con il tasto qui sotto (balzo grande al galoppo),\n  e in aria puoi correggere un po' la direzione." } },
++        { "Epona Jump Button:", { "Tasto salto di Epona:", "Tasto che fa saltare Epona quando sei in sella." } },
 +        { "Smooth Cut-Out Edges (Grass, Leaves, Fences)", { "Bordi lisci per erba, foglie e recinti", "Con l'MSAA attivo anche i bordi netti di erba, foglie, recinti e capelli vengono\nlevigati (alpha to coverage) invece di restare scalini di pixel. Vale per gli shader\ncreati dopo: riavvia il gioco dopo averlo cambiato." } },
 +        { "No Pixel Halos on Transparent Textures", { "Niente aloni di pixel sulle texture trasparenti", "Toglie il bordino scuro o colorato attorno alle texture trasparenti ingrandite\n(alberi, erba, effetti, sprite). Riavvia il gioco dopo averlo cambiato." } },
 +        { "HarkinianPad Extras", { "Extra HarkinianPad", nullptr } },
@@ -7097,10 +7111,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..fecb6d1c
+index 00000000..29c5a94c
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,715 @@
+@@ -0,0 +1,730 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -7277,6 +7291,21 @@ index 00000000..fecb6d1c
 +        .CVar(CVAR_ENHANCEMENT("HPJump.Height"))
 +        .Options(FloatSliderOptions().Min(4.0f).Max(9.0f).DefaultValue(6.5f).Format("%.1f").Tooltip(
 +            "How high Link jumps. 6.5 is a natural hop."));
++    AddWidget(path, "Agile Epona (Torrent Style)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPEpona.Agile"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Epona rides like Torrent in Elden Ring:\n"
++            "- the stick points where you want to go on screen (camera relative);\n"
++            "- steering follows small corrections too, sharper turns at full tilt;\n"
++            "- quicker acceleration, and she stops soon after you let go;\n"
++            "- pointing back swings her round instead of skidding or walking backwards;\n"
++            "- quick pivot on the spot;\n"
++            "- jump whenever you want with the button below (big leap when galloping),\n"
++            "  with a little steering in the air."));
++    AddWidget(path, "Epona Jump Button:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Agile"), 1) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPEpona.JumpBtn"))
++        .Options(BtnSelectorOptions().DefaultValue(BTN_R).Tooltip("Button that makes Epona jump while riding."));
 +    AddWidget(path, "Epona Boost+", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPEpona.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("More carrots for Epona and a longer sprint after each carrot."));
@@ -9664,7 +9693,7 @@ index b0bbb0eb..fcae1e9a 100644
  
  void EnGeldB_SpinAttack(EnGeldB* this, PlayState* play) {
 diff --git a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c b/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
-index 0659cac2..9b45d556 100644
+index 0659cac2..4c3045c5 100644
 --- a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
 +++ b/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
 @@ -12,6 +12,7 @@
@@ -9684,7 +9713,42 @@ index 0659cac2..9b45d556 100644
      this->blinkTimer = this->postDrawFunc = this->boostRegenTime = 0;
      EnHorse_ResetCutscene(this, play);
      EnHorse_ResetRace(this, play);
-@@ -1041,7 +1042,7 @@ void EnHorse_UpdateSpeed(EnHorse* this, PlayState* play, f32 brakeDecel, f32 bra
+@@ -983,6 +984,7 @@ void EnHorse_Frozen(EnHorse* this, PlayState* play) {
+ }
+ 
+ void EnHorse_StickDirection(Vec2f* curStick, f32* stickMag, s16* angle);
++static void HPEpona_AirSteer(EnHorse* this);
+ 
+ void EnHorse_UpdateSpeed(EnHorse* this, PlayState* play, f32 brakeDecel, f32 brakeAngle, f32 minStickMag, f32 decel,
+                          f32 baseSpeed, s16 turnSpeed) {
+@@ -1007,6 +1009,16 @@ void EnHorse_UpdateSpeed(EnHorse* this, PlayState* play, f32 brakeDecel, f32 bra
+ 
+     baseSpeed *= EnHorse_SlopeSpeedMultiplier(this, play);
+     EnHorse_StickDirection(&this->curStick, &stickMag, &stickAngle);
++    if (HPFx_EponaAgile() && (stickMag >= minStickMag) && (Math_CosS(stickAngle) <= brakeAngle)) {
++        // HarkinianPad: Torrent style. Pointing back does not slam the brakes: Epona swings round in a
++        // tight arc, losing a little speed.
++        turn = CLAMP(stickAngle, -turnSpeed * 3, turnSpeed * 3);
++        this->actor.world.rot.y += turn;
++        this->actor.shape.rot.y = this->actor.world.rot.y;
++        this->actor.speedXZ -= brakeDecel * 0.5f;
++        this->actor.speedXZ = this->actor.speedXZ < 0.0f ? 0.0f : this->actor.speedXZ;
++        return;
++    }
+     if (Math_CosS(stickAngle) <= brakeAngle) {
+         this->actor.speedXZ -= brakeDecel;
+         this->actor.speedXZ = this->actor.speedXZ < 0.0f ? 0.0f : this->actor.speedXZ;
+@@ -1016,7 +1028,8 @@ void EnHorse_UpdateSpeed(EnHorse* this, PlayState* play, f32 brakeDecel, f32 bra
+     if (stickMag < minStickMag) {
+         this->stateFlags &= ~ENHORSE_BOOST;
+         this->stateFlags &= ~ENHORSE_BOOST_DECEL;
+-        this->actor.speedXZ -= decel;
++        // HarkinianPad: let go of the stick and Epona eases to a stop quickly instead of coasting.
++        this->actor.speedXZ -= HPFx_EponaAgile() ? MAX(decel, 0.28f) : decel;
+         if (this->actor.speedXZ < 0.0f) {
+             this->actor.speedXZ = 0.0f;
+         }
+@@ -1041,14 +1054,14 @@ void EnHorse_UpdateSpeed(EnHorse* this, PlayState* play, f32 brakeDecel, f32 bra
      } else if (this->stateFlags & ENHORSE_BOOST_DECEL) {
          if (baseSpeed < this->actor.speedXZ) {
              temp_f12 = this->actor.speedXZ;
@@ -9693,7 +9757,128 @@ index 0659cac2..9b45d556 100644
          } else if (this->actor.speedXZ < baseSpeed) {
              this->actor.speedXZ = baseSpeed;
              this->stateFlags &= ~ENHORSE_BOOST_DECEL;
-@@ -3370,7 +3371,7 @@ void EnHorse_CheckBoost(EnHorse* thisx, PlayState* play2) {
+         }
+     } else {
+-        this->actor.speedXZ +=
+-            (this->actor.speedXZ <= baseSpeed * (1.0f / 54.0f) * stickMag ? 1.0f : -1.0f) * 50.0f * 0.01f;
++        this->actor.speedXZ += (this->actor.speedXZ <= baseSpeed * (1.0f / 54.0f) * stickMag ? 1.0f : -1.0f) *
++                               (HPFx_EponaAgile() ? 1.0f : 50.0f * 0.01f); // HarkinianPad: snappier
+         if (baseSpeed < this->actor.speedXZ) {
+             this->actor.speedXZ = this->actor.speedXZ - decel;
+             if (this->actor.speedXZ < baseSpeed) {
+@@ -1059,8 +1072,16 @@ void EnHorse_UpdateSpeed(EnHorse* this, PlayState* play, f32 brakeDecel, f32 bra
+ 
+     temp_f12 = *stickAnglePtr * (1 / 32236.f);
+     traction = 2.2f - (this->actor.speedXZ * (1.0f / this->boostSpeed));
+-    turn = *stickAnglePtr * temp_f12 * temp_f12 * traction;
+-    turn = CLAMP(turn, -turnSpeed * traction, turnSpeed * traction);
++    if (HPFx_EponaAgile()) {
++        // HarkinianPad: near-linear steering (vanilla is cubic, so small corrections barely turn the horse)
++        // with a higher limit: Epona follows the stick like Torrent.
++        f32 hpK = 0.12f + 0.18f * fabsf(temp_f12);
++        turn = *stickAnglePtr * hpK * traction;
++        turn = CLAMP(turn, -turnSpeed * traction * 1.8f, turnSpeed * traction * 1.8f);
++    } else {
++        turn = *stickAnglePtr * temp_f12 * temp_f12 * traction;
++        turn = CLAMP(turn, -turnSpeed * traction, turnSpeed * traction);
++    }
+     this->actor.world.rot.y += turn;
+     this->actor.shape.rot.y = this->actor.world.rot.y;
+ }
+@@ -1104,7 +1125,7 @@ void EnHorse_MountedIdle(EnHorse* this, PlayState* play) {
+     this->actor.speedXZ = 0;
+     EnHorse_StickDirection(&this->curStick, &mag, &angle);
+     if (mag > 10.0f && EnHorse_PlayerCanMove(this, play) == true) {
+-        if (Math_CosS(angle) <= -0.5f) {
++        if ((Math_CosS(angle) <= -0.5f) && !HPFx_EponaAgile()) {
+             EnHorse_StartReversingInterruptable(this);
+         } else if (Math_CosS(angle) <= 0.7071) { // cos(45 degrees)
+             EnHorse_StartTurning(this);
+@@ -1176,10 +1197,12 @@ void EnHorse_MountedTurn(EnHorse* this, PlayState* play) {
+     if (stickMag > 10.0f) {
+         if (!EnHorse_PlayerCanMove(this, play)) {
+             EnHorse_StartMountedIdleResetAnim(this);
+-        } else if (Math_CosS(stickAngle) <= -0.5f) {
++        } else if ((Math_CosS(stickAngle) <= -0.5f) && !HPFx_EponaAgile()) {
+             EnHorse_StartReversingInterruptable(this);
+         } else if (Math_CosS(stickAngle) <= 0.7071) { // cos(45 degrees)
+-            clampedYaw = CLAMP(stickAngle, -800.0f, 800.0f);
++            // HarkinianPad: quick pivot on the spot (about half a second for a full turn-around).
++            clampedYaw = HPFx_EponaAgile() ? CLAMP(stickAngle * 0.4f, -2200.0f, 2200.0f)
++                                           : CLAMP(stickAngle, -800.0f, 800.0f);
+             this->actor.world.rot.y = this->actor.world.rot.y + clampedYaw;
+             this->actor.shape.rot.y = this->actor.world.rot.y;
+         } else {
+@@ -1199,7 +1222,7 @@ void EnHorse_MountedTurn(EnHorse* this, PlayState* play) {
+ void EnHorse_StartWalkingFromIdle(EnHorse* this) {
+     EnHorse_StartWalkingInterruptable(this);
+ 
+-    if (!(this->stateFlags & ENHORSE_FLAG_8) && !(this->stateFlags & ENHORSE_FLAG_9)) {
++    if (!(this->stateFlags & ENHORSE_FLAG_8) && !(this->stateFlags & ENHORSE_FLAG_9) && !HPFx_EponaAgile()) {
+         this->stateFlags |= ENHORSE_FLAG_9;
+         this->waitTimer = 8;
+         return;
+@@ -1386,7 +1409,7 @@ void EnHorse_MountedGallop(EnHorse* this, PlayState* play) {
+         EnHorse_PlayGallopingSound(this);
+         Rumble_Request(0, 120, 8, 255);
+         if (EnHorse_PlayerCanMove(this, play) == true) {
+-            if (stickMag >= 10.0f && Math_CosS(stickAngle) <= -0.5f) {
++            if (stickMag >= 10.0f && Math_CosS(stickAngle) <= -0.5f && !HPFx_EponaAgile()) {
+                 EnHorse_StartBraking(this, play);
+             } else if (this->actor.speedXZ < 6.0f) {
+                 EnHorse_StartTrotting(this);
+@@ -1626,6 +1649,7 @@ void EnHorse_LowJump(EnHorse* this, PlayState* play) {
+     curFrame = this->skin.skelAnime.curFrame;
+     this->stateFlags |= ENHORSE_JUMPING;
+     this->actor.speedXZ = 12.0f;
++    HPEpona_AirSteer(this);
+     if (curFrame > 17.0f) {
+         this->actor.gravity = -3.5f;
+         if (this->actor.velocity.y == 0) {
+@@ -1701,6 +1725,7 @@ void EnHorse_HighJump(EnHorse* this, PlayState* play) {
+     curFrame = this->skin.skelAnime.curFrame;
+     this->stateFlags |= ENHORSE_JUMPING;
+     this->actor.speedXZ = 13.0f;
++    HPEpona_AirSteer(this);
+     if (curFrame > 23.0f) {
+         this->actor.gravity = -3.5f;
+         if (this->actor.velocity.y == 0) {
+@@ -3069,6 +3094,34 @@ void EnHorse_UpdateStick(EnHorse* this, PlayState* play) {
+     this->curStick.x =
+         play->state.input[0].rel.stick_x * (CVarGetInteger(CVAR_ENHANCEMENT("MirroredWorld"), 0) ? -1 : 1);
+     this->curStick.y = play->state.input[0].rel.stick_y;
++
++    // HarkinianPad: Torrent style steering. The stick points where you want to go on screen (camera
++    // relative) and is turned into the horse-relative stick the rest of the code expects.
++    if (HPFx_EponaAgile() && this->playerControlled && (GET_PLAYER(play)->rideActor == &this->actor) &&
++        (this->action != ENHORSE_ACT_HBA) && (play->csCtx.state == 0)) {
++        f32 hpMag = sqrtf(SQ(this->curStick.x) + SQ(this->curStick.y));
++        if (hpMag > 1.0f) {
++            s16 hpStickYaw = Math_FAtan2F(-this->curStick.x, this->curStick.y) * (32768.0f / M_PI);
++            s16 hpRel = (s16)(Camera_GetInputDirYaw(GET_ACTIVE_CAM(play)) + hpStickYaw - this->actor.shape.rot.y);
++            this->curStick.x = -hpMag * Math_SinS(hpRel);
++            this->curStick.y = hpMag * Math_CosS(hpRel);
++        }
++    }
++}
++
++// HarkinianPad: small air steering during a jump.
++static void HPEpona_AirSteer(EnHorse* this) {
++    f32 hpMag;
++    s16 hpAngle;
++
++    if (!HPFx_EponaAgile() || !this->playerControlled) {
++        return;
++    }
++    EnHorse_StickDirection(&this->curStick, &hpMag, &hpAngle);
++    if (hpMag > 10.0f) {
++        this->actor.world.rot.y += CLAMP(hpAngle * 0.08f, -300.0f, 300.0f);
++        this->actor.shape.rot.y = this->actor.world.rot.y;
++    }
+ }
+ 
+ void EnHorse_ResolveCollision(EnHorse* this, PlayState* play, CollisionPoly* colPoly) {
+@@ -3370,7 +3423,7 @@ void EnHorse_CheckBoost(EnHorse* thisx, PlayState* play2) {
  }
  
  void EnHorse_RegenBoost(EnHorse* this, PlayState* play) {
@@ -9702,7 +9887,7 @@ index 0659cac2..9b45d556 100644
          this->boostRegenTime--;
          this->boostTimer++;
  
-@@ -3382,7 +3383,7 @@ void EnHorse_RegenBoost(EnHorse* this, PlayState* play) {
+@@ -3382,7 +3435,7 @@ void EnHorse_RegenBoost(EnHorse* this, PlayState* play) {
                                       &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
              }
  
@@ -9711,7 +9896,7 @@ index 0659cac2..9b45d556 100644
                  this->boostRegenTime = 11;
              }
          }
-@@ -3392,7 +3393,7 @@ void EnHorse_RegenBoost(EnHorse* this, PlayState* play) {
+@@ -3392,7 +3445,7 @@ void EnHorse_RegenBoost(EnHorse* this, PlayState* play) {
  
          if (this->boostRegenTime <= 0) {
              this->boostRegenTime = 0;
@@ -9720,6 +9905,23 @@ index 0659cac2..9b45d556 100644
  
              if (!EN_HORSE_CHECK_4(this)) {
                  Audio_PlaySfxGeneral(NA_SE_SY_CARROT_RECOVER, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
+@@ -3524,6 +3577,16 @@ void EnHorse_Update(Actor* thisx, PlayState* play2) {
+         if (this->action == ENHORSE_ACT_MOUNTED_GALLOP || this->action == ENHORSE_ACT_MOUNTED_TROT ||
+             this->action == ENHORSE_ACT_MOUNTED_WALK) {
+             EnHorse_CheckBoost(this, play);
++            // HarkinianPad: jump whenever you want (Torrent style). Walking or trotting: the short hop;
++            // galloping: the big leap. Same animations, sounds and landing as the fence jumps.
++            if (HPFx_EponaAgile() && this->playerControlled && (HPFx_EponaJumpBtn() != 0) &&
++                CHECK_BTN_ALL(play->state.input[0].press.button, HPFx_EponaJumpBtn()) &&
++                (thisx->bgCheckFlags & BGCHECKFLAG_GROUND) && !(this->stateFlags & ENHORSE_JUMPING) &&
++                !(this->stateFlags & ENHORSE_CANT_JUMP) && (this->postDrawFunc == NULL) &&
++                EnHorse_PlayerCanMove(this, play)) {
++                this->postDrawFunc =
++                    (this->action == ENHORSE_ACT_MOUNTED_GALLOP) ? EnHorse_HighJumpInit : EnHorse_LowJumpInit;
++            }
+         }
+         if (this->playerControlled == true) {
+             EnHorse_RegenBoost(this, play);
 diff --git a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
 index 5c9ab5c3..1b9564d9 100644
 --- a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
