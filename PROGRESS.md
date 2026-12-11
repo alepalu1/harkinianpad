@@ -65,3 +65,16 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - HUD: dimensione regolabile (HPHud.Scale) e colori per daltonici (HPHud.Colorblind).
 - Non fatto (piu' difficile): ruota degli oggetti, mappa di pausa nuova, prossimo obiettivo,
   traduzione di tutte le singole voci del menu SoH.
+
+## Stamina, capriola con aggancio, barre nemici e boss, Link sulla minimappa
+
+- **Stamina** (`HPStamina.Enabled`, consumo `HPStamina.Drain`): parare costa 24 (boss 34, proiettili 12),
+  la parata perfetta restituisce 10, la capriola con aggancio costa 16. Ricarica dopo 0,6 s (più lenta con lo scudo).
+  Senza stamina la guardia si rompe: 1/4 di cuore, scudo bloccato 1,5 s, scritta "GUARDIA ROTTA". Anello accanto a Link.
+- **Parata perfetta più facile**: finestre 6 / 4 / 3 frame (prima 4 / 3 / 2).
+- **Capriola con l'aggancio** (`HPLockRoll.Enabled`): A + sinistra/destra/indietro = capriola (con i-frame della capriola).
+- **Barre vita nemici moderne** (`HPEnemyBars.Enabled`): sottili, parte gialla del danno recente, bersaglio + nemici colpiti da poco, postura sotto.
+- **Barra del boss stile Elden Ring**: lunga e sottile in basso, nome sopra a sinistra, nomi tradotti, Ganondorf/Ganon,
+  mini-boss opzionali (`HPBossBar.MiniBosses`: Link Oscuro, Nocca di Ferro, Mano Morta, Grande Octorok).
+- **Minimappa**: con "Link sulla minimappa" il triangolo diventa un indicatore moderno (pallino, punta, cono di visuale), più piccolo sulle mappe piccole.
+- Verifiche: build Linux ok, controllo sintassi iOS ok (0 errori), patch si applica, controlli di sicurezza ok. Non provato su iPad.
