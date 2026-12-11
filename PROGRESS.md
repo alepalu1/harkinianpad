@@ -145,3 +145,20 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Nuova opzione "Ombre di contatto (AO)" nel post-processing (spenta di default, 8 letture di profondità) e
   un leggero dithering finale contro le bande di colore.
 - Da provare sul dispositivo: aspetto dell'acqua, prestazioni, AO, sensazione dello stordimento.
+
+## Scatto a nuoto, Guida di Navi, magie più utili, texture degli effetti in alta definizione
+
+- "Scatto a nuoto" (spento di default): tenendo un tasto (R di default) Link nuota più veloce in superficie e
+  sott'acqua; con la stamina attiva ne consuma un po'.
+- "Guida di Navi" (spenta di default, tasto D-Su): consigli vaghi e senza spoiler. Ordine: boss o nemico
+  agganciato (punto debole), stanza (torce, interruttori, porte chiuse a chiave o sbarrate, muri sospetti,
+  blocchi, forzieri, Skulltula d'oro, letti dagli attori presenti), consiglio generale del dungeon, oppure dove
+  andare nella storia (da pietre e medaglioni; nel randomizer non dà indicazioni). Ripremendo si passa al
+  consiglio successivo; dopo un giro completo diventano un po' più chiari. Nuvoletta di Navi disegnata in ImGui.
+- "Magie più utili" (spento di default): attacco rotante caricato in ~1 s invece di 2; riconoscimento del giro
+  della levetta molto più tollerante (3/4 di giro in 0,8 s); senza magia l'attacco caricato parte comunque come
+  rotante normale; Fuoco di Din più rapido; Fuoco di Din e Amore di Nayru costano metà.
+- Texture degli effetti di HarkinianPad portate da 32x32 a 64x64 con supersampling 4x4 e forme nuove (bagliore
+  gaussiano, scintille affusolate, anello netto, fumo a nuvola, foglie con venature, stella d'impatto, fendente
+  a mezzaluna). Controllate esportandole in un'immagine.
+- Da provare sul dispositivo: tutto quanto sopra.

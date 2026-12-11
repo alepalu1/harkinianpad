@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..c6a0dc6f
+index 00000000..b2874975
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2341 @@
+@@ -0,0 +1,2374 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -295,6 +295,30 @@ index 00000000..c6a0dc6f
 +    if (sExhausted && sStamina >= 50.0f) {
 +        sExhausted = false;
 +    }
++}
++
++// Scatto a nuoto: tenendo premuto il tasto scelto Link nuota piu' veloce (in superficie e sott'acqua,
++// non con gli stivali di ferro). Con la stamina attiva la consuma piano; da esausto non scatta.
++float SwimSprintFactor(PlayState* play, Player* player) {
++    if (play == nullptr || player == nullptr || player->currentBoots == PLAYER_BOOTS_IRON ||
++        !(player->stateFlags1 & PLAYER_STATE1_IN_WATER)) {
++        return 1.0f;
++    }
++    const s32 mask = CVarGetInteger(HPC("HPSwimSprint.Btn"), BTN_R);
++    if (mask == 0 || !CHECK_BTN_ALL(play->state.input[0].cur.button, mask)) {
++        return 1.0f;
++    }
++    static u32 sLastSwimFrame = 0;
++    if (StaminaOn()) {
++        if (sExhausted || sStamina <= 0.0f) {
++            return 1.0f;
++        }
++        if (sLastSwimFrame != play->gameplayFrames) { // la funzione e' chiamata 2 volte per frame
++            sLastSwimFrame = play->gameplayFrames;
++            StaminaSpend(play, 0.6f);
++        }
++    }
++    return std::clamp(CVarGetFloat(HPC("HPSwimSprint.Speed"), 1.6f), 1.0f, 2.2f);
 +}
 +
 +// Guardia rotta: chiamata quando una parata costa piu' della stamina rimasta.
@@ -730,6 +754,14 @@ index 00000000..c6a0dc6f
 +                     CVarGetInteger(HPC("HPStamina.Enabled"), 0) || CVarGetInteger(HPC("HPEnemyBars.Enabled"), 0);
 +    COND_HOOK(OnPlayerUpdate, any, OnPlayerUpdateCombat);
 +    COND_HOOK(OnActorInit, CVarGetInteger(HPC("HPSouls.Enabled"), 0), OnActorInitSouls);
++    COND_VB_SHOULD(VB_PLAYER_MODIFY_SWIM_SPEED, CVarGetInteger(HPC("HPSwimSprint.Enabled"), 0), {
++        Player* player = va_arg(args, Player*);
++        f32* value = va_arg(args, f32*);
++        const bool inputAvailable = va_arg(args, int) != 0;
++        if (inputAvailable) {
++            *value *= SwimSprintFactor(gPlayState, player);
++        }
++    });
 +    COND_VB_SHOULD(VB_RENDER_RUPEE_COUNTER, CVarGetInteger(HPC("HPHud.Rupees"), 1) == 1, { *should = false; });
 +}
 +
@@ -738,7 +770,7 @@ index 00000000..c6a0dc6f
 +                                           HPC("HPSouls.Enabled"), HPC("HPNaviInfo.Enabled"),
 +                                           HPC("HPBossBar.Enabled"), HPC("HPPosture.Enabled"),
 +                                           HPC("HPStamina.Enabled"), HPC("HPEnemyBars.Enabled"),
-+                                           HPC("HPHud.Rupees") });
++                                           HPC("HPHud.Rupees"), HPC("HPSwimSprint.Enabled") });
 +
 +// Mirino migliorato
 +struct ReticleState {
@@ -2017,6 +2049,7 @@ index 00000000..c6a0dc6f
 +            DrawModernHud(dl, vp, sc);
 +            if (play->pauseCtx.state == 0) {
 +                DrawParryFx(dl, vp, sc, play);
++                HPNaviGuide_Draw(dl, vp, sc, HudFont());
 +            }
 +        }
 +        if (CVarGetInteger(HPC("HPReticle.Enabled"), 0)) {
@@ -2381,10 +2414,10 @@ index 00000000..c6a0dc6f
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..f458831d
+index 00000000..e59b0406
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,62 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -2440,6 +2473,12 @@ index 00000000..f458831d
 +
 +// Finestra ImGui senza contenuto proprio: disegna la barra del boss sullo schermo.
 +std::shared_ptr<Ship::GuiWindow> HPBossBar_CreateWindow();
++
++// Navi Guide (HPNaviGuide.cpp): nuvoletta con il consiglio di Navi, disegnata dall'overlay dell'HUD.
++struct ImDrawList;
++struct ImGuiViewport;
++struct ImFont;
++void HPNaviGuide_Draw(ImDrawList* dl, ImGuiViewport* vp, float scale, ImFont* font);
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
 new file mode 100644
@@ -2678,10 +2717,10 @@ index 00000000..978e53a1
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..2cfe1667
+index 00000000..c3294ac1
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,143 @@
 +#include "HPExtra.h"
 +
 +#include <cstdio>
@@ -2708,6 +2747,7 @@ index 00000000..2cfe1667
 +    CVAR_ENHANCEMENT("HPStamina.Enabled"), CVAR_ENHANCEMENT("HPLockRoll.Enabled"), CVAR_ENHANCEMENT("HPEnemyBars.Enabled"),
 +    CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), CVAR_ENHANCEMENT("HPFx.ModernImpacts"),
 +    CVAR_ENHANCEMENT("HPHitStun.Enabled"), CVAR_ENHANCEMENT("HPGfx.AO"),
++    CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), CVAR_ENHANCEMENT("HPMagic.Enabled"), CVAR_ENHANCEMENT("HPNaviGuide.Enabled"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
 +constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
@@ -2775,6 +2815,8 @@ index 00000000..2cfe1667
 +    { CVAR_ENHANCEMENT("HPStamina.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPLockRoll.Enabled"), 1 },
 +    { CVAR_ENHANCEMENT("HPEnemyBars.Enabled"), 1 },  { CVAR_ENHANCEMENT("HPFx.ModernImpacts"), 1 },
 +    { CVAR_ENHANCEMENT("HPHitStun.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 1 }, { CVAR_ENHANCEMENT("HPMagic.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 1 },
 +};
 +constexpr int kModernCount = sizeof(kModern) / sizeof(kModern[0]);
 +constexpr const char* kModernActive = CVAR_ENHANCEMENT("HPModern.Active");
@@ -2845,10 +2887,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..9703b20c
+index 00000000..8e711a44
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1303 @@
+@@ -0,0 +1,1372 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -2863,7 +2905,7 @@ index 00000000..9703b20c
 +#include <math.h>
 +#include <string.h>
 +
-+#define HPFX_TEX_DIM 32
++#define HPFX_TEX_DIM 64 // 64x64 IA16 (8 KB each): the largest size a single LoadBlock can carry
 +#define HPFX_MAX_PARTICLES 320
 +
 +typedef enum {
@@ -2936,17 +2978,17 @@ index 00000000..9703b20c
 +static HPFxParticle sHPFxParticles[HPFX_MAX_PARTICLES];
 +static s32 sHPFxEpoch = 1;
 +
-+// Billboard quads (100 units half-size, scaled per particle) with UVs covering the 32x32 texture.
++// Billboard quads (100 units half-size, scaled per particle) with UVs covering the whole texture.
 +static Vtx sHPFxQuadXY[4] = {
-+    { { { -100, -100, 0 }, 0, { 0, 1024 }, { 255, 255, 255, 255 } } },
-+    { { { 100, -100, 0 }, 0, { 1024, 1024 }, { 255, 255, 255, 255 } } },
-+    { { { 100, 100, 0 }, 0, { 1024, 0 }, { 255, 255, 255, 255 } } },
++    { { { -100, -100, 0 }, 0, { 0, HPFX_TEX_DIM << 5 }, { 255, 255, 255, 255 } } },
++    { { { 100, -100, 0 }, 0, { HPFX_TEX_DIM << 5, HPFX_TEX_DIM << 5 }, { 255, 255, 255, 255 } } },
++    { { { 100, 100, 0 }, 0, { HPFX_TEX_DIM << 5, 0 }, { 255, 255, 255, 255 } } },
 +    { { { -100, 100, 0 }, 0, { 0, 0 }, { 255, 255, 255, 255 } } },
 +};
 +static Vtx sHPFxQuadXZ[4] = {
-+    { { { -100, 0, -100 }, 0, { 0, 1024 }, { 255, 255, 255, 255 } } },
-+    { { { 100, 0, -100 }, 0, { 1024, 1024 }, { 255, 255, 255, 255 } } },
-+    { { { 100, 0, 100 }, 0, { 1024, 0 }, { 255, 255, 255, 255 } } },
++    { { { -100, 0, -100 }, 0, { 0, HPFX_TEX_DIM << 5 }, { 255, 255, 255, 255 } } },
++    { { { 100, 0, -100 }, 0, { HPFX_TEX_DIM << 5, HPFX_TEX_DIM << 5 }, { 255, 255, 255, 255 } } },
++    { { { 100, 0, 100 }, 0, { HPFX_TEX_DIM << 5, 0 }, { 255, 255, 255, 255 } } },
 +    { { { -100, 0, 100 }, 0, { 0, 0 }, { 255, 255, 255, 255 } } },
 +};
 +
@@ -2971,66 +3013,123 @@ index 00000000..9703b20c
 +    return (v < 0.0f) ? 0.0f : ((v > 1.0f) ? 1.0f : v);
 +}
 +
++// Smooth 0..1 step (like GLSL smoothstep).
++static f32 HPFx_Smooth(f32 e0, f32 e1, f32 v) {
++    f32 t = HPFx_Clamp01((v - e0) / (e1 - e0));
++    return t * t * (3.0f - 2.0f * t);
++}
++
++// Small periodic value noise used for smoke puffs (deterministic, no tables).
++static f32 HPFx_Hash(s32 x, s32 y) {
++    u32 h = (u32)(x * 374761393 + y * 668265263);
++    h = (h ^ (h >> 13)) * 1274126177u;
++    return (f32)((h ^ (h >> 16)) & 0xFFFF) / 65535.0f;
++}
++
++static f32 HPFx_Noise(f32 x, f32 y) {
++    s32 ix = (s32)floorf(x);
++    s32 iy = (s32)floorf(y);
++    f32 fx = x - ix;
++    f32 fy = y - iy;
++    f32 ux = fx * fx * (3.0f - 2.0f * fx);
++    f32 uy = fy * fy * (3.0f - 2.0f * fy);
++    f32 a = HPFx_Hash(ix, iy);
++    f32 b = HPFx_Hash(ix + 1, iy);
++    f32 c = HPFx_Hash(ix, iy + 1);
++    f32 d = HPFx_Hash(ix + 1, iy + 1);
++    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
++}
++
++// Every shape fades to exactly zero before the texture border, so no square edge ever shows.
++static f32 HPFx_EdgeWindow(f32 x, f32 y) {
++    f32 d2 = x * x + y * y;
++    return HPFx_Clamp01(1.0f - d2) * HPFx_Clamp01(1.0f - d2);
++}
++
++// Soft light: Gaussian falloff with a small white-hot core.
 +static void HPFx_TexelGlow(f32 x, f32 y, f32* i, f32* a) {
-+    f32 d = sqrtf(x * x + y * y);
-+    *a = powf(HPFx_Clamp01(1.0f - d), 2.2f);
-+    *i = HPFx_Clamp01(1.0f - d * 1.6f); // white core, colored rim
++    f32 d2 = x * x + y * y;
++    *a = (expf(-d2 * 3.0f) * 0.8f + expf(-d2 * 20.0f) * 0.2f) * HPFx_EdgeWindow(x, y);
++    *i = expf(-d2 * 9.0f);
 +}
 +
++// Spark: a thin streak, brightest just behind the head, tapering into a tail.
 +static void HPFx_TexelSpark(f32 x, f32 y, f32* i, f32* a) {
-+    f32 across = HPFx_Clamp01(1.0f - fabsf(y) * 3.0f);
-+    f32 along = powf(HPFx_Clamp01(1.0f - fabsf(x)), 0.7f);
-+    *a = across * across * along;
-+    *i = HPFx_Clamp01(1.0f - fabsf(y) * 6.0f) * along;
++    f32 t = HPFx_Clamp01((x + 1.0f) * 0.5f); // 0 = tail, 1 = head
++    f32 width = 0.05f + 0.16f * powf(t, 1.6f) * HPFx_Clamp01((1.0f - t) * 6.0f);
++    f32 across = expf(-(y * y) / (width * width));
++    f32 along = powf(t, 1.3f) * HPFx_Smooth(1.0f, 0.85f, t);
++    *a = across * along;
++    *i = expf(-(y * y) / (width * width * 0.18f)) * along;
 +}
 +
++// Shock ring: a crisp outer edge with a soft inner glow that fades towards the centre.
 +static void HPFx_TexelRing(f32 x, f32 y, f32* i, f32* a) {
 +    f32 d = sqrtf(x * x + y * y);
-+    f32 band = HPFx_Clamp01(1.0f - fabsf(d - 0.75f) * 6.0f);
-+    *a = powf(band, 1.5f);
-+    *i = powf(band, 3.0f);
++    f32 edge = expf(-((d - 0.78f) * (d - 0.78f)) / 0.0035f);
++    f32 inner = HPFx_Smooth(0.25f, 0.78f, d) * HPFx_Smooth(0.86f, 0.78f, d) * 0.35f;
++    *a = HPFx_Clamp01(edge + inner) * HPFx_Smooth(0.98f, 0.9f, d);
++    *i = edge;
 +}
 +
++// Smoke / dust puff: billowy edge made of a few noise octaves, denser and brighter in the middle.
 +static void HPFx_TexelDust(f32 x, f32 y, f32* i, f32* a) {
-+    f32 d = sqrtf(x * x + y * y) + 0.12f * sinf(x * 9.0f) * cosf(y * 7.0f);
-+    *a = powf(HPFx_Clamp01(1.0f - d), 1.4f) * 0.8f;
-+    *i = 0.6f + 0.4f * HPFx_Clamp01(1.0f - d);
++    f32 d = sqrtf(x * x + y * y);
++    f32 n = HPFx_Noise(x * 3.0f + 7.0f, y * 3.0f + 3.0f) * 0.55f + HPFx_Noise(x * 6.0f + 1.0f, y * 6.0f + 9.0f) * 0.30f +
++            HPFx_Noise(x * 12.0f + 5.0f, y * 12.0f + 2.0f) * 0.15f;
++    f32 body = HPFx_Smooth(0.95f, 0.35f, d + (n - 0.5f) * 0.55f);
++    *a = body * (0.65f + 0.35f * n) * HPFx_EdgeWindow(x, y);
++    *i = 0.55f + 0.45f * HPFx_Clamp01(1.0f - d) * (0.6f + 0.4f * n);
 +}
 +
++// Leaf: pointed oval with a slightly serrated edge, a central vein and side veins.
 +static void HPFx_TexelLeaf(f32 x, f32 y, f32* i, f32* a) {
-+    f32 halfWidth = 0.42f * (1.0f - y * y);
-+    f32 inside = (fabsf(x) < halfWidth) ? 1.0f : 0.0f;
-+    *a = inside * ((fabsf(x) < 0.04f) ? 0.7f : 1.0f);
-+    *i = 0.7f + 0.3f * HPFx_Clamp01(1.0f - fabsf(x) / (halfWidth + 0.01f));
++    f32 halfWidth = 0.40f * (1.0f - y * y) * (1.0f + 0.06f * sinf(y * 22.0f));
++    f32 ax = fabsf(x);
++    f32 inside = HPFx_Smooth(halfWidth + 0.03f, halfWidth - 0.03f, ax) * HPFx_Smooth(0.98f, 0.9f, fabsf(y));
++    f32 vein = expf(-(x * x) / 0.0006f);
++    f32 side = expf(-powf(fmodf(fabsf(y - ax * 0.9f) * 6.0f, 1.0f) - 0.5f, 2.0f) / 0.004f) * 0.15f;
++    *a = inside;
++    *i = HPFx_Clamp01(0.62f + 0.30f * (1.0f - ax / (halfWidth + 0.01f)) + vein * 0.25f + side * (ax < halfWidth ? 1.0f : 0.0f));
 +}
 +
 +// Sword trail edge: varies only across the blade (t = 0 at the tip, 1 at the base).
 +static void HPFx_TexelTrail(f32 x, f32 y, f32* i, f32* a) {
 +    f32 t = (y + 1.0f) * 0.5f;
-+    f32 feather = HPFx_Clamp01(t / 0.06f);
++    f32 feather = HPFx_Smooth(0.0f, 0.05f, t);
 +    (void)x;
-+    *a = powf(1.0f - t, 1.2f) * feather;
-+    *i = expf(-(t / 0.18f) * (t / 0.18f));
++    *a = powf(1.0f - t, 1.35f) * feather;
++    *i = expf(-(t / 0.14f) * (t / 0.14f)) + 0.15f * expf(-(t / 0.4f) * (t / 0.4f));
 +}
 +
-+// Four-point flare: a bright core with thin rays (the "impact star" of modern action games).
++// Impact star: hot core, four long thin rays, four short diagonal rays and a faint halo.
 +static void HPFx_TexelStar(f32 x, f32 y, f32* i, f32* a) {
 +    f32 d = sqrtf(x * x + y * y);
-+    f32 rays = expf(-fabsf(x) * 14.0f) * HPFx_Clamp01(1.0f - fabsf(y)) +
-+               expf(-fabsf(y) * 14.0f) * HPFx_Clamp01(1.0f - fabsf(x));
-+    f32 core = powf(HPFx_Clamp01(1.0f - d * 2.2f), 1.5f);
-+    *a = HPFx_Clamp01(rays * 0.9f + core + 0.25f * powf(HPFx_Clamp01(1.0f - d), 3.0f));
-+    *i = HPFx_Clamp01(core * 1.4f + rays * 0.5f);
++    f32 u = (x + y) * 0.70710678f;
++    f32 v = (x - y) * 0.70710678f;
++    f32 rays = expf(-fabsf(x) * 22.0f) * powf(HPFx_Clamp01(1.0f - fabsf(y)), 1.5f) +
++               expf(-fabsf(y) * 22.0f) * powf(HPFx_Clamp01(1.0f - fabsf(x)), 1.5f);
++    f32 diag = (expf(-fabsf(u) * 30.0f) * HPFx_Clamp01(1.0f - fabsf(v) * 2.2f) +
++                expf(-fabsf(v) * 30.0f) * HPFx_Clamp01(1.0f - fabsf(u) * 2.2f)) * 0.45f;
++    f32 core = expf(-d * d * 30.0f);
++    f32 halo = expf(-d * d * 4.0f) * 0.22f;
++    *a = HPFx_Clamp01(rays + diag + core + halo) * HPFx_Smooth(1.0f, 0.9f, d);
++    *i = HPFx_Clamp01(core * 1.5f + (rays + diag) * 0.6f);
 +}
 +
-+// Slash streak: long, thin, sharp at both ends, white in the middle.
++// Slash streak: a thin crescent, sharp at both ends, white-hot along the cutting edge.
 +static void HPFx_TexelSlash(f32 x, f32 y, f32* i, f32* a) {
 +    f32 len = HPFx_Clamp01(1.0f - x * x);
-+    f32 width = 0.22f * len + 0.01f;
-+    f32 across = HPFx_Clamp01(1.0f - fabsf(y) / width);
-+    *a = powf(across, 0.8f) * len;
-+    *i = powf(across, 2.0f) * len;
++    f32 cy = y + 0.18f * (1.0f - x * x) - 0.09f; // slight bend
++    f32 width = 0.17f * powf(len, 0.8f) + 0.005f;
++    f32 across = expf(-(cy * cy) / (width * width));
++    f32 edge = expf(-((cy + width * 0.45f) * (cy + width * 0.45f)) / (width * width * 0.08f));
++    *a = across * len;
++    *i = HPFx_Clamp01(edge * 1.2f + across * 0.35f) * len;
 +}
++
++// 4x4 supersampling per texel: smooth edges at any size on screen.
++#define HPFX_SUPERSAMPLE 4
 +
 +static void HPFx_GenerateTextures(void) {
 +    static void (*const sGenerators[HPFX_TEX_MAX])(f32, f32, f32*, f32*) = {
@@ -3040,19 +3139,31 @@ index 00000000..9703b20c
 +    s32 t;
 +    s32 px;
 +    s32 py;
++    s32 sx;
++    s32 sy;
 +
 +    for (t = 0; t < HPFX_TEX_MAX; t++) {
 +        for (py = 0; py < HPFX_TEX_DIM; py++) {
 +            for (px = 0; px < HPFX_TEX_DIM; px++) {
-+                f32 x = (px + 0.5f) / (HPFX_TEX_DIM * 0.5f) - 1.0f;
-+                f32 y = (py + 0.5f) / (HPFX_TEX_DIM * 0.5f) - 1.0f;
-+                f32 intensity;
-+                f32 alpha;
++                f32 sumI = 0.0f;
++                f32 sumA = 0.0f;
 +                u8* texel = &sHPFxTex[t][(py * HPFX_TEX_DIM + px) * 2];
 +
-+                sGenerators[t](x, y, &intensity, &alpha);
-+                texel[0] = (u8)(HPFx_Clamp01(intensity) * 255.0f);
-+                texel[1] = (u8)(HPFx_Clamp01(alpha) * 255.0f);
++                for (sy = 0; sy < HPFX_SUPERSAMPLE; sy++) {
++                    for (sx = 0; sx < HPFX_SUPERSAMPLE; sx++) {
++                        f32 x = (px + (sx + 0.5f) / HPFX_SUPERSAMPLE) / (HPFX_TEX_DIM * 0.5f) - 1.0f;
++                        f32 y = (py + (sy + 0.5f) / HPFX_SUPERSAMPLE) / (HPFX_TEX_DIM * 0.5f) - 1.0f;
++                        f32 intensity;
++                        f32 alpha;
++
++                        sGenerators[t](x, y, &intensity, &alpha);
++                        alpha = HPFx_Clamp01(alpha);
++                        sumI += HPFx_Clamp01(intensity) * alpha; // alpha-weighted: no dark fringes
++                        sumA += alpha;
++                    }
++                }
++                texel[0] = (u8)((sumA > 0.0001f ? sumI / sumA : 0.0f) * 255.0f + 0.5f);
++                texel[1] = (u8)(sumA / (HPFX_SUPERSAMPLE * HPFX_SUPERSAMPLE) * 255.0f + 0.5f);
 +            }
 +        }
 +    }
@@ -3241,7 +3352,7 @@ index 00000000..9703b20c
 +        if (mtx != NULL) {
 +            if (p->tex != lastTex) {
 +                gDPLoadTextureBlock(POLY_XLU_DISP++, sHPFxTex[p->tex], G_IM_FMT_IA, G_IM_SIZ_16b, HPFX_TEX_DIM,
-+                                    HPFX_TEX_DIM, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 5, 5,
++                                    HPFX_TEX_DIM, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 6, 6,
 +                                    G_TX_NOLOD, G_TX_NOLOD);
 +                lastTex = p->tex;
 +            }
@@ -3573,7 +3684,7 @@ index 00000000..9703b20c
 +    gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, pal->trailCore.r, pal->trailCore.g, pal->trailCore.b, 255);
 +    gSPTexture(POLY_XLU_DISP++, 0xFFFF, 0xFFFF, 0, G_TX_RENDERTILE, G_ON);
 +    gDPLoadTextureBlock(POLY_XLU_DISP++, sHPFxTex[HPFX_TEX_TRAIL], G_IM_FMT_IA, G_IM_SIZ_16b, HPFX_TEX_DIM,
-+                        HPFX_TEX_DIM, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 5, 5, G_TX_NOLOD,
++                        HPFX_TEX_DIM, 0, G_TX_NOMIRROR | G_TX_CLAMP, G_TX_NOMIRROR | G_TX_CLAMP, 6, 6, G_TX_NOLOD,
 +                        G_TX_NOLOD);
 +    CLOSE_DISPS(gfxCtx);
 +}
@@ -4218,6 +4329,882 @@ index 00000000..8efd486b
 +#endif
 +
 +#endif
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
+new file mode 100644
+index 00000000..68475c40
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
+@@ -0,0 +1,870 @@
++// HarkinianPad: Navi Guide. Premi un tasto e Navi da' un consiglio vago e senza spoiler su quello che hai
++// davanti, in ordine di importanza:
++//   1. il boss o il nemico agganciato (punto debole, detto in modo vago);
++//   2. la stanza in cui sei: torce spente, interruttori, porte chiuse a chiave o sbarrate, muri sospetti,
++//      blocchi da spingere, forzieri ancora chiusi, rumori di Skulltula d'oro. Tutto letto dagli attori
++//      presenti nella stanza, quindi il consiglio riguarda davvero il punto in cui ti trovi;
++//   3. un consiglio generale sul dungeon (come si "pensa" in quel tempio);
++//   4. fuori dai dungeon: dove andare, dedotto da pietre, medaglioni e oggetti che hai (non nel randomizer).
++// Premendo di nuovo passi al consiglio successivo; dopo un giro completo i consigli diventano un po' piu'
++// chiari. I testi sono scritti a mano (italiano e inglese) e non dicono mai la soluzione esatta.
++// Il consiglio appare in una nuvoletta di Navi disegnata con ImGui (nessun testo del gioco modificato).
++#include "HPCombat.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstdio>
++#include <string>
++#include <vector>
++#include <imgui.h>
++#include <libultraship/bridge/consolevariablebridge.h>
++
++#include "soh/ShipInit.hpp"
++#include "soh/Enhancements/game-interactor/GameInteractor.h"
++#include "soh/cvar_prefixes.h"
++#include "soh/Enhancements/HarkinianPad/HPStrings.h"
++
++extern "C" {
++#include "functions.h"
++#include "macros.h"
++#include "variables.h"
++extern PlayState* gPlayState;
++#include "src/overlays/actors/ovl_Obj_Syokudai/z_obj_syokudai.h"
++}
++
++#define HPC(name) CVAR_ENHANCEMENT(name)
++
++namespace {
++
++struct Tip {
++    const char* en;
++    const char* it;
++    const char* en2 = nullptr; // versione un po' piu' chiara (secondo giro)
++    const char* it2 = nullptr;
++};
++
++// ---------------------------------------------------------------------------------------------
++// Boss: punto debole detto in modo vago
++// ---------------------------------------------------------------------------------------------
++bool BossTip(s16 id, Tip* out) {
++    switch (id) {
++        case ACTOR_BOSS_GOMA:
++            *out = { "That huge eye is not just for looking... watch what happens when it changes color.",
++                     "Quell'occhio enorme non serve solo a guardare... osserva cosa succede quando cambia colore.",
++                     "When the eye glows red it is vulnerable. Something that flies fast could knock it down.",
++                     "Quando l'occhio diventa rosso è vulnerabile. Qualcosa che vola veloce potrebbe farlo cadere." };
++            return true;
++        case ACTOR_BOSS_DODONGO:
++            *out = { "It swallows everything when it breathes in... what if it swallowed the wrong thing?",
++                     "Quando prende fiato ingoia tutto... e se ingoiasse la cosa sbagliata?",
++                     "Feed it something explosive while its mouth is open, then strike while it's dazed.",
++                     "Dagli da mangiare qualcosa di esplosivo mentre ha la bocca aperta, poi colpiscilo quando è stordito." };
++            return true;
++        case ACTOR_BOSS_VA:
++            *out = { "It hides under the lava and comes out of the holes. Be ready before it appears.",
++                     "Si nasconde sotto la lava ed esce dai buchi. Fatti trovare pronto prima che spunti.",
++                     "A heavy blow on its head while it peeks out leaves it open. Watch the falling rocks.",
++                     "Un colpo pesante sulla testa quando spunta lo lascia scoperto. Attento alle rocce che cadono." };
++            return true;
++        case ACTOR_BOSS_GANONDROF:
++            *out = { "Only one of the riders is real... and its magic doesn't have to hit you.",
++                     "Solo uno dei cavalieri è vero... e la sua magia non deve per forza colpire te.",
++                     "Its energy balls can be sent back. Your sword is enough, if your timing is right.",
++                     "Le sue sfere di energia si possono rimandare indietro. Basta la spada, con il tempo giusto." };
++            return true;
++        case ACTOR_BOSS_FD:
++        case ACTOR_BOSS_FD2:
++            *out = { "This dragon is all fire, but its head is still a head. Something heavy would hurt it.",
++                     "Questo drago è tutto fuoco, ma la testa resta una testa. Qualcosa di pesante gli farebbe male.",
++                     "Hit its head with a strong, heavy weapon when it surfaces from a hole.",
++                     "Colpiscigli la testa con un'arma forte e pesante quando esce da un buco." };
++            return true;
++        case ACTOR_BOSS_MO:
++            *out = { "All that water is only its body... look for what moves inside it.",
++                     "Tutta quell'acqua è solo il suo corpo... cerca quello che si muove dentro.",
++                     "The core is its weak point. Pull it out of the water, then strike it.",
++                     "Il nucleo è il suo punto debole. Tiralo fuori dall'acqua, poi colpiscilo." };
++            return true;
++        case ACTOR_BOSS_SST:
++            *out = { "Two hands, one eye you can't see... can you trust your eyes here?",
++                     "Due mani e un occhio che non si vede... puoi fidarti dei tuoi occhi qui?",
++                     "Stun both hands first. Then look at it with eyes that see the truth.",
++                     "Prima stordisci entrambe le mani. Poi guardalo con occhi che vedono la verità." };
++            return true;
++        case ACTOR_BOSS_TW:
++            *out = { "Fire against ice, ice against fire... maybe they can hurt each other.",
++                     "Fuoco contro ghiaccio, ghiaccio contro fuoco... forse possono ferirsi a vicenda.",
++                     "A mirrored shield can gather their magic. Collect it, then send it to the other sister.",
++                     "Uno scudo a specchio può raccogliere la loro magia. Caricalo, poi rimandala all'altra sorella." };
++            return true;
++        case ACTOR_BOSS_GANON: // Ganondorf
++            *out = { "He fights with light and darkness. Not all of his attacks have to be dodged.",
++                     "Combatte con luce e oscurità. Non tutti i suoi attacchi vanno schivati.",
++                     "Send his light back to him. When he's stunned, a sacred arrow will do the rest.",
++                     "Rimandagli la sua luce. Quando è stordito, una freccia sacra farà il resto." };
++            return true;
++        case ACTOR_BOSS_GANON2: // Ganon
++            *out = { "This beast is strong in front... but every beast has a weak spot.",
++                     "Questa bestia è fortissima davanti... ma ogni bestia ha un punto debole.",
++                     "Blind or stun it, then get behind it. Its tail is the target.",
++                     "Accecala o stordiscila, poi mettiti dietro. Il bersaglio è la coda." };
++            return true;
++        default:
++            return false;
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Nemici e mini-boss agganciati
++// ---------------------------------------------------------------------------------------------
++bool EnemyTip(Actor* a, Tip* out) {
++    switch (a->id) {
++        case ACTOR_EN_TORCH2:
++            *out = { "It copies every move you make... do something it can't copy.",
++                     "Copia ogni tua mossa... fai qualcosa che non può copiare.",
++                     "Try a weapon or an item it doesn't have, or strike when it lands from a jump.",
++                     "Prova un'arma o un oggetto che lui non ha, o colpiscilo quando atterra da un salto." };
++            return true;
++        case ACTOR_EN_IK:
++            *out = { "Slow, but every swing is devastating. Patience is your best weapon.",
++                     "Lento, ma ogni colpo è devastante. La pazienza è la tua arma migliore.",
++                     "Dodge its swing and strike while it recovers. Its armor falls piece by piece.",
++                     "Schiva il colpo e attacca mentre si riprende. La sua armatura cade pezzo per pezzo." };
++            return true;
++        case ACTOR_EN_TEST:
++            *out = { "It blocks well and hits hard. Wait for it to attack first.",
++                     "Para bene e colpisce forte. Aspetta che attacchi per primo.",
++                     "After its swing it's open for a moment. A jump attack can break its guard.",
++                     "Dopo il suo colpo resta scoperto per un attimo. Un attacco in salto può rompere la guardia." };
++            return true;
++        case ACTOR_EN_ZF:
++            *out = { "It jumps away from your blade. Don't chase it, let it come to you.",
++                     "Salta via dalla tua lama. Non inseguirlo, lascia che venga da te.",
++                     "Block its blow, then counter right away.",
++                     "Para il suo colpo, poi contrattacca subito." };
++            return true;
++        case ACTOR_EN_DH:
++            *out = { "Those hands want to grab you... the body is where the danger hides.",
++                     "Quelle mani vogliono afferrarti... il pericolo vero è il corpo.",
++                     "When it leans down to bite, its head is exposed.",
++                     "Quando si abbassa per mordere, la testa resta scoperta." };
++            return true;
++        case ACTOR_EN_FD:
++            *out = { "Its flames protect it. Take them away and it's defenseless.",
++                     "Le fiamme lo proteggono. Toglile e resta indifeso.",
++                     "Something that pulls could tear its fire off. Then chase it down.",
++                     "Qualcosa che tira potrebbe strappargli il fuoco. Poi inseguilo." };
++            return true;
++        case ACTOR_EN_BIGOKUTA:
++            *out = { "Its front is tough. Maybe it has a softer side.",
++                     "Davanti è durissimo. Forse ha un lato più morbido.",
++                     "Get behind it and strike its back.",
++                     "Mettiti dietro e colpiscilo alle spalle." };
++            return true;
++        case ACTOR_EN_WF:
++            *out = { "It dodges anything coming from the front.",
++                     "Schiva tutto quello che arriva da davanti.",
++                     "Its back and tail are weak. Wait for its lunge, then circle around.",
++                     "Schiena e coda sono deboli. Aspetta il suo scatto, poi giragli intorno." };
++            return true;
++        case ACTOR_EN_RD:
++            *out = { "Don't meet its gaze for too long...",
++                     "Non incrociare il suo sguardo troppo a lungo...",
++                     "Its scream freezes you. Keep your distance, or play something bright and warm.",
++                     "Il suo urlo ti paralizza. Stai a distanza, o suona qualcosa di caldo e luminoso." };
++            return true;
++        case ACTOR_EN_RR:
++            *out = { "Don't let it swallow you... it likes your gear more than you.",
++                     "Non farti ingoiare... gli piace il tuo equipaggiamento più di te.",
++                     "Strike it from a distance and back off when it lunges.",
++                     "Colpiscilo da lontano e allontanati quando si allunga." };
++            return true;
++        case ACTOR_EN_PEEHAT:
++            *out = { "Those blades... its weak point is where they spin from.",
++                     "Quelle lame... il punto debole è da dove girano.",
++                     "Its roots underneath are exposed when it lands.",
++                     "Le radici sotto restano scoperte quando atterra." };
++            return true;
++        case ACTOR_EN_DODONGO:
++            *out = { "It's tough on the outside. What about the inside?",
++                     "Fuori è duro. E dentro?",
++                     "It swallows what you throw at its mouth. Its tail is weaker too.",
++                     "Ingoia quello che gli lanci in bocca. Anche la coda è più debole." };
++            return true;
++        case ACTOR_EN_VM:
++            *out = { "That eye never blinks... unless something forces it to.",
++                     "Quell'occhio non sbatte mai... a meno che qualcosa non lo costringa.",
++                     "An explosion would close its eye for good.",
++                     "Un'esplosione gli chiuderebbe l'occhio per sempre." };
++            return true;
++        case ACTOR_EN_ANUBICE:
++            *out = { "It follows your every step... fire is its whole being.",
++                     "Segue ogni tuo passo... il fuoco è tutto il suo essere.",
++                     "Fire burns it, even its own. Lead it near flames.",
++                     "Il fuoco lo brucia, anche il suo. Portalo vicino alle fiamme." };
++            return true;
++        case ACTOR_EN_GELDB:
++            *out = { "She is fast and guards well. Watch her spins.",
++                     "È veloce e para bene. Osserva le sue piroette.",
++                     "Block, then strike right after her attack ends.",
++                     "Para, poi colpisci subito dopo la fine del suo attacco." };
++            return true;
++        case ACTOR_EN_FZ:
++            *out = { "Cold and hard... the opposite would work wonders.",
++                     "Freddo e duro... il contrario farebbe miracoli.",
++                     "Fire melts it in an instant.",
++                     "Il fuoco lo scioglie in un istante." };
++            return true;
++        case ACTOR_EN_TP:
++            *out = { "Only one part of it is alive...", "Solo una parte di lui è viva...",
++                     "Only the head can be hurt.", "Si può ferire solo la testa." };
++            return true;
++        case ACTOR_EN_SB:
++            *out = { "Closed shells don't break. Wait for it to open.", "Le conchiglie chiuse non si rompono. Aspetta che si apra.",
++                     nullptr, nullptr };
++            return true;
++        case ACTOR_EN_OKUTA:
++        case ACTOR_EN_DEKUNUTS:
++            *out = { "What it shoots at you could go back where it came from.",
++                     "Quello che ti spara potrebbe tornare da dove è venuto.",
++                     "Hold up your shield and send its shots back.",
++                     "Alza lo scudo e rimandagli i colpi." };
++            return true;
++        case ACTOR_EN_FLOORMAS:
++        case ACTOR_EN_WALLMAS:
++            *out = { "Watch the ground... and the shadows on it.", "Guarda il pavimento... e le ombre sopra.",
++                     "When it splits, finish the small pieces quickly before they rejoin.",
++                     "Quando si divide, finisci in fretta i pezzi piccoli prima che si riuniscano." };
++            return true;
++        case ACTOR_EN_MB:
++            *out = { "It charges in a straight line.", "Carica in linea retta.",
++                     "Step aside at the last moment and let it hit the wall.",
++                     "Spostati all'ultimo momento e lascialo sbattere contro il muro." };
++            return true;
++        case ACTOR_EN_AM:
++            *out = { "Statues don't move... do they?", "Le statue non si muovono... vero?",
++                     "It wakes up when touched. Strike it from behind when it stops.",
++                     "Si sveglia quando lo tocchi. Colpiscilo da dietro quando si ferma." };
++            return true;
++        default:
++            return false;
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Consigli generali per dungeon (come si "pensa" in quel luogo)
++// ---------------------------------------------------------------------------------------------
++void DungeonTips(s16 scene, std::vector<Tip>& v) {
++    switch (scene) {
++        case SCENE_DEKU_TREE:
++            v.push_back({ "Sometimes the way forward is down, not up.", "A volte la strada è verso il basso, non verso l'alto.",
++                          "Something soft below could break a fall from high above.",
++                          "Qualcosa di morbido sotto potrebbe attutire una caduta dall'alto." });
++            v.push_back({ "Fire burns more than torches.", "Il fuoco brucia più delle torce.",
++                          "A burning stick can carry fire where it can't reach alone.",
++                          "Un bastone acceso può portare il fuoco dove da solo non arriva." });
++            break;
++        case SCENE_DODONGOS_CAVERN:
++            v.push_back({ "These walls look fragile, and something explosive grows nearby.",
++                          "Questi muri sembrano fragili, e qui vicino cresce qualcosa di esplosivo.",
++                          "Bomb Flowers can be carried, or set off from far away.",
++                          "I Fiori Bomba si possono trasportare, o far esplodere da lontano." });
++            v.push_back({ "A giant skull with empty eyes... maybe they want to be filled.",
++                          "Un teschio gigante con gli occhi vuoti... forse vogliono essere riempiti.", nullptr, nullptr });
++            break;
++        case SCENE_JABU_JABU:
++            v.push_back({ "Someone here needs help getting around... and can help you in return.",
++                          "Qui c'è qualcuno che ha bisogno d'aiuto per muoversi... e può aiutarti a sua volta.",
++                          "Carry her: she is heavy enough to hold down what you can't.",
++                          "Portala in braccio: è abbastanza pesante da tenere giù quello che tu non riesci." });
++            v.push_back({ "Those tentacles come from somewhere. Find their source.",
++                          "Quei tentacoli vengono da qualche parte. Trovane l'origine.", nullptr, nullptr });
++            break;
++        case SCENE_FOREST_TEMPLE:
++            v.push_back({ "Four flames were stolen by four ghosts.", "Quattro fiamme sono state rubate da quattro fantasmi.",
++                          "Each ghost hides behind a picture or in a room. Colors matter.",
++                          "Ogni fantasma si nasconde dietro un quadro o in una stanza. I colori contano." });
++            v.push_back({ "Twisted corridors can be straightened... look for a way to change them.",
++                          "I corridoi storti si possono raddrizzare... cerca un modo per cambiarli.", nullptr, nullptr });
++            v.push_back({ "This temple hides something that lets you hit things far away.",
++                          "Questo tempio nasconde qualcosa che ti permette di colpire cose lontane.", nullptr, nullptr });
++            break;
++        case SCENE_FIRE_TEMPLE:
++            v.push_back({ "Gorons are locked up here. Freeing them is never wasted.",
++                          "Qui ci sono dei Goron imprigionati. Liberarli non è mai tempo perso.", nullptr, nullptr });
++            v.push_back({ "Some things only give way to a truly mighty blow.",
++                          "Alcune cose cedono solo a un colpo davvero potente.",
++                          "There's a weapon in this temple strong enough to crush rusted switches.",
++                          "In questo tempio c'è un'arma abbastanza forte da schiacciare gli interruttori arrugginiti." });
++            v.push_back({ "Walls of fire don't last forever. Timing is everything.",
++                          "I muri di fuoco non durano per sempre. Conta il tempismo.", nullptr, nullptr });
++            break;
++        case SCENE_WATER_TEMPLE:
++            v.push_back({ "The water level is the key to everything here.", "Il livello dell'acqua è la chiave di tutto, qui.",
++                          "Look for symbols that react to a royal song: they change the water level.",
++                          "Cerca i simboli che reagiscono a una canzone reale: cambiano il livello dell'acqua." });
++            v.push_back({ "A room you've already seen can look different with more or less water.",
++                          "Una stanza già vista può cambiare con più o meno acqua.", nullptr, nullptr });
++            v.push_back({ "Heavy boots take you down; something that pulls takes you far.",
++                          "Gli stivali pesanti ti portano giù; qualcosa che tira ti porta lontano.", nullptr, nullptr });
++            break;
++        case SCENE_SHADOW_TEMPLE:
++        case SCENE_BOTTOM_OF_THE_WELL:
++            v.push_back({ "Not everything you see is real here.", "Non tutto quello che vedi qui è reale.",
++                          "A lens that shows the truth reveals fake walls and hidden floors.",
++                          "Una lente che mostra la verità rivela muri finti e pavimenti nascosti." });
++            v.push_back({ "When in doubt, walk carefully and listen.", "Nel dubbio, cammina con attenzione e ascolta.", nullptr,
++                          nullptr });
++            break;
++        case SCENE_SPIRIT_TEMPLE:
++            v.push_back({ "Some paths here are for the young, others for the grown.",
++                          "Qui alcune strade sono per i piccoli, altre per i grandi.",
++                          "What the child can't do, the adult can... and the other way around.",
++                          "Quello che il bambino non può fare, lo fa l'adulto... e viceversa." });
++            v.push_back({ "The sun opens many things here. Light can be carried.",
++                          "Qui il sole apre molte cose. La luce si può trasportare.",
++                          "Mirrors and shields can bend the light toward sun symbols.",
++                          "Specchi e scudi possono deviare la luce verso i simboli del sole." });
++            break;
++        case SCENE_ICE_CAVERN:
++            v.push_back({ "Not all fire is red. Not all ice is ordinary.", "Non tutto il fuoco è rosso. Non tutto il ghiaccio è normale.",
++                          "Blue fire melts red ice. It can be carried in a bottle.",
++                          "Il fuoco blu scioglie il ghiaccio rosso. Si può portare in una bottiglia." });
++            break;
++        case SCENE_GERUDO_TRAINING_GROUND:
++            v.push_back({ "Each room tests a different skill. Think about what you've learned.",
++                          "Ogni stanza mette alla prova un'abilità diversa. Pensa a quello che hai imparato.", nullptr,
++                          nullptr });
++            break;
++        case SCENE_INSIDE_GANONS_CASTLE:
++            v.push_back({ "Six barriers, six trials. Each sage left their strength for you.",
++                          "Sei barriere, sei prove. Ogni saggio ti ha lasciato la sua forza.",
++                          "Every trial uses what you learned in the matching temple.",
++                          "Ogni prova usa quello che hai imparato nel tempio corrispondente." });
++            break;
++        case SCENE_GANONS_TOWER:
++            v.push_back({ "Up, always up. He is waiting at the top.", "Su, sempre più su. Ti aspetta in cima.", nullptr, nullptr });
++            break;
++        default:
++            break;
++    }
++}
++
++bool IsDungeon(s16 scene) {
++    switch (scene) {
++        case SCENE_DEKU_TREE:
++        case SCENE_DODONGOS_CAVERN:
++        case SCENE_JABU_JABU:
++        case SCENE_FOREST_TEMPLE:
++        case SCENE_FIRE_TEMPLE:
++        case SCENE_WATER_TEMPLE:
++        case SCENE_SPIRIT_TEMPLE:
++        case SCENE_SHADOW_TEMPLE:
++        case SCENE_BOTTOM_OF_THE_WELL:
++        case SCENE_ICE_CAVERN:
++        case SCENE_GERUDO_TRAINING_GROUND:
++        case SCENE_INSIDE_GANONS_CASTLE:
++        case SCENE_GANONS_TOWER:
++        case SCENE_THIEVES_HIDEOUT:
++            return true;
++        default:
++            return false;
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Consigli della stanza, dagli attori presenti
++// ---------------------------------------------------------------------------------------------
++bool Near(Actor* a, float dist) {
++    return a->xyzDistToPlayerSq < dist * dist;
++}
++
++void RoomTips(PlayState* play, std::vector<Tip>& v) {
++    int torches = 0, lit = 0, eyes = 0, floors = 0, rusty = 0, crystals = 0, locked = 0, clearBars = 0, switchBars = 0;
++    int walls = 0, rocks = 0, blocks = 0, chests = 0, golds = 0, suns = 0, timeBlocks = 0, enemies = 0;
++    const s8 room = play->roomCtx.curRoom.num;
++    auto sameRoom = [&](Actor* a) { return a->room == room || a->room < 0; };
++
++    for (int cat = 0; cat < ACTORCAT_MAX; cat++) {
++        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
++            if (a->update == nullptr) {
++                continue;
++            }
++            switch (a->id) {
++                case ACTOR_OBJ_SYOKUDAI:
++                    if (sameRoom(a) && Near(a, 1600.0f)) {
++                        torches++;
++                        if (reinterpret_cast<ObjSyokudai*>(a)->litTimer != 0) {
++                            lit++;
++                        }
++                    }
++                    break;
++                case ACTOR_OBJ_SWITCH:
++                    if (sameRoom(a) && Near(a, 1400.0f) && !Flags_GetSwitch(play, (a->params >> 8) & 0x3F)) {
++                        switch (a->params & 7) {
++                            case 0: floors++; break;
++                            case 1: rusty++; break;
++                            case 2: eyes++; break;
++                            default: crystals++; break;
++                        }
++                    }
++                    break;
++                case ACTOR_DOOR_SHUTTER: {
++                    const int type = (a->params >> 6) & 0xF;
++                    if (!Near(a, 1500.0f) || Flags_GetSwitch(play, a->params & 0x3F)) {
++                        break;
++                    }
++                    if (type == 0x0B) {
++                        locked++;
++                    } else if (type == 0x01 || type == 0x07) {
++                        if (!Flags_GetClear(play, room)) {
++                            clearBars++;
++                        }
++                    } else if (type == 0x02) {
++                        switchBars++;
++                    }
++                    break;
++                }
++                case ACTOR_BG_BREAKWALL:
++                case ACTOR_BG_HIDAN_KOWARERUKABE:
++                    if (Near(a, 450.0f)) {
++                        walls++;
++                    }
++                    break;
++                case ACTOR_OBJ_BOMBIWA:
++                case ACTOR_OBJ_HAMISHI:
++                    if (Near(a, 500.0f)) {
++                        rocks++;
++                    }
++                    break;
++                case ACTOR_OBJ_OSHIHIKI:
++                    if (Near(a, 600.0f)) {
++                        blocks++;
++                    }
++                    break;
++                case ACTOR_EN_BOX:
++                    // solo forzieri visibili e non ancora aperti (niente forzieri invisibili o da far apparire)
++                    if (sameRoom(a) && Near(a, 1500.0f) && a->draw != nullptr &&
++                        !(a->flags & ACTOR_FLAG_REACT_TO_LENS) && !Flags_GetTreasure(play, a->params & 0x1F)) {
++                        const int type = (a->params >> 12) & 0xF;
++                        if (type != 1 && type != 3 && type != 7 && type != 8 && type != 11) {
++                            chests++;
++                        }
++                    }
++                    break;
++                case ACTOR_EN_SW:
++                    if ((a->params & 0xE000) != 0 && a->colChkInfo.health > 0 && Near(a, 900.0f)) {
++                        golds++;
++                    }
++                    break;
++                case ACTOR_OBJ_LIGHTSWITCH:
++                    if (Near(a, 1200.0f)) {
++                        suns++;
++                    }
++                    break;
++                case ACTOR_OBJ_TIMEBLOCK:
++                    if (Near(a, 800.0f)) {
++                        timeBlocks++;
++                    }
++                    break;
++                default:
++                    break;
++            }
++            if (cat == ACTORCAT_ENEMY && sameRoom(a) && a->colChkInfo.health > 0 && Near(a, 1500.0f)) {
++                enemies++;
++            }
++        }
++    }
++
++    if (clearBars > 0 && enemies > 0) {
++        v.push_back({ "The way out is sealed... the monsters in here must have something to do with it.",
++                      "L'uscita è sigillata... i mostri qui dentro devono c'entrare qualcosa.",
++                      "Defeat every enemy in this room and the bars will lift.",
++                      "Sconfiggi tutti i nemici della stanza e le sbarre si alzeranno." });
++    }
++    if (torches > 0 && lit < torches) {
++        if (lit > 0) {
++            v.push_back({ "Some torches are burning, some aren't. Maybe they want to burn together.",
++                          "Alcune torce sono accese, altre no. Forse vogliono bruciare tutte insieme.",
++                          "Light every torch here, and quickly: lit torches may not stay lit for long.",
++                          "Accendi tutte le torce qui, e in fretta: quelle accese potrebbero non durare." });
++        } else {
++            v.push_back({ "These torches are cold. Fire might wake something up.",
++                          "Queste torce sono fredde. Il fuoco potrebbe risvegliare qualcosa.",
++                          "Find a way to bring fire here: a flame, a burning stick, an arrow...",
++                          "Trova un modo per portare il fuoco qui: una fiamma, un bastone acceso, una freccia..." });
++        }
++    }
++    if (eyes > 0) {
++        v.push_back({ "That eye on the wall is watching you... stare back from afar.",
++                      "Quell'occhio sul muro ti sta guardando... ricambia lo sguardo da lontano.",
++                      "Hit the eye with something that flies.", "Colpisci l'occhio con qualcosa che vola." });
++    }
++    if (floors > 0) {
++        v.push_back({ "A switch on the floor... something has to press it, or keep it pressed.",
++                      "Un interruttore sul pavimento... qualcosa deve premerlo, o tenerlo premuto.",
++                      "Step on it, or put something heavy on it: a block, a pot, maybe someone else.",
++                      "Salici sopra, o mettici qualcosa di pesante: un blocco, un vaso, magari qualcun altro." });
++    }
++    if (rusty > 0) {
++        v.push_back({ "That rusty switch won't move with a normal step.",
++                      "Quell'interruttore arrugginito non si muove con un passo normale.",
++                      "It needs a much heavier blow from above.", "Serve un colpo molto più pesante dall'alto." });
++    }
++    if (crystals > 0) {
++        v.push_back({ "That crystal reacts when hit. What changes when it does?",
++                      "Quel cristallo reagisce quando lo colpisci. Cosa cambia quando succede?", nullptr, nullptr });
++    }
++    if (switchBars > 0) {
++        v.push_back({ "These bars don't open by force. A switch must be somewhere nearby.",
++                      "Queste sbarre non si aprono con la forza. Da qualche parte c'è un interruttore.", nullptr, nullptr });
++    }
++    if (locked > 0) {
++        const u8 keys = (gSaveContext.mapIndex < 19) ? static_cast<u8>(std::max<s8>(0, gSaveContext.inventory.dungeonKeys[gSaveContext.mapIndex])) : 0;
++        if (keys > 0) {
++            v.push_back({ "You have a small key... and there's a locked door near here.",
++                          "Hai una chiave piccola... e qui vicino c'è una porta chiusa a chiave.", nullptr, nullptr });
++        } else {
++            v.push_back({ "This lock needs a small key. Have you searched every corner?",
++                          "Questa serratura vuole una chiave piccola. Hai cercato in ogni angolo?",
++                          "Keys hide in chests, behind enemies and in places you haven't reached yet.",
++                          "Le chiavi si nascondono nei forzieri, dietro ai nemici e nei posti che non hai ancora raggiunto." });
++        }
++    }
++    if (walls > 0) {
++        v.push_back({ "The air feels different near this wall... is something behind it?",
++                      "L'aria è diversa vicino a questo muro... c'è qualcosa dietro?",
++                      "A strong blast could open the way.", "Un'esplosione potente potrebbe aprire la strada." });
++    }
++    if (rocks > 0) {
++        v.push_back({ "That rock is in the way. Not every rock is forever.",
++                      "Quella roccia è d'intralcio. Non tutte le rocce sono per sempre.",
++                      "Some rocks break with explosions, others with a mighty hammer blow.",
++                      "Alcune rocce si rompono con le esplosioni, altre con un potente colpo di martello." });
++    }
++    if (blocks > 0) {
++        v.push_back({ "That block looks like it could move.", "Quel blocco sembra che si possa spostare.",
++                      "Grab it and push or pull. Where it ends up might matter.",
++                      "Afferralo e spingi o tira. Dove finisce potrebbe essere importante." });
++    }
++    if (suns > 0) {
++        v.push_back({ "That sun symbol is waiting for something bright.",
++                      "Quel simbolo del sole aspetta qualcosa di luminoso.",
++                      "Shine light on it: from a window, a mirror... or a song about the sun.",
++                      "Puntaci sopra la luce: da una finestra, uno specchio... o una canzone sul sole." });
++    }
++    if (timeBlocks > 0) {
++        v.push_back({ "That block feels... out of time.", "Quel blocco sembra... fuori dal tempo.",
++                      "A song about time could make it vanish or appear.",
++                      "Una canzone sul tempo potrebbe farlo sparire o apparire." });
++    }
++    if (chests > 0) {
++        v.push_back({ "I sense a chest nearby that hasn't been opened yet.",
++                      "Sento qui vicino un forziere che non hai ancora aperto.", nullptr, nullptr });
++    }
++    if (golds > 0) {
++        v.push_back({ "Do you hear that rattling? Something golden is close.",
++                      "Senti quel rumore secco? Qualcosa di dorato è vicino.",
++                      "Golden Skulltulas often hide on walls, in corners and up high. Some only come out at night.",
++                      "Le Skulltula d'oro si nascondono su muri, angoli e in alto. Alcune escono solo di notte." });
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Dove andare (avanzamento della storia, solo partite normali)
++// ---------------------------------------------------------------------------------------------
++void QuestTip(PlayState* play, std::vector<Tip>& v) {
++    if (IS_RANDO) {
++        v.push_back({ "Your fate has been shuffled... I can't tell you where to go. Trust your curiosity!",
++                      "Il tuo destino è stato rimescolato... non so dirti dove andare. Fidati della tua curiosità!",
++                      nullptr, nullptr });
++        return;
++    }
++    const bool emerald = CHECK_QUEST_ITEM(QUEST_KOKIRI_EMERALD);
++    const bool ruby = CHECK_QUEST_ITEM(QUEST_GORON_RUBY);
++    const bool sapphire = CHECK_QUEST_ITEM(QUEST_ZORA_SAPPHIRE);
++    if (!LINK_IS_ADULT) {
++        if (!emerald) {
++            const bool sword = CHECK_OWNED_EQUIP(EQUIP_TYPE_SWORD, EQUIP_INV_SWORD_KOKIRI);
++            const bool shield = CHECK_OWNED_EQUIP(EQUIP_TYPE_SHIELD, EQUIP_INV_SHIELD_DEKU);
++            if (!sword || !shield) {
++                v.push_back({ "A hero needs a sword and a shield. The forest hides both, one of them in plain sight.",
++                              "Un eroe ha bisogno di spada e scudo. La foresta li nasconde entrambi, uno in bella vista.",
++                              "Small holes and narrow paths in the village can lead to treasure. The shop sells shields.",
++                              "Buchi e passaggi stretti nel villaggio portano a tesori. Il negozio vende scudi." });
++            } else {
++                v.push_back({ "The Great Deku Tree is waiting for you, deep in the forest.",
++                              "Il Grande Albero Deku ti sta aspettando, nel cuore della foresta.",
++                              "The path to him is guarded. Now that you have a sword and shield, you can pass.",
++                              "La strada per arrivare da lui è sorvegliata. Ora che hai spada e scudo puoi passare." });
++            }
++        } else if (!CHECK_QUEST_ITEM(QUEST_SONG_LULLABY)) {
++            v.push_back({ "Beyond the forest, a castle on the hill... someone there dreams of you.",
++                          "Oltre la foresta, un castello sulla collina... qualcuno là ti sogna.",
++                          "The guards won't let you through the front. Maybe there's another way in.",
++                          "Le guardie non ti fanno passare dall'ingresso. Forse c'è un'altra strada." });
++        } else if (!ruby) {
++            v.push_back({ "Smoke rises from the mountain to the east... its people are hungry and worried.",
++                          "Dalla montagna a est sale del fumo... il suo popolo è affamato e preoccupato.",
++                          "Go through the village at the foot of the mountain. A royal letter opens the gate.",
++                          "Passa dal villaggio ai piedi della montagna. Una lettera reale apre il cancello." });
++        } else if (!sapphire) {
++            v.push_back({ "The river flows from a hidden kingdom... a royal song might open the way.",
++                          "Il fiume nasce da un regno nascosto... una canzone reale potrebbe aprire la strada.",
++                          "Follow the river upstream. The waterfall listens to music.",
++                          "Risali il fiume. La cascata ascolta la musica." });
++        } else {
++            v.push_back({ "The three stones shine together. A place of time awaits in the town.",
++                          "Le tre pietre brillano insieme. Un luogo del tempo ti aspetta in città.",
++                          "Go to the temple in Castle Town and play the song you were given.",
++                          "Vai al tempio della Città del Castello e suona la canzone che ti hanno dato." });
++        }
++        return;
++    }
++    const bool forest = CHECK_QUEST_ITEM(QUEST_MEDALLION_FOREST);
++    const bool fire = CHECK_QUEST_ITEM(QUEST_MEDALLION_FIRE);
++    const bool water = CHECK_QUEST_ITEM(QUEST_MEDALLION_WATER);
++    const bool shadow = CHECK_QUEST_ITEM(QUEST_MEDALLION_SHADOW);
++    const bool spirit = CHECK_QUEST_ITEM(QUEST_MEDALLION_SPIRIT);
++    if (!forest) {
++        if (INV_CONTENT(ITEM_HOOKSHOT) == ITEM_NONE) {
++            v.push_back({ "To reach high places, you'll need something new. A grave keeper once raced through Kakariko...",
++                          "Per raggiungere i posti in alto ti servirà qualcosa di nuovo. Un vecchio custode correva per Kakariko...",
++                          "Look in the graveyard of Kakariko. Someone's race left a treasure behind.",
++                          "Cerca nel cimitero di Kakariko. La gara di qualcuno ha lasciato un tesoro." });
++        } else {
++            v.push_back({ "The forest needs you again. An old friend waits in a sacred place.",
++                          "La foresta ha di nuovo bisogno di te. Una vecchia amica ti aspetta in un luogo sacro.",
++                          "Through the woods, the meadow, then up high where only something that pulls can reach.",
++                          "Attraverso il bosco, il prato, poi in alto dove arriva solo qualcosa che tira." });
++        }
++    } else if (!fire) {
++        v.push_back({ "The mountain burns... its people are in danger.", "La montagna brucia... il suo popolo è in pericolo.",
++                      "The crater is too hot without protection. The Goron city may help you.",
++                      "Il cratere è troppo caldo senza protezione. La città dei Goron può aiutarti." });
++    } else if (!water) {
++        v.push_back({ "The Zora domain has gone cold and silent. The lake below hides something.",
++                      "Il regno degli Zora è diventato freddo e silenzioso. Il lago più in basso nasconde qualcosa.",
++                      "To walk under water you'll need heavy boots. Look in the frozen places.",
++                      "Per camminare sott'acqua ti servono stivali pesanti. Cerca nei luoghi ghiacciati." });
++    } else if (!shadow) {
++        v.push_back({ "The village of Kakariko hides a dark secret beneath its graveyard.",
++                      "Il villaggio di Kakariko nasconde un oscuro segreto sotto il cimitero.",
++                      "You'll need eyes that see the truth. The village well hid them, back when you were a child.",
++                      "Ti servono occhi che vedono la verità. Il pozzo del villaggio li nascondeva, quando eri bambino." });
++    } else if (!spirit) {
++        v.push_back({ "Beyond the desert, the sands hide a temple.", "Oltre il deserto, la sabbia nasconde un tempio.",
++                      "A song from the desert colossus... and some paths there are only for a child.",
++                      "Una canzone del colosso del deserto... e lì alcune strade sono solo per un bambino." });
++    } else if (INV_CONTENT(ITEM_ARROW_LIGHT) == ITEM_NONE) {
++        v.push_back({ "Every sage is awake. Return to where your journey through time began.",
++                      "Tutti i saggi sono svegli. Torna dove è iniziato il tuo viaggio nel tempo.", nullptr, nullptr });
++    } else {
++        v.push_back({ "The tower above the castle is waiting. This is the end of the road.",
++                      "La torre sopra il castello ti aspetta. È la fine della strada.", nullptr, nullptr });
++    }
++    (void)play;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Stato della nuvoletta
++// ---------------------------------------------------------------------------------------------
++struct Bubble {
++    std::string text;
++    double start = -100.0;
++    double duration = 0.0;
++    int index = 0;
++    int total = 0;
++    bool clearer = false;
++} sBubble;
++
++u32 sContextKey = 0xFFFFFFFF;
++int sCycle = 0;
++double sLastPress = -100.0;
++
++Actor* FindBoss(PlayState* play) {
++    for (Actor* a = play->actorCtx.actorLists[ACTORCAT_BOSS].head; a != nullptr; a = a->next) {
++        Tip t;
++        if (a->update != nullptr && BossTip(a->id, &t)) {
++            return a;
++        }
++    }
++    return nullptr;
++}
++
++void AskNavi(PlayState* play, Player* player) {
++    std::vector<Tip> tips;
++    u32 key = (static_cast<u32>(play->sceneNum) << 8) | static_cast<u8>(play->roomCtx.curRoom.num);
++
++    Actor* target = player->focusActor;
++    Tip t;
++    if (target != nullptr && (target->category == ACTORCAT_BOSS ? BossTip(target->id, &t) : EnemyTip(target, &t))) {
++        tips.push_back(t);
++        key ^= static_cast<u32>(target->id) << 16;
++    } else if (Actor* boss = FindBoss(play)) {
++        BossTip(boss->id, &t);
++        tips.push_back(t);
++        key ^= static_cast<u32>(boss->id) << 16;
++    } else {
++        RoomTips(play, tips);
++        if (IsDungeon(play->sceneNum)) {
++            DungeonTips(play->sceneNum, tips);
++        } else {
++            QuestTip(play, tips);
++        }
++    }
++    if (tips.empty()) {
++        tips.push_back({ "Look around carefully: switches, cracks, torches, things that seem out of place...",
++                         "Guardati intorno con attenzione: interruttori, crepe, torce, cose fuori posto...", nullptr,
++                         nullptr });
++    }
++
++    const double now = ImGui::GetTime();
++    if (key != sContextKey || now - sLastPress > 90.0) {
++        sContextKey = key;
++        sCycle = 0;
++    }
++    sLastPress = now;
++    const int n = static_cast<int>(tips.size());
++    const int i = sCycle % n;
++    const bool clearer = (sCycle / n) >= 1 && tips[i].en2 != nullptr;
++    sCycle++;
++
++    const bool english = HPStr_Language() == HP_LANG_ENGLISH;
++    const Tip& c = tips[i];
++    const char* text = clearer ? (english || c.it2 == nullptr ? c.en2 : c.it2) : (english || c.it == nullptr ? c.en : c.it);
++
++    sBubble.text = text;
++    sBubble.start = now;
++    sBubble.duration = 4.5 + sBubble.text.size() * 0.045;
++    sBubble.index = i + 1;
++    sBubble.total = n;
++    sBubble.clearer = clearer;
++    Audio_PlaySfxGeneral(NA_SE_VO_NAVY_HEAR, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultReverb);
++}
++
++void OnPlayerUpdateGuide() {
++    PlayState* play = gPlayState;
++    if (play == nullptr || play->pauseCtx.state != 0 || play->msgCtx.msgMode != MSGMODE_NONE) {
++        return;
++    }
++    Player* player = GET_PLAYER(play);
++    if (player == nullptr || (player->stateFlags1 & PLAYER_STATE1_IN_CUTSCENE)) {
++        return;
++    }
++    const s32 mask = CVarGetInteger(HPC("HPNaviGuide.Btn"), BTN_DUP);
++    if (mask != 0 && CHECK_BTN_ALL(play->state.input[0].press.button, mask)) {
++        AskNavi(play, player);
++    }
++}
++
++// ---------------------------------------------------------------------------------------------
++// Disegno
++// ---------------------------------------------------------------------------------------------
++ImU32 Col(int r, int g, int b, float a) {
++    return IM_COL32(r, g, b, static_cast<int>(std::clamp(a, 0.0f, 1.0f) * 255.0f));
++}
++
++void Ellipse(ImDrawList* dl, ImVec2 c, float rx, float ry, float rot, ImU32 col) {
++    ImVec2 pts[20];
++    const float cs = std::cos(rot), sn = std::sin(rot);
++    for (int i = 0; i < 20; i++) {
++        const float t = 6.2831853f * i / 20.0f;
++        const float x = std::cos(t) * rx, y = std::sin(t) * ry;
++        pts[i] = ImVec2(c.x + x * cs - y * sn, c.y + x * sn + y * cs);
++    }
++    dl->AddConvexPolyFilled(pts, 20, col);
++}
++
++// Navi: alone morbido, ali che sbattono e nucleo bianco (come la fata del gioco, ma nitida a ogni risoluzione).
++void DrawNavi(ImDrawList* dl, ImVec2 c, float r, float alpha, double t) {
++    for (int i = 6; i >= 1; i--) {
++        const float k = i / 6.0f;
++        dl->AddCircleFilled(c, r * (0.9f + 2.4f * k), Col(120, 200, 255, alpha * 0.10f * (1.0f - k * 0.7f)), 32);
++    }
++    const float flap = 0.55f + 0.45f * std::sin(static_cast<float>(t) * 26.0f);
++    for (int side = -1; side <= 1; side += 2) {
++        const ImVec2 w1(c.x + side * r * 0.95f, c.y - r * 0.55f);
++        const ImVec2 w2(c.x + side * r * 0.75f, c.y + r * 0.45f);
++        Ellipse(dl, w1, r * 0.95f, r * 0.42f * flap + r * 0.08f, side * -0.6f, Col(210, 240, 255, alpha * 0.55f));
++        Ellipse(dl, w2, r * 0.62f, r * 0.30f * flap + r * 0.06f, side * 0.5f, Col(210, 240, 255, alpha * 0.40f));
++    }
++    dl->AddCircleFilled(c, r * 0.78f, Col(150, 215, 255, alpha * 0.9f), 24);
++    dl->AddCircleFilled(c, r * 0.48f, Col(255, 255, 255, alpha), 20);
++}
++
++} // namespace
++
++void HPNaviGuide_Draw(ImDrawList* dl, ImGuiViewport* vp, float scale, ImFont* font) {
++    if (!CVarGetInteger(HPC("HPNaviGuide.Enabled"), 0) || sBubble.text.empty()) {
++        return;
++    }
++    const double now = ImGui::GetTime();
++    const double age = now - sBubble.start;
++    if (age < 0.0 || age > sBubble.duration) {
++        return;
++    }
++    const float fadeIn = static_cast<float>(std::min(1.0, age / 0.18));
++    const float fadeOut = static_cast<float>(std::min(1.0, (sBubble.duration - age) / 0.35));
++    const float a = std::min(fadeIn, fadeOut);
++    const float ease = 1.0f - (1.0f - fadeIn) * (1.0f - fadeIn);
++
++    const float fs = 21.0f * std::max(scale / 0.75f, 0.8f) * 0.95f;
++    const float w = std::min(vp->Size.x * 0.56f, 760.0f * scale / 0.75f);
++    const float pad = 16.0f * scale;
++    const float orb = 34.0f * scale;
++    const float textW = w - pad * 2.0f - orb - 10.0f * scale;
++    const char* full = sBubble.text.c_str();
++    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, textW, full);
++    const float titleH = fs * 0.8f;
++    const float h = std::max(ts.y + titleH + pad * 1.8f, orb + pad * 1.5f);
++    const float x0 = vp->Pos.x + (vp->Size.x - w) * 0.5f;
++    const float y0 = vp->Pos.y + vp->Size.y * 0.06f - (1.0f - ease) * 18.0f * scale;
++    const ImVec2 p0(x0, y0), p1(x0 + w, y0 + h);
++    const float rnd = 14.0f * scale;
++
++    // Ombra e alone, poi il pannello in due toni (blu notte trasparente, come i dialoghi di Navi).
++    dl->AddRectFilled(ImVec2(p0.x + 3 * scale, p0.y + 5 * scale), ImVec2(p1.x + 3 * scale, p1.y + 5 * scale),
++                      Col(0, 0, 0, a * 0.35f), rnd);
++    for (int i = 3; i >= 1; i--) {
++        const float g = i * 3.0f * scale;
++        dl->AddRect(ImVec2(p0.x - g, p0.y - g), ImVec2(p1.x + g, p1.y + g), Col(110, 190, 255, a * 0.05f * (4 - i)),
++                    rnd + g, 0, 2.5f * scale);
++    }
++    dl->AddRectFilled(p0, p1, Col(10, 22, 52, a * 0.88f), rnd);
++    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + h * 0.48f), Col(40, 80, 150, a * 0.22f), rnd, ImDrawFlags_RoundCornersTop);
++    dl->AddRect(p0, p1, Col(150, 215, 255, a * 0.85f), rnd, 0, std::max(1.0f, 1.6f * scale));
++    dl->AddLine(ImVec2(p0.x + rnd, p0.y + 2.0f * scale), ImVec2(p1.x - rnd, p0.y + 2.0f * scale),
++                Col(255, 255, 255, a * 0.18f), std::max(1.0f, scale));
++
++    // Navi a sinistra, che fluttua piano.
++    const ImVec2 nc(p0.x + pad + orb * 0.5f, p0.y + h * 0.5f + std::sin(static_cast<float>(now) * 3.0f) * 2.5f * scale);
++    DrawNavi(dl, nc, orb * 0.36f, a, now);
++
++    // Titolo e testo che si scrive da solo (taglio su carattere UTF-8 intero).
++    const float tx = p0.x + pad + orb + 10.0f * scale;
++    const float ty = p0.y + pad * 0.8f;
++    char title[64];
++    snprintf(title, sizeof(title), "Navi  %d/%d%s", sBubble.index, sBubble.total,
++             sBubble.clearer ? "  +" : "");
++    dl->AddText(font, fs * 0.72f, ImVec2(tx, ty), Col(150, 215, 255, a), title);
++
++    size_t len = sBubble.text.size();
++    size_t shown = static_cast<size_t>(std::max(0.0, age - 0.12) * 55.0);
++    if (shown < len) {
++        while (shown < len && (static_cast<unsigned char>(full[shown]) & 0xC0) == 0x80) {
++            shown++;
++        }
++        len = shown;
++    }
++    const ImVec2 tp(tx, ty + titleH);
++    dl->AddText(font, fs, ImVec2(tp.x + 1.5f, tp.y + 1.5f), Col(0, 0, 0, a * 0.7f), full, full + len, textW);
++    dl->AddText(font, fs, tp, Col(245, 248, 255, a), full, full + len, textW);
++}
++
++static void RegisterHPNaviGuide() {
++    COND_HOOK(OnPlayerUpdate, CVarGetInteger(HPC("HPNaviGuide.Enabled"), 0), OnPlayerUpdateGuide);
++}
++
++static RegisterShipInitFunc hpNaviGuideInit(RegisterHPNaviGuide, { HPC("HPNaviGuide.Enabled") });
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPRematch.cpp b/soh/soh/Enhancements/HarkinianPad/HPRematch.cpp
 new file mode 100644
 index 00000000..9eef233e
@@ -4521,10 +5508,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..77f5fdbf
+index 00000000..f2b89863
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,259 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -4542,6 +5529,12 @@ index 00000000..77f5fdbf
 +        { "HarkinianPad Extras", { "Extra HarkinianPad", nullptr } },
 +        { "Sprint (Hold Roll)", { "Scatto (tieni la capriola)", "Come nel remake: rotola con A e continua a tenere premuto A per correre più veloce." } },
 +        { "Sprint Speed: %.2fx", { "Velocità dello scatto: %.2fx", nullptr } },
++        { "Swim Sprint", { "Scatto a nuoto", "Tieni premuto il tasto qui sotto mentre nuoti per andare più veloce, in superficie\ne sott'acqua (non con gli stivali di ferro). Con la stamina attiva ne consuma un po'." } },
++        { "Swim Sprint Button:", { "Tasto scatto a nuoto:", "Tasto da tenere premuto per nuotare veloce." } },
++        { "Swim Sprint Speed: %.2fx", { "Velocità a nuoto: %.2fx", nullptr } },
++        { "More Useful Magic", { "Magie più utili", "- L'attacco rotante caricato si carica in circa 1 secondo invece di 2.\n- Girare la levetta viene riconosciuto molto più facilmente: basta circa 3/4\n  di giro in meno di un secondo.\n- Senza abbastanza magia l'attacco caricato parte comunque (rotante normale)\n  invece di spegnersi.\n- Il Fuoco di Din esce il doppio più veloce; Fuoco di Din e Amore di Nayru\n  costano metà magia." } },
++        { "Navi Guide (Vague Hints)", { "Guida di Navi (consigli vaghi)", "Premi il tasto qui sotto e Navi ti dà un consiglio vago e senza spoiler su quello\nche hai davanti: il boss o il nemico agganciato, la stanza (torce spente, interruttori,\nporte chiuse, muri sospetti, blocchi, forzieri), come ragionare in questo dungeon\no dove andare nella storia. Premi ancora per il consiglio successivo; dopo un giro\ncompleto i consigli diventano un po' più chiari." } },
++        { "Navi Guide Button:", { "Tasto guida di Navi:", "Tasto che chiede un consiglio a Navi." } },
 +        { "Roll I-Frames (Dark Souls Dodge)", { "Invincibilità nella capriola (stile Dark Souls)", "Schivata stile Dark Souls: una breve finestra di invincibilità appena inizia la capriola.\nCon il tempismo giusto l'attacco ti attraversa (niente danni, niente contraccolpo).\nCon il tempismo sbagliato vieni colpito. La comoda finestra di fine capriola del gioco originale viene tolta." } },
 +        { "Dodge Window: %d frames", { "Finestra di schivata: %d frame", "1 frame = 1/20 di secondo. 5 = 0,25 s (difficile). 3 = molto difficile. 9 = vicino alla capriola media di Dark Souls." } },
 +        { "Jump Button", { "Tasto di salto", "Salta quando vuoi mentre sei fermo, cammini o corri a terra.\nAssegna \"Modificatore 2\" nell'editor dei comandi, oppure scegli un altro tasto qui sotto." } },
@@ -5075,10 +6068,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..d02317c3
+index 00000000..72cdb986
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,622 @@
+@@ -0,0 +1,655 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -5203,6 +6196,19 @@ index 00000000..d02317c3
 +        })
 +        .CVar(CVAR_ENHANCEMENT("HPSprint.Speed"))
 +        .Options(FloatSliderOptions().Min(1.1f).Max(2.0f).DefaultValue(1.5f).Format("%.2fx"));
++    AddWidget(path, "Swim Sprint", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Hold the button below while swimming to swim faster, on the surface\n"
++                                           "and under water (not with the Iron Boots). With Stamina on, it uses\n"
++                                           "a little stamina."));
++    AddWidget(path, "Swim Sprint Button:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Btn"))
++        .Options(BtnSelectorOptions().DefaultValue(BTN_R).Tooltip("Button to hold for the swim sprint."));
++    AddWidget(path, "Swim Sprint Speed: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Speed"))
++        .Options(FloatSliderOptions().Min(1.2f).Max(2.2f).DefaultValue(1.6f).Format("%.2fx"));
 +    AddWidget(path, "Roll I-Frames (Dark Souls Dodge)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Dark Souls dodge: a short invincibility window right after the roll starts.\n"
@@ -5255,6 +6261,15 @@ index 00000000..d02317c3
 +        .CVar(CVAR_ENHANCEMENT("HPHitStop.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Link and the enemy freeze for a split second (1/20 s) when a normal\n"
 +                                           "sword or stick hit lands: hits feel solid, like in modern action games."));
++    AddWidget(path, "More Useful Magic", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPMagic.Enabled"))
++        .Options(CheckboxOptions().Tooltip("- The charged spin attack fills in about 1 second instead of 2.\n"
++                                           "- Spinning the stick is recognised much more easily: about 3/4 of a\n"
++                                           "  circle in under a second is enough.\n"
++                                           "- Without enough magic a charged spin still comes out (normal spin)\n"
++                                           "  instead of fizzling out.\n"
++                                           "- Din's Fire comes out twice as fast; Din's Fire and Nayru's Love\n"
++                                           "  cost half the magic."));
 +    AddWidget(path, "Heavy Hits", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPHeavy.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Strong attacks feel heavier: Biggoron's sword, hammer, jump attacks\n"
@@ -5493,6 +6508,17 @@ index 00000000..d02317c3
 +                                           "to hear Navi's advice for where you are right now, whenever you want,\n"
 +                                           "without waiting for her to flash. It is the game's own hint, no spoilers\n"
 +                                           "beyond what Navi normally says. Works again and again."));
++    AddWidget(path, "Navi Guide (Vague Hints)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Press the button below and Navi gives a vague, spoiler-free hint about\n"
++                                           "what is in front of you: the boss or enemy you are locked on to, the room\n"
++                                           "(dark torches, switches, locked doors, suspicious walls, blocks, chests),\n"
++                                           "how to think in this dungeon, or where to go next in the story.\n"
++                                           "Press again for the next hint; after a full round hints get a bit clearer."));
++    AddWidget(path, "Navi Guide Button:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Btn"))
++        .Options(BtnSelectorOptions().DefaultValue(BTN_DUP).Tooltip("Button that asks Navi for a hint."));
 +    AddWidget(path, "Navi Stays Quiet Until Asked", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPNaviHint.OnRequestOnly"))
 +        .Options(CheckboxOptions().Tooltip("Navi no longer flashes by herself to offer a hint.\n"
@@ -5885,7 +6911,7 @@ index be81fcca..7407f156 100644
          sBloodFuncs[sHitInfo[ac->colType].blood](play, ac, hitPos);
      }
 diff --git a/soh/src/code/z_eff_blure.c b/soh/src/code/z_eff_blure.c
-index 56e59514..805b88ab 100644
+index 56e59514..576ba003 100644
 --- a/soh/src/code/z_eff_blure.c
 +++ b/soh/src/code/z_eff_blure.c
 @@ -2,8 +2,25 @@
@@ -5908,8 +6934,8 @@ index 56e59514..805b88ab 100644
 +// Texture coordinate across the blade for the textured trail: 0 at the tip (p1), 1 at the base (p2).
 +// Has no effect on the vanilla trail, which draws without a texture.
 +#define HP_TRAIL_TC_TIP 0
-+#define HP_TRAIL_TC_BASE (32 << 5)
-+#define HP_TRAIL_TC_MID (16 << 5)
++#define HP_TRAIL_TC_BASE (64 << 5) // HPFx textures are 64x64
++#define HP_TRAIL_TC_MID (32 << 5)
 +
  void EffectBlure_AddVertex(EffectBlure* this, Vec3f* p1, Vec3f* p2) {
      EffectBlureElement* elem;
@@ -7540,6 +8566,56 @@ index 5c9ab5c3..1b9564d9 100644
      this->unk_2FF = this->unk_2FE = 0;
      this->unk_2F8 = 8;
      Animation_Change(&this->skelAnime, &gIronKnuckleRecoverFromHorizontalAttackAnim, 1.5f, 0.0f, frames,
+diff --git a/soh/src/overlays/actors/ovl_En_M_Thunder/z_en_m_thunder.c b/soh/src/overlays/actors/ovl_En_M_Thunder/z_en_m_thunder.c
+index 03a966a4..cc95f92d 100644
+--- a/soh/src/overlays/actors/ovl_En_M_Thunder/z_en_m_thunder.c
++++ b/soh/src/overlays/actors/ovl_En_M_Thunder/z_en_m_thunder.c
+@@ -1,5 +1,8 @@
+ #include "z_en_m_thunder.h"
+ #include "objects/gameplay_keep/gameplay_keep.h"
++#include <libultraship/bridge/consolevariablebridge.h>
++
++static s32 sHPNoMagicSpin = false; // HarkinianPad extras: this charge has no magic behind it
+ 
+ #define FLAGS 0
+ 
+@@ -82,6 +85,7 @@ void EnMThunder_Init(Actor* thisx, PlayState* play2) {
+     this->actor.room = -1;
+     Actor_SetScale(&this->actor, 0.1f);
+     this->isUsingMagic = 0;
++    sHPNoMagicSpin = false;
+ 
+     if (player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING) {
+         if (!gSaveContext.isMagicAcquired || (gSaveContext.magicState != MAGIC_STATE_IDLE) ||
+@@ -160,6 +164,14 @@ void EnMThunder_ChargingSpinAttack(EnMThunder* this, PlayState* play) {
+             if ((gSaveContext.magicState != MAGIC_STATE_IDLE) ||
+                 (((this->actor.params & 0xFF00) >> 8) &&
+                  !(Magic_RequestChange(play, (this->actor.params & 0xFF00) >> 8, MAGIC_CONSUME_WAIT_PREVIEW)))) {
++                // HarkinianPad extras: without enough magic the charge still gives a normal spin attack
++                // (no magic used) instead of fizzling out.
++                if (CVarGetInteger(CVAR_ENHANCEMENT("HPMagic.Enabled"), 0)) {
++                    this->actor.params &= 0xFF;
++                    this->isUsingMagic = 1;
++                    sHPNoMagicSpin = true;
++                    goto hp_charge_ok;
++                }
+                 EnMThunder_EmptySpinAttack(this, play);
+                 EnMThunder_SetupAction(this, EnMThunder_EmptySpinAttack);
+                 this->chargeAlpha = 0;
+@@ -169,8 +181,13 @@ void EnMThunder_ChargingSpinAttack(EnMThunder* this, PlayState* play) {
+             }
+ 
+             this->isUsingMagic = 1;
++            sHPNoMagicSpin = false;
+         }
+     }
++hp_charge_ok:
++    if (sHPNoMagicSpin && (player->unk_858 > 0.84f)) {
++        player->unk_858 = 0.84f; // no magic: stay below the great spin
++    }
+ 
+     if (player->unk_858 >= 0.1f) {
+         Rumble_Request(0.0f, (s32)(player->unk_858 * 150.0f) & 0xFF, 2, (s32)(player->unk_858 * 150.0f) & 0xFF);
 diff --git a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c b/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
 index b575f3a8..18af1687 100644
 --- a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
@@ -8036,8 +9112,58 @@ index 0fa9dfac..b85408af 100644
  
      if (this->actor.params == ENZF_TYPE_DINOLFOS) {
          this->actor.speedXZ = 2.0f * speed;
+diff --git a/soh/src/overlays/actors/ovl_Magic_Fire/z_magic_fire.c b/soh/src/overlays/actors/ovl_Magic_Fire/z_magic_fire.c
+index 18fbd3f5..68996482 100644
+--- a/soh/src/overlays/actors/ovl_Magic_Fire/z_magic_fire.c
++++ b/soh/src/overlays/actors/ovl_Magic_Fire/z_magic_fire.c
+@@ -6,6 +6,10 @@
+ 
+ #include "z_magic_fire.h"
+ #include "soh/ResourceManagerHelpers.h"
++#include <libultraship/bridge/consolevariablebridge.h>
++
++// HarkinianPad extras: "More Useful Magic" makes Din's Fire come out about twice as fast.
++#define HP_FAST_DIN (CVarGetInteger(CVAR_ENHANCEMENT("HPMagic.Enabled"), 0) != 0)
+ 
+ #define FLAGS (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_UPDATE_DURING_OCARINA)
+ 
+@@ -137,21 +141,21 @@ void MagicFire_Update(Actor* thisx, PlayState* play) {
+ 
+     switch (this->action) {
+         case DF_ACTION_INITIALIZE:
+-            this->actionTimer = 30;
++            this->actionTimer = HP_FAST_DIN ? 15 : 30;
+             this->actor.scale.x = this->actor.scale.y = this->actor.scale.z = 0.0f;
+             this->actor.world.rot.x = this->actor.world.rot.y = this->actor.world.rot.z = 0;
+             this->actor.shape.rot.x = this->actor.shape.rot.y = this->actor.shape.rot.z = 0;
+             this->alphaMultiplier = 0.0f;
+-            this->scalingSpeed = 0.08f;
++            this->scalingSpeed = HP_FAST_DIN ? 0.16f : 0.08f;
+             this->action++;
+             break;
+         case DF_ACTION_EXPAND_SLOWLY: // Fire sphere slowly expands out of player for 30 frames
+-            Math_StepToF(&this->alphaMultiplier, 1.0f, 1.0f / 30.0f);
++            Math_StepToF(&this->alphaMultiplier, 1.0f, HP_FAST_DIN ? (1.0f / 15.0f) : (1.0f / 30.0f));
+             if (this->actionTimer > 0) {
+                 Math_SmoothStepToF(&this->actor.scale.x, 0.4f, this->scalingSpeed, 0.1f, 0.001f);
+                 this->actor.scale.y = this->actor.scale.z = this->actor.scale.x;
+             } else {
+-                this->actionTimer = 25;
++                this->actionTimer = HP_FAST_DIN ? 8 : 25;
+                 this->action++;
+             }
+             break;
+@@ -159,7 +163,7 @@ void MagicFire_Update(Actor* thisx, PlayState* play) {
+             if (this->actionTimer <= 0) {
+                 this->actionTimer = 15;
+                 this->action++;
+-                this->scalingSpeed = 0.05f;
++                this->scalingSpeed = HP_FAST_DIN ? 0.08f : 0.05f;
+             }
+             break;
+         case DF_ACTION_EXPAND_QUICKLY: // Sphere beings to grow again and quickly expands out until killed
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..ca990743 100644
+index 6dc2e125..b5df1b9f 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
 @@ -38,6 +38,24 @@
@@ -8065,7 +9191,24 @@ index 6dc2e125..ca990743 100644
  // Some player animations are played at this reduced speed, for reasons yet unclear.
  // This is called "adjusted" for now.
  #define PLAYER_ANIM_ADJUSTED_SPEED (2.0f / 3.0f)
-@@ -1767,6 +1785,11 @@ void Player_PlaySteppingSfx(Player* this, f32 pitchAdjustment) {
+@@ -1538,6 +1556,16 @@ static u16 sItemButtons[] = { BTN_B, BTN_CLEFT, BTN_CDOWN, BTN_CRIGHT, BTN_DUP,
+ 
+ static u8 sMagicSpellCosts[] = { 12, 24, 24, 12, 24, 12 };
+ 
++// HarkinianPad extras: with "More Useful Magic" Din's Fire and Nayru's Love cost half.
++static u8 HP_SpellCost(s32 spell) {
++    u8 cost = sMagicSpellCosts[spell];
++
++    if (CVarGetInteger(CVAR_ENHANCEMENT("HPMagic.Enabled"), 0) && ((spell == 4) || (spell == 5))) { // 4 = Nayru, 5 = Din
++        cost /= 2;
++    }
++    return cost;
++}
++
+ static u16 D_80854398[] = { NA_SE_IT_BOW_DRAW, NA_SE_IT_SLING_DRAW, NA_SE_IT_HOOKSHOT_READY };
+ 
+ static u8 sMagicArrowCosts[] = { 4, 4, 8 };
+@@ -1767,6 +1795,11 @@ void Player_PlaySteppingSfx(Player* this, f32 pitchAdjustment) {
      }
  
      func_800F4010(&this->actor.projectedPos, sfxId, pitchAdjustment);
@@ -8077,7 +9220,7 @@ index 6dc2e125..ca990743 100644
      // Gameplay stats: Count footsteps
      // Only count while game isn't complete and don't count Link's idle animations or crawling in crawlspaces
      if (!gSaveContext.ship.stats.gameComplete && !(this->stateFlags2 & PLAYER_STATE2_IDLE_FIDGET) &&
-@@ -1796,6 +1819,11 @@ void Player_PlayLandingSfx(Player* this) {
+@@ -1796,6 +1829,11 @@ void Player_PlayLandingSfx(Player* this) {
          sfxId = Player_ApplyFloorAndAgeSfxOffsets(this, NA_SE_PL_LAND);
      }
  
@@ -8089,7 +9232,73 @@ index 6dc2e125..ca990743 100644
      Player_PlaySfx(this, sfxId);
  }
  
-@@ -3831,7 +3859,8 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
+@@ -2039,6 +2077,44 @@ void Player_AnimReplaceNormalPlayLoopAdjusted(PlayState* play, Player* this, Lin
+     Player_AnimReplacePlayLoopAdjusted(play, this, anim, 0x1C);
+ }
+ 
++// HarkinianPad extras: easier spin attack. Vanilla wants a fast, wide stick circle inside 4 frames (0.2 s),
++// which a thumbstick or touch pad often misses. Here 16 frames (0.8 s) of stick angles are kept and a spin is
++// recognised when the stick turns about 3/4 of a circle in one direction without passing through the centre.
++#define HP_STICK_HISTORY 16
++static s16 sHPStickAngle[HP_STICK_HISTORY];
++static u8 sHPStickValid[HP_STICK_HISTORY];
++static s32 sHPStickIndex = 0;
++
++static s32 HP_EasySpin(void) {
++    s32 i;
++    s32 idx = sHPStickIndex;
++    s32 sum = 0;
++
++    if (!CVarGetInteger(CVAR_ENHANCEMENT("HPMagic.Enabled"), 0)) {
++        return false;
++    }
++    for (i = 0; i < HP_STICK_HISTORY - 1; i++) {
++        s32 prev = (idx + HP_STICK_HISTORY - 1) % HP_STICK_HISTORY;
++        s16 d;
++
++        if (!sHPStickValid[idx] || !sHPStickValid[prev]) {
++            break;
++        }
++        d = (s16)(sHPStickAngle[idx] - sHPStickAngle[prev]);
++        // Turning back by more than a little breaks the circle.
++        if ((sum != 0) && (((sum > 0) && (d < -0x800)) || ((sum < 0) && (d > 0x800)))) {
++            break;
++        }
++        sum += d;
++        if (ABS(sum) >= 0xB000) {
++            memset(sHPStickValid, 0, sizeof(sHPStickValid));
++            return true;
++        }
++        idx = prev;
++    }
++    return false;
++}
++
+ void Player_ProcessControlStick(PlayState* play, Player* this) {
+     s8 spinAngle;
+     s8 direction;
+@@ -2062,6 +2138,11 @@ void Player_ProcessControlStick(PlayState* play, Player* this) {
+ 
+     GameInteractor_ExecuteOnPlayerProcessStick();
+ 
++    // HarkinianPad extras: longer stick history for the easier spin attack (see HP_EasySpin).
++    sHPStickIndex = (sHPStickIndex + 1) % HP_STICK_HISTORY;
++    sHPStickAngle[sHPStickIndex] = sControlStickAngle;
++    sHPStickValid[sHPStickIndex] = (sControlStickMagnitude >= 32.0f);
++
+     this->controlStickSpinAngles[this->controlStickDataIndex] = spinAngle;
+     this->controlStickDirections[this->controlStickDataIndex] = direction;
+ }
+@@ -3459,7 +3540,7 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
+                 // Handle magic spells
+                 if (((itemAction == PLAYER_IA_FARORES_WIND) && (gSaveContext.respawn[RESPAWN_MODE_TOP].data > 0)) ||
+                     ((gSaveContext.magicCapacity != 0) && (gSaveContext.magicState == MAGIC_STATE_IDLE) &&
+-                     (gSaveContext.magic >= sMagicSpellCosts[temp]))) {
++                     (gSaveContext.magic >= HP_SpellCost(temp)))) {
+                     this->itemAction = itemAction;
+                     this->unk_6AD = 4;
+                 } else {
+@@ -3831,7 +3912,8 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
  
                  // Get saved Z Target setting.
                  // Dark Link uses Hold Targeting.
@@ -8099,7 +9308,18 @@ index 6dc2e125..ca990743 100644
  
                  this->stateFlags1 |= PLAYER_STATE1_Z_TARGETING;
  
-@@ -4496,6 +4525,9 @@ s32 func_80837B18_modified(PlayState* play, Player* this, s32 damage, u8 modifie
+@@ -4276,6 +4358,10 @@ s32 Player_CanSpinAttack(Player* this) {
+         return false;
+     }
+ 
++    if (HP_EasySpin()) {
++        return true;
++    }
++
+     iter = &this->controlStickSpinAngles[0];
+     iter2 = &sp3C[0];
+ 
+@@ -4496,6 +4582,9 @@ s32 func_80837B18_modified(PlayState* play, Player* this, s32 damage, u8 modifie
      s32 modifiedDamage = damage;
      if (modified) {
          modifiedDamage *= (1 << CVarGetInteger(CVAR_ENHANCEMENT("DamageMult"), 0));
@@ -8109,7 +9329,7 @@ index 6dc2e125..ca990743 100644
      }
  
      return Health_ChangeBy(play, modifiedDamage);
-@@ -4766,6 +4798,18 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4766,6 +4855,18 @@ s32 func_808382DC(Player* this, PlayState* play) {
              Player_PlayVoiceSfx(this, NA_SE_VO_LI_TAKEN_AWAY);
              play->haltAllActors = true;
              Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
@@ -8128,7 +9348,7 @@ index 6dc2e125..ca990743 100644
          } else if ((this->knockbackType != PLAYER_KNOCKBACK_NONE) &&
                     ((this->knockbackType >= PLAYER_KNOCKBACK_LARGE) || (this->invincibilityTimer == 0))) {
              u8 knockbackResponse[] = {
-@@ -4794,6 +4838,23 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4794,6 +4895,23 @@ s32 func_808382DC(Player* this, PlayState* play) {
                           (this->cylinder.info.atHit != NULL) && (this->cylinder.info.atHit->atFlags & 0x20000000))) {
  
                  Player_RequestRumble(this, 180, 20, 100, 0);
@@ -8152,7 +9372,16 @@ index 6dc2e125..ca990743 100644
  
                  if (!Player_IsChildWithHylianShield(this)) {
                      if (this->invincibilityTimer >= 0) {
-@@ -6143,6 +6204,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
+@@ -5921,7 +6039,7 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
+     //! When `MAGIC_STATE_CONSUME_SETUP` is set in `Player_Action_808507F4`, magic will eventually be
+     //! consumed to a stale target value. If that stale target value is higher than the current
+     //! magic value, it will be consumed to zero.
+-    Magic_RequestChange(play, sMagicSpellCosts[magicSpell], MAGIC_CONSUME_WAIT_PREVIEW);
++    Magic_RequestChange(play, HP_SpellCost(magicSpell), MAGIC_CONSUME_WAIT_PREVIEW);
+ 
+     u8 isFastFarores = CVarGetInteger(CVAR_ENHANCEMENT("FastFarores"), 0) && this->itemAction == PLAYER_IA_FARORES_WIND;
+ 
+@@ -6143,6 +6261,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
      s32 forceTalkToNavi = false;
      s32 canTalkToLockOnWithCUp;
  
@@ -8172,7 +9401,7 @@ index 6dc2e125..ca990743 100644
      canTalkToLockOnWithCUp =
          (lockOnActor != NULL) &&
          (CHECK_FLAG_ALL(lockOnActor->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_TALK_WITH_C_UP) ||
-@@ -6319,6 +6393,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
+@@ -6319,6 +6450,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
  }
  
  void func_8083BCD0(Player* this, PlayState* play, s32 controlStickDirection) {
@@ -8194,7 +9423,7 @@ index 6dc2e125..ca990743 100644
      func_80838940(this, D_80853D4C[controlStickDirection][0], !(controlStickDirection & 1) ? 5.8f : 3.5f, play,
                    NA_SE_VO_LI_SWORD_N);
  
-@@ -9771,7 +9860,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9917,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -8219,7 +9448,7 @@ index 6dc2e125..ca990743 100644
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -9845,6 +9950,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9845,6 +10007,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
                  if ((speedTarget < 3.0f) || (this->controlStickDirections[this->controlStickDataIndex] != 0)) {
                      speedTarget = 3.0f;
                  }
@@ -8230,7 +9459,17 @@ index 6dc2e125..ca990743 100644
  
                  GameInteractor_Should(VB_PLAYER_ROLL_STEER, false, this, play, yawTarget);
                  func_8083DF68(this, speedTarget, this->actor.shape.rot.y);
-@@ -12234,6 +12343,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -9952,7 +10118,8 @@ void func_80844DC8(Player* this, PlayState* play) {
+ }
+ 
+ void func_80844E3C(Player* this) {
+-    Math_StepToF(&this->unk_858, 1.0f, 0.02f);
++    // HarkinianPad extras: the charged spin fills in about 1 s instead of 2 s.
++    Math_StepToF(&this->unk_858, 1.0f, CVarGetInteger(CVAR_ENHANCEMENT("HPMagic.Enabled"), 0) ? 0.045f : 0.02f);
+ }
+ 
+ void Player_Action_80844E68(Player* this, PlayState* play) {
+@@ -12234,6 +12401,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
                  input.cur.button &= ~(BTN_A | BTN_B | BTN_CUP);
                  input.press.button &= ~(BTN_A | BTN_B | BTN_CUP);
              }
@@ -8242,7 +9481,7 @@ index 6dc2e125..ca990743 100644
          }
  
          if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
-@@ -16610,3 +16724,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -16610,3 +16782,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)
