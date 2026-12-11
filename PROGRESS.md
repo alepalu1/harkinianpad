@@ -196,3 +196,11 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   Bindings > "Navi (HarkinianPad)"), di base Select/View/Share e N; tasto N64 facoltativo.
 - **Colpo rotante facile**: piu' severo (levetta quasi a fondo, ~300 gradi in 0,55 s, niente pause o
   ritorni), per non partire per sbaglio.
+
+## Texture effetti con AI generativa
+
+- Le texture degli effetti (luce, scintilla, anello, polvere, foglia, stella d'impatto, fendente) ora
+  vengono da immagini **originali generate con un tool AI di immagini (Canva)**, chieste in stile
+  cel-shading da avventura fantasy 3D anni '90 rimasterizzata: niente immagini prese dal gioco.
+- Convertite in 64x64 IA16 (intensita' + trasparenza) da `extras/hp-fx-ai-textures.py` e incluse in
+  `HPFxTexData.h`. La scia della spada resta procedurale (e' un gradiente).
