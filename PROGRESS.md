@@ -263,3 +263,11 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   framebuffer del gioco usano tutti questo valore.
 - Diagnostica: in Extra > Grafica, sotto "Risoluzione Retina nativa", ora c'è la riga
   "Schermo: WxH px / Immagine del gioco: WxH". Se l'immagine è ancora a metà risoluzione la riga lo dice.
+
+## Bottoni A/B/C semitrasparenti
+
+- Non è un bug della mod: la texture originale dello sfondo dei bottoni (`gButtonBackgroundTex`, IA8) ha un alpha
+  parziale, quindi nel gioco originale la scena si vede attraverso i bottoni.
+- Nuova opzione Extra > HUD > "Bottoni A/B/C pieni" (`HPHud.OpaqueButtons`). È attiva di default perché l'ha
+  chiesto l'utente. Ridisegna lo sfondo di B, dei C e di A una seconda volta con lo stesso colore e alpha
+  (alpha 1-(1-a)^2), così i bottoni sembrano pieni e spariscono comunque insieme all'HUD.

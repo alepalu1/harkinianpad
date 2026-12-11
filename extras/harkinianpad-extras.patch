@@ -5976,10 +5976,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..c6ef2115
+index 00000000..89481092
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,263 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -6059,6 +6059,7 @@ index 00000000..c6ef2115
 +        { "Boss Rematches (experimental)", { "Rivincite coi boss (sperimentale)", "Rivivi un boss che hai già sconfitto, da questo menu. Compaiono solo i boss battuti,\nsolo per l'età attuale di Link. Ogni vittoria rende più difficile la rivincita successiva (più danni subiti,\npoi il boss diventa più veloce) e dà rupie più il pieno di cuori, magia e munizioni.\nDurante una rivincita non viene scritto nulla nel salvataggio e la partita viene ripristinata dopo.\nSe perdi, continui da dove avevi iniziato la rivincita." } },
 +        { "Rematches won: ", { "Rivincite vinte: ", nullptr } },
 +        { "Rematch: ", { "Rivincita: ", nullptr } },
++        { "Solid A/B/C Buttons", { "Bottoni A/B/C pieni", "I bottoni A, B e C originali sono semitrasparenti. Con questa opzione sono pieni,\nquindi la scena dietro non si vede più. Spariscono comunque insieme all'HUD." } },
 +        { "Screen: ", { "Schermo: ", nullptr } },
 +        { "Game image: ", { "Immagine del gioco: ", nullptr } },
 +        { " (half resolution: blurry)", { " (metà risoluzione: sfocata)", nullptr } },
@@ -6572,10 +6573,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..cd31ad9b
+index 00000000..7d73bd0d
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,672 @@
+@@ -0,0 +1,677 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -6677,6 +6678,11 @@ index 00000000..cd31ad9b
 +        .CVar(CVAR_ENHANCEMENT("HPHud.Buttons"))
 +        .Options(ComboboxOptions().ComboMap({ { 0, "Original" }, { 1, "Modern" } }).DefaultIndex(1).Tooltip(
 +            "Modern: round B and C buttons with the item icons and ammo.\nOn iPad they follow the touch layout. A and C-Up (Navi) stay original."));
++    AddWidget(path, "Solid A/B/C Buttons", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHud.OpaqueButtons"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "The original A, B and C buttons are see-through. With this on they are drawn solid,\n"
++            "so the scene behind them no longer shows through. They still fade out with the HUD."));
 +    AddWidget(path, "Modern Menu Theme", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPHud.MenuTheme"))
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Dark modern colors, rounded corners and more spacing in the menus."));
@@ -7722,7 +7728,7 @@ index 88c2343c..369de726 100644
                  }
  
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
-index c4661b4d..d72ed4e3 100644
+index c4661b4d..1521a587 100644
 --- a/soh/src/code/z_parameter.c
 +++ b/soh/src/code/z_parameter.c
 @@ -9,6 +9,7 @@
@@ -7733,13 +7739,16 @@ index c4661b4d..d72ed4e3 100644
  
  #include <string.h>
  #include <stdlib.h>
-@@ -26,12 +27,18 @@
+@@ -26,12 +27,21 @@
  #else
  #define HARKINIANPAD_TOUCH_ALPHA(alpha) (alpha)
  #endif
 +// HarkinianPad: con i tasti moderni i tasti B/C originali (sfondo, icona, munizioni) diventano invisibili.
 +// Tasti moderni: gli originali spariscono solo in gioco; nel menu di pausa (dove si assegnano gli
 +// oggetti ai tasti C) restano quelli originali.
++// HarkinianPad: the original button background texture is see-through. Drawing it a second time with the
++// same colour makes it look solid (alpha 1-(1-a)^2) and still fades out with the HUD.
++#define HP_OPAQUE_BTNS() (CVarGetInteger(CVAR_ENHANCEMENT("HPHud.OpaqueButtons"), 1) != 0)
 +#define HP_BTN_ALPHA(alpha) \
 +    ((HPHud_ModernButtons() && gPlayState != NULL && gPlayState->pauseCtx.state == 0) ? 0 : HARKINIANPAD_TOUCH_ALPHA(alpha))
  #include "soh/Enhancements/gameplaystats.h"
@@ -7752,7 +7761,7 @@ index c4661b4d..d72ed4e3 100644
  extern MessageTableEntry* sNesMessageEntryTablePtr;
  extern MessageTableEntry* sGerMessageEntryTablePtr;
  extern MessageTableEntry* sFraMessageEntryTablePtr;
-@@ -3454,6 +3461,72 @@ void Interface_DrawLineupTick(PlayState* play) {
+@@ -3454,6 +3464,72 @@ void Interface_DrawLineupTick(PlayState* play) {
      CLOSE_DISPS(play->state.gfxCtx);
  }
  
@@ -7825,7 +7834,7 @@ index c4661b4d..d72ed4e3 100644
  void Interface_DrawMagicBar(PlayState* play) {
      InterfaceContext* interfaceCtx = &play->interfaceCtx;
      s16 magicDrop = R_MAGIC_BAR_LARGE_Y - R_MAGIC_BAR_SMALL_Y + 2;
-@@ -3556,6 +3629,9 @@ void Interface_DrawMagicBar(PlayState* play) {
+@@ -3556,6 +3632,9 @@ void Interface_DrawMagicBar(PlayState* play) {
              PosX_MidEnd = PosX_MidEnd_original;
              rMagicFillX = rMagicFillX_original;
          }
@@ -7835,7 +7844,7 @@ index c4661b4d..d72ed4e3 100644
  
          Gfx_SetupDL_39Overlay(play->state.gfxCtx);
  
-@@ -4216,7 +4292,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4216,16 +4295,20 @@ void Interface_DrawItemButtons(PlayState* play) {
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, bButtonColor.r, bButtonColor.g, bButtonColor.b,
@@ -7844,7 +7853,12 @@ index c4661b4d..d72ed4e3 100644
      gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 255);
  
      OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gButtonBackgroundTex, BBtn_Size, BBtn_Size, PosX_BtnB, PosY_BtnB,
-@@ -4225,7 +4301,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+                                   BBtnScaled, BBtnScaled, BBtn_factor, BBtn_factor);
++    if (HP_OPAQUE_BTNS()) {
++        OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gButtonBackgroundTex, BBtn_Size, BBtn_Size, PosX_BtnB,
++                                      PosY_BtnB, BBtnScaled, BBtnScaled, BBtn_factor, BBtn_factor);
++    }
+ 
      // C-Left Button Color & Texture
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -7853,7 +7867,7 @@ index c4661b4d..d72ed4e3 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Left_BTN_Pos[0] << 2, C_Left_BTN_Pos[1] << 2,
                              (C_Left_BTN_Pos[0] + CLeftDrawSize) << 2,
                              (C_Left_BTN_Pos[1] + CLeftDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4233,7 +4309,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4233,7 +4316,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Down Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cDownButtonColor.r, cDownButtonColor.g, cDownButtonColor.b,
@@ -7862,7 +7876,7 @@ index c4661b4d..d72ed4e3 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Down_BTN_Pos[0] << 2, C_Down_BTN_Pos[1] << 2,
                              (C_Down_BTN_Pos[0] + CDownDrawSize) << 2,
                              (C_Down_BTN_Pos[1] + CDownDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4241,7 +4317,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4241,7 +4324,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Right Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cRightButtonColor.r, cRightButtonColor.g, cRightButtonColor.b,
@@ -7871,7 +7885,7 @@ index c4661b4d..d72ed4e3 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Right_BTN_Pos[0] << 2, C_Right_BTN_Pos[1] << 2,
                              (C_Right_BTN_Pos[0] + CRightDrawSize) << 2,
                              (C_Right_BTN_Pos[1] + CRightDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4475,13 +4551,13 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4475,19 +4558,25 @@ void Interface_DrawItemButtons(PlayState* play) {
  
              if (temp == 1) {
                  gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -7888,7 +7902,29 @@ index c4661b4d..d72ed4e3 100644
              }
  
              OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gButtonBackgroundTex), 32, 32, ItemIconPos[temp - 1][0],
-@@ -5318,7 +5394,7 @@ void Interface_Draw(PlayState* play) {
+                                           ItemIconPos[temp - 1][1], ItemIconWidthFactor[temp - 1][0],
+                                           ItemIconWidthFactor[temp - 1][0], ItemIconWidthFactor[temp - 1][1],
+                                           ItemIconWidthFactor[temp - 1][1]);
++            if (HP_OPAQUE_BTNS()) {
++                OVERLAY_DISP = Gfx_TextureIA8(
++                    OVERLAY_DISP, ((u8*)gButtonBackgroundTex), 32, 32, ItemIconPos[temp - 1][0],
++                    ItemIconPos[temp - 1][1], ItemIconWidthFactor[temp - 1][0], ItemIconWidthFactor[temp - 1][0],
++                    ItemIconWidthFactor[temp - 1][1], ItemIconWidthFactor[temp - 1][1]);
++            }
+ 
+             const char* cButtonIcons[] = { gButtonBackgroundTex, gEquippedItemOutlineTex, gEmptyCLeftArrowTex,
+                                            gEmptyCDownArrowTex, gEmptyCRightArrowTex };
+@@ -5111,6 +5200,9 @@ void Interface_DrawActionButton(PlayState* play, f32 x, f32 y) {
+                         G_TX_NOLOD);
+ 
+     gSP1Quadrangle(OVERLAY_DISP++, 0, 2, 3, 1, 0);
++    if (HP_OPAQUE_BTNS()) {
++        gSP1Quadrangle(OVERLAY_DISP++, 0, 2, 3, 1, 0);
++    }
+ 
+     CLOSE_DISPS(play->state.gfxCtx);
+ }
+@@ -5318,7 +5410,7 @@ void Interface_Draw(PlayState* play) {
      if (pauseCtx->debugState == 0) {
          Interface_InitVertices(play);
          func_8008A994(interfaceCtx);
@@ -7897,7 +7933,7 @@ index c4661b4d..d72ed4e3 100644
              HealthMeter_Draw(play);
          }
  
-@@ -5430,7 +5506,8 @@ void Interface_Draw(PlayState* play) {
+@@ -5430,7 +5522,8 @@ void Interface_Draw(PlayState* play) {
                      case SCENE_GANONS_TOWER_COLLAPSE_INTERIOR:
                      case SCENE_INSIDE_GANONS_CASTLE_COLLAPSE:
                      case SCENE_TREASURE_BOX_SHOP:
@@ -7907,7 +7943,7 @@ index c4661b4d..d72ed4e3 100644
                              s16 X_Margins_SKC;
                              s16 Y_Margins_SKC;
                              if (CVarGetInteger(CVAR_COSMETIC("HUD.SmallKey.UseMargins"), 0) != 0) {
-@@ -5561,8 +5638,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5561,8 +5654,13 @@ void Interface_Draw(PlayState* play) {
              Interface_DrawLineupTick(play);
          }
  
@@ -7922,7 +7958,7 @@ index c4661b4d..d72ed4e3 100644
          }
  
          Minimap_Draw(play);
-@@ -5579,7 +5661,8 @@ void Interface_Draw(PlayState* play) {
+@@ -5579,7 +5677,8 @@ void Interface_Draw(PlayState* play) {
              }
  
              // Render enemy health bar after Z-target to leverage set variables
@@ -7932,7 +7968,7 @@ index c4661b4d..d72ed4e3 100644
                  Interface_DrawEnemyHealthBar(&play->actorCtx.targetCtx, play);
              }
          }
-@@ -5592,7 +5675,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5592,7 +5691,7 @@ void Interface_Draw(PlayState* play) {
  
          gDPPipeSync(OVERLAY_DISP++);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7941,7 +7977,7 @@ index c4661b4d..d72ed4e3 100644
          gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATERGBA_PRIM, G_CC_MODULATERGBA_PRIM);
  
          if (!(interfaceCtx->unk_1FA)) {
-@@ -5612,7 +5695,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5612,7 +5711,7 @@ void Interface_Draw(PlayState* play) {
                      gDPPipeSync(OVERLAY_DISP++);
                      gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
                                        0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
@@ -7950,7 +7986,7 @@ index c4661b4d..d72ed4e3 100644
                  }
              }
          } else {
-@@ -5696,13 +5779,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5696,13 +5795,13 @@ void Interface_Draw(PlayState* play) {
          // C-Left Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[1] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7966,7 +8002,7 @@ index c4661b4d..d72ed4e3 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5710,13 +5793,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5710,13 +5809,13 @@ void Interface_Draw(PlayState* play) {
          // C-Down Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[2] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7982,7 +8018,7 @@ index c4661b4d..d72ed4e3 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5724,13 +5807,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5724,13 +5823,13 @@ void Interface_Draw(PlayState* play) {
          // C-Right Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[3] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -7998,7 +8034,7 @@ index c4661b4d..d72ed4e3 100644
          }
  
          if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
-@@ -5905,7 +5988,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5905,7 +6004,7 @@ void Interface_Draw(PlayState* play) {
          gSPClearGeometryMode(OVERLAY_DISP++, G_CULL_BOTH);
          gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, aButtonColor.r, aButtonColor.g, aButtonColor.b,
@@ -8007,7 +8043,7 @@ index c4661b4d..d72ed4e3 100644
          if (fullUi) {
              Interface_DrawActionButton(play, PosX_BtnA, PosY_BtnA);
          }
-@@ -5914,7 +5997,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5914,7 +6013,7 @@ void Interface_Draw(PlayState* play) {
          gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,
                            PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -8016,7 +8052,7 @@ index c4661b4d..d72ed4e3 100644
          gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 0);
          Matrix_Translate(-138.0f + rAIconX, rAIconY, WREG(46 + languageOffset) / 10.0f, MTXMODE_NEW);
          Matrix_Scale(nativeHudButtonScale, nativeHudButtonScale, nativeHudButtonScale, MTXMODE_APPLY);
-@@ -6017,7 +6100,7 @@ void Interface_Draw(PlayState* play) {
+@@ -6017,7 +6116,7 @@ void Interface_Draw(PlayState* play) {
                              CarrotsPosX = -9999;
                          }
                      }
