@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..c05ddd52
+index 00000000..6874c69c
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,1540 @@
+@@ -0,0 +1,1551 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -625,6 +625,14 @@ index 00000000..c05ddd52
 +    return true;
 +}
 +
++// Modalita' daltonici: vita in blu e postura rotta in bianco (rosso/verde/giallo si confondono).
++bool Colorblind() {
++    return CVarGetInteger(HPC("HPHud.Colorblind"), 0) != 0;
++}
++ImU32 BrokenColor(int alpha) {
++    return Colorblind() ? IM_COL32(255, 255, 255, alpha) : IM_COL32(255, 60, 40, alpha);
++}
++
 +ImU32 PostureColor(float f, int alpha) {
 +    // giallo -> arancio -> rosso man mano che si riempie
 +    const int r = 255;
@@ -668,7 +676,7 @@ index 00000000..c05ddd52
 +        if (broken) {
 +            const float blink = 0.6f + 0.4f * std::sin(static_cast<float>(ImGui::GetTime()) * 14.0f);
 +            dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w, y0 + h),
-+                              IM_COL32(255, 60, 40, static_cast<int>(255 * blink)), 3.0f * scale);
++                              BrokenColor(static_cast<int>(255 * blink)), 3.0f * scale);
 +        } else {
 +            dl->AddRectFilled(ImVec2(c.x - half, y0), ImVec2(c.x + half, y0 + h), PostureColor(f, 240), 3.0f * scale);
 +        }
@@ -737,8 +745,8 @@ index 00000000..c05ddd52
 +    const float y0 = c.y - h - 14.0f * scale; // sopra la barra della postura
 +    dl->AddRectFilled(ImVec2(x0 - 2, y0 - 2), ImVec2(x0 + w + 2, y0 + h + 2), IM_COL32(0, 0, 0, 180), 4.0f * scale);
 +    if (f > 0.0f) {
-+        const ImU32 top = IM_COL32(255, 100, 100, 250);
-+        const ImU32 bot = IM_COL32(170, 20, 35, 250);
++        const ImU32 top = Colorblind() ? IM_COL32(110, 180, 255, 250) : IM_COL32(255, 100, 100, 250);
++        const ImU32 bot = Colorblind() ? IM_COL32(20, 80, 170, 250) : IM_COL32(170, 20, 35, 250);
 +        dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x0 + w * f, y0 + h), top, top, bot, bot);
 +    }
 +    dl->AddRect(ImVec2(x0 - 2, y0 - 2), ImVec2(x0 + w + 2, y0 + h + 2), IM_COL32(235, 235, 245, 170), 4.0f * scale, 0,
@@ -1289,7 +1297,9 @@ index 00000000..c05ddd52
 +    }
 +
 +    void DrawOverlay(ImDrawList* dl, ImGuiViewport* vp) {
-+        const float sc = std::max(vp->Size.y / 1080.0f, 0.6f);
++        // Scala dell'HUD scelta dal giocatore (testi e barre piu' grandi o piu' piccoli).
++        const float userScale = std::clamp(CVarGetFloat(HPC("HPHud.Scale"), 1.0f), 0.6f, 1.8f);
++        const float sc = std::max(vp->Size.y / 1080.0f, 0.6f) * userScale;
 +        PlayState* play = gPlayState;
 +        const bool inGame = play != nullptr && gSaveContext.gameMode == GAMEMODE_NORMAL;
 +        if (inGame) {
@@ -1334,7 +1344,8 @@ index 00000000..c05ddd52
 +
 +        dl->AddRectFilled(ImVec2(x0 - 3, y0 - 3), ImVec2(x0 + w + 3, y0 + h + 3), IM_COL32(10, 10, 10, a * 200 / 255), 2.0f);
 +        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w * lag, y0 + h), IM_COL32(230, 220, 200, a), 1.0f);
-+        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w * frac, y0 + h), IM_COL32(200, 30, 30, a), 1.0f);
++        dl->AddRectFilled(ImVec2(x0, y0), ImVec2(x0 + w * frac, y0 + h),
++                          Colorblind() ? IM_COL32(40, 110, 210, a) : IM_COL32(200, 30, 30, a), 1.0f);
 +        dl->AddRect(ImVec2(x0 - 3, y0 - 3), ImVec2(x0 + w + 3, y0 + h + 3), IM_COL32(220, 200, 150, a), 2.0f, 0, 2.0f);
 +
 +        if (PostureOn()) {
@@ -1346,7 +1357,7 @@ index 00000000..c05ddd52
 +                const float ph = 6.0f * scale;
 +                dl->AddRectFilled(ImVec2(x0, py), ImVec2(x0 + w, py + ph), IM_COL32(10, 10, 10, a * 200 / 255));
 +                dl->AddRectFilled(ImVec2(x0 + w * (1.0f - pf) * 0.5f, py), ImVec2(x0 + w * (1.0f + pf) * 0.5f, py + ph),
-+                                  broken ? IM_COL32(255, 80, 40, a) : IM_COL32(235, 190, 60, a));
++                                  broken ? BrokenColor(a) : IM_COL32(235, 190, 60, a));
 +            }
 +        }
 +        if (sBoss.introFrames < 60 && sBoss.name != nullptr) {
@@ -1627,10 +1638,10 @@ index 00000000..34c6a864
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..1991c85d
+index 00000000..90c1a7a6
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,134 @@
 +#include "HPExtra.h"
 +
 +#include <cstdio>
@@ -1653,7 +1664,7 @@ index 00000000..1991c85d
 +    CVAR_ENHANCEMENT("HPGfx.Water"),
 +    CVAR_ENHANCEMENT("HPLockMode.Enabled"), CVAR_ENHANCEMENT("HPParry.Enabled"),
 +    CVAR_ENHANCEMENT("HPPosture.Enabled"), CVAR_ENHANCEMENT("HPNaviInfo.Enabled"),
-+    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"), CVAR_ENHANCEMENT("HPMap.ShowLink"),
++    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"), CVAR_ENHANCEMENT("HPMap.ShowLink"), CVAR_ENHANCEMENT("HPHitStop.Enabled"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
 +constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
@@ -1695,12 +1706,82 @@ index 00000000..1991c85d
 +    CVarSave();
 +    ShipInit::InitAll();
 +}
++
++// ---------------------------------------------------------------------------------------------
++// "Esperienza moderna": un tocco accende un insieme di extra gia' bilanciato.
++// I valori precedenti vengono salvati e "Annulla" li rimette esattamente com'erano.
++namespace {
++struct ModernCvar {
++    const char* name;
++    int value;
++};
++const ModernCvar kModern[] = {
++    { CVAR_ENHANCEMENT("HPSprint.Enabled"), 1 },     { CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPHeavy.Enabled"), 1 },      { CVAR_ENHANCEMENT("HPCharged.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPHitStop.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPSwordTrail.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPParticles.Enabled"), 1 },  { CVAR_ENHANCEMENT("HPTerrain.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPAtmosphere.Enabled"), 1 }, { CVAR_ENHANCEMENT("HPLockMode.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPLockOn.Enabled"), 1 },     { CVAR_ENHANCEMENT("HPParry.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPPosture.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPBossBar.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPReticle.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPMap.ShowLink"), 1 },
++    { CVAR_ENHANCEMENT("HPNaviInfo.Enabled"), 1 },   { CVAR_ENHANCEMENT("HPNaviHint.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPNaviHint.OnRequestOnly"), 1 },
++    { CVAR_ENHANCEMENT("HPGfx.PostFX"), 1 },
++    // Gia' presenti in Ship of Harkinian:
++    { CVAR_ENHANCEMENT("Autosave"), 1 },             { CVAR_ENHANCEMENT("AutosaveNotification"), 1 },
++};
++constexpr int kModernCount = sizeof(kModern) / sizeof(kModern[0]);
++constexpr const char* kModernActive = CVAR_ENHANCEMENT("HPModern.Active");
++
++std::string ModernSaved(int i) {
++    char buf[64];
++    snprintf(buf, sizeof(buf), CVAR_ENHANCEMENT("HPModern.Saved%d"), i);
++    return buf;
++}
++} // namespace
++
++bool HPExtra_ModernActive() {
++    return CVarGetInteger(kModernActive, 0) != 0;
++}
++
++void HPExtra_ApplyModern() {
++    if (HPExtra_ModernActive()) {
++        return;
++    }
++    for (int i = 0; i < kModernCount; i++) {
++        // -1 = la voce non era mai stata toccata: all'annullamento la cancelliamo (torna il default).
++        const int had = CVarGetInteger(kModern[i].name, -1);
++        CVarSetInteger(ModernSaved(i).c_str(), had);
++        CVarSetInteger(kModern[i].name, kModern[i].value);
++    }
++    CVarSetInteger(kModernActive, 1);
++    CVarSave();
++    ShipInit::InitAll();
++}
++
++void HPExtra_RevertModern() {
++    if (!HPExtra_ModernActive()) {
++        return;
++    }
++    for (int i = 0; i < kModernCount; i++) {
++        const int had = CVarGetInteger(ModernSaved(i).c_str(), -1);
++        if (had == -1) {
++            CVarClear(kModern[i].name);
++        } else {
++            CVarSetInteger(kModern[i].name, had);
++        }
++        CVarClear(ModernSaved(i).c_str());
++    }
++    CVarSetInteger(kModernActive, 0);
++    CVarSave();
++    ShipInit::InitAll();
++}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.h b/soh/soh/Enhancements/HarkinianPad/HPExtra.h
 new file mode 100644
-index 00000000..c0a6c863
+index 00000000..8aa0a8ea
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.h
-@@ -0,0 +1,10 @@
+@@ -0,0 +1,15 @@
 +#pragma once
 +// HarkinianPad: interruttore generale degli Extra ("torna al gioco originale").
 +#ifdef __cplusplus
@@ -1710,13 +1791,18 @@ index 00000000..c0a6c863
 +void HPExtra_RestoreAll();
 +// true se gli extra sono spenti con salvataggio in attesa di ripristino.
 +bool HPExtra_IsSuspended();
++// "Esperienza moderna": accende un insieme bilanciato di extra (salva i valori precedenti).
++void HPExtra_ApplyModern();
++// Rimette i valori di prima di HPExtra_ApplyModern().
++void HPExtra_RevertModern();
++bool HPExtra_ModernActive();
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..27128769
+index 00000000..97d7b715
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1086 @@
+@@ -0,0 +1,1100 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -2551,6 +2637,20 @@ index 00000000..27128769
 +        level = 2;
 +    }
 +    if (level == 0) {
++        // Hit-stop leggero per i colpi normali di spada/bastone: Link e il nemico si fermano
++        // per 1 frame (1/20 s). Da' "peso" al colpo senza rallentare il ritmo.
++        if (CVarGetInteger(CVAR_ENHANCEMENT("HPHitStop.Enabled"), 0) && (flags & (DMG_SLASH | DMG_DEKU_STICK)) &&
++            (ac->actor != NULL) &&
++            ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
++            ((u32)(play->gameplayFrames - sLastStopFrame) > 3)) {
++            sLastStopFrame = play->gameplayFrames;
++            if (player->actor.freezeTimer < 1) {
++                player->actor.freezeTimer = 1;
++            }
++            if (ac->actor->freezeTimer < 1) {
++                ac->actor->freezeTimer = 1;
++            }
++        }
 +        return;
 +    }
 +
@@ -3166,10 +3266,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..abd2da0e
+index 00000000..f28beb8c
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,183 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -3275,6 +3375,57 @@ index 00000000..abd2da0e
 +        { "Section: Bosses", { "Boss", nullptr } },
 +        { "Section: Graphics", { "Grafica (Metal: iPad e Mac)", nullptr } },
 +        { "Section: General", { "Generale", nullptr } },
++        { "Section: Modern Experience", { "Esperienza moderna", nullptr } },
++        { "Section: Original Game", { "Gioco originale", nullptr } },
++        { "Section: Posture", { "Postura", nullptr } },
++        { "Section: Aiming and Map", { "Mira e mappa", nullptr } },
++        { "Modern Experience is ON. Fine-tune each option in the other tabs.", { "Esperienza moderna ATTIVA. Puoi regolare ogni opzione nelle altre schede.", nullptr } },
++        { "One tap turns on a balanced set of extras: modern combat, HUD, effects, graphics and autosave. You can undo it at any time.", { "Un tocco accende un insieme bilanciato di extra: combattimento moderno, HUD, effetti, grafica e salvataggio automatico. Puoi annullare quando vuoi.", nullptr } },
++        { "Turn On Modern Experience", { "Attiva Esperienza moderna", nullptr } },
++        { "Undo Modern Experience", { "Annulla Esperienza moderna", nullptr } },
++        { "HUD Size: %.2fx", { "Dimensione HUD: %.2fx", "Ingrandisce o rimpicciolisce l'HUD moderno, le barre dei nemici e i testi." } },
++        { "Colorblind-Friendly Colors", { "Colori per daltonici", "Le barre della vita di nemici e boss diventano blu e la postura rotta lampeggia\nin bianco invece che in rosso, così si distinguono bene." } },
++        { "Hit-Stop on Sword Hits", { "Hit-stop sui colpi di spada", "Link e il nemico si fermano per un istante (1/20 s) quando un colpo normale\ndi spada o bastone va a segno: i colpi sembrano più solidi, come nei giochi d'azione moderni." } },
++        { "Quick Start", { "Inizio", nullptr } },
++        { "Combat", { "Combattimento", nullptr } },
++        { "Challenge", { "Sfida", nullptr } },
++        { "Movement", { "Movimento", nullptr } },
++        { "Graphics", { "Grafica", nullptr } },
++        { "Settings", { "Impostazioni", nullptr } },
++        { "Enhancements", { "Miglioramenti", nullptr } },
++        { "Randomizer", { "Randomizer", nullptr } },
++        { "Network", { "Rete", nullptr } },
++        { "Dev Tools", { "Strumenti dev", nullptr } },
++        { "General", { "Generale", nullptr } },
++        { "Audio", { "Audio", nullptr } },
++        { "Controls", { "Controlli", nullptr } },
++        { "Notifications", { "Notifiche", nullptr } },
++        { "Mod Menu", { "Mod", nullptr } },
++        { "Quality of Life", { "Qualità della vita", nullptr } },
++        { "Items", { "Oggetti", nullptr } },
++        { "Difficulty", { "Difficoltà", nullptr } },
++        { "Fixes", { "Correzioni", nullptr } },
++        { "Cheats", { "Trucchi", nullptr } },
++        { "Extra Modes", { "Modalità extra", nullptr } },
++        { "Minigames", { "Minigiochi", nullptr } },
++        { "Timers", { "Timer", nullptr } },
++        { "Skips & Speed-ups", { "Salti e velocizzazioni", nullptr } },
++        { "Cosmetics Editor", { "Editor estetico", nullptr } },
++        { "Audio Editor", { "Editor audio", nullptr } },
++        { "Gameplay Stats", { "Statistiche", nullptr } },
++        { "Time Splits", { "Tempi parziali", nullptr } },
++        { "Item Tracker", { "Tracker oggetti", nullptr } },
++        { "Check Tracker", { "Tracker controlli", nullptr } },
++        { "Entrance Tracker", { "Tracker ingressi", nullptr } },
++        { "Hint Tracker", { "Tracker indizi", nullptr } },
++        { "Starting Items", { "Oggetti iniziali", nullptr } },
++        { "Check Locations", { "Luoghi dei controlli", nullptr } },
++        { "Tricks/Glitches", { "Trucchi/Glitch", nullptr } },
++        { "Input Viewer", { "Visualizza input", nullptr } },
++        { "Save Editor", { "Editor salvataggi", nullptr } },
++        { "Console", { "Console", nullptr } },
++        { "Stats", { "Statistiche tecniche", nullptr } },
++        { "Search", { "Cerca", nullptr } },
 +        { "Disable All Extras", { "Disattiva tutti gli Extra", "Spegne tutti gli extra di HarkinianPad e riporta il gioco all'originale.\nLo stato viene salvato: puoi riaccenderli con \"Riattiva gli Extra\"." } },
 +        { "Restore Extras", { "Riattiva gli Extra", "Riaccende gli extra che erano accesi prima di spegnerli tutti." } },
 +    };
@@ -3474,6 +3625,43 @@ index 5b55b033..cefffdea 100644
      // Don't save a nonexistent section
      if (sectionID >= sectionIndex) {
          SPDLOG_ERROR("SaveSection: Section ID not registered.");
+diff --git a/soh/soh/SohGui/Menu.cpp b/soh/soh/SohGui/Menu.cpp
+index a591f279..e2267d29 100644
+--- a/soh/soh/SohGui/Menu.cpp
++++ b/soh/soh/SohGui/Menu.cpp
+@@ -11,6 +11,7 @@
+ #include "soh/Enhancements/speedrun/Speedrun.h"
+ #include "soh/OTRGlobals.h"
+ #include "SohModals.h"
++#include "soh/Enhancements/HarkinianPad/HPStrings.h"
+ 
+ extern "C" {
+ #include "z64.h"
+@@ -165,6 +166,7 @@ bool ModernMenuSidebarEntry(std::string label) {
+     ImGuiStyle& style = ImGui::GetStyle();
+     ImVec2 pos = window->DC.CursorPos;
+     const ImGuiID sidebarId = window->GetID(std::string(label + "##Sidebar").c_str());
++    label = HPTr(label); // HarkinianPad: nome mostrato nella lingua scelta (l'ID resta quello inglese)
+     ImVec2 labelSize = ImGui::CalcTextSize(label.c_str(), ImGui::FindRenderedTextEnd(label.c_str()), true);
+     pos.y += style.FramePadding.y;
+     pos.x = window->WorkRect.GetCenter().x - labelSize.x / 2;
+@@ -191,6 +193,7 @@ bool ModernMenuHeaderEntry(std::string label) {
+     ImGuiStyle& style = ImGui::GetStyle();
+     ImVec2 pos = window->DC.CursorPos;
+     const ImGuiID headerId = window->GetID(std::string(label + "##Header").c_str());
++    label = HPTr(label); // HarkinianPad: nome mostrato nella lingua scelta
+     ImVec2 labelSize = ImGui::CalcTextSize(label.c_str(), ImGui::FindRenderedTextEnd(label.c_str()), true);
+     ImRect bb = { pos, pos + labelSize + style.FramePadding * 2 };
+     ImGui::ItemSize(bb, style.FramePadding.y);
+@@ -681,7 +684,7 @@ void Menu::DrawElement() {
+         headerWidth += 200.0f;
+     }
+     for (auto& label : menuOrder) {
+-        ImVec2 size = ImGui::CalcTextSize(label.c_str());
++        ImVec2 size = ImGui::CalcTextSize(HPTr(menuEntries.at(label).label).c_str());
+         headerSizes.push_back(size);
+         headerWidth += size.x + style.FramePadding.x * 2 + style.ItemSpacing.x;
+     }
 diff --git a/soh/soh/SohGui/SohGui.cpp b/soh/soh/SohGui/SohGui.cpp
 index e00dcfae..24dc9b6b 100644
 --- a/soh/soh/SohGui/SohGui.cpp
@@ -3513,17 +3701,17 @@ index e00dcfae..24dc9b6b 100644
      mItemTrackerWindow = nullptr;
      mItemTrackerSettingsWindow = nullptr;
 diff --git a/soh/soh/SohGui/SohMenu.cpp b/soh/soh/SohGui/SohMenu.cpp
-index bf6c2844..8f598c76 100644
+index bf6c2844..2cfaa94c 100644
 --- a/soh/soh/SohGui/SohMenu.cpp
 +++ b/soh/soh/SohGui/SohMenu.cpp
-@@ -86,6 +86,7 @@ SohMenu::SohMenu(const std::string& consoleVariable, const std::string& name)
+@@ -84,6 +84,7 @@ SohMenu::SohMenu(const std::string& consoleVariable, const std::string& name)
+ }
+ 
  void SohMenu::AddMenuElements() {
++    AddMenuExtra(); // HarkinianPad: la scheda Extra per prima
      AddMenuSettings();
      AddMenuEnhancements();
-+    AddMenuExtra();
      AddMenuRandomizer();
- #ifndef SOH_DISABLE_NETWORKING
-     AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenu.h b/soh/soh/SohGui/SohMenu.h
 index feec116a..1d2c8969 100644
 --- a/soh/soh/SohGui/SohMenu.h
@@ -3538,10 +3726,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..462f6c50
+index 00000000..669a927c
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,500 @@
+@@ -0,0 +1,544 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -3583,9 +3771,15 @@ index 00000000..462f6c50
 +void SohMenu::AddMenuExtra() {
 +    AddMenuEntry("Extra", CVAR_SETTING("Menu.ExtraSidebarSection"));
 +
-+    WidgetPath path = { "Extra", "Extra", SECTION_COLUMN_1 };
-+    AddSidebarEntry("Extra", path.sidebarName, 3);
-+    path.column = SECTION_COLUMN_1;
++    // Schede (i nomi sono chiavi inglesi, tradotte quando vengono disegnate: vedi Menu.cpp).
++    AddSidebarEntry("Extra", "Quick Start", 1);
++    AddSidebarEntry("Extra", "HUD", 2);
++    AddSidebarEntry("Extra", "Combat", 2);
++    AddSidebarEntry("Extra", "Challenge", 2);
++    AddSidebarEntry("Extra", "Movement", 1);
++    AddSidebarEntry("Extra", "Graphics", 2);
++    AddSidebarEntry("Extra", "Navi", 1);
++    WidgetPath path = { "Extra", "Quick Start", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: General", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Language / Lingua", WIDGET_CVAR_COMBOBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPExtra.Lang"))
@@ -3597,12 +3791,27 @@ index 00000000..462f6c50
 +                     .ComboMap({ { HP_LANG_ITALIAN, "Italiano" }, { HP_LANG_ENGLISH, "English" } })
 +                     .DefaultIndex(HP_LANG_ITALIAN)
 +                     .Tooltip("Lingua del menu Extra / Language of the Extra menu."));
++    AddWidget(path, "Section: Modern Experience", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Modern Experience Info", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
++        info.name = HPExtra_ModernActive()
++                        ? HPTr("Modern Experience is ON. Fine-tune each option in the other tabs.")
++                        : HPTr("One tap turns on a balanced set of extras: modern combat, HUD, effects, "
++                               "graphics and autosave. You can undo it at any time.");
++    });
++    AddWidget(path, "Turn On Modern Experience", WIDGET_BUTTON)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = HPExtra_ModernActive() || HPExtra_IsSuspended(); })
++        .Callback([](WidgetInfo& info) { HPExtra_ApplyModern(); });
++    AddWidget(path, "Undo Modern Experience", WIDGET_BUTTON)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPExtra_ModernActive(); })
++        .Callback([](WidgetInfo& info) { HPExtra_RevertModern(); });
++    AddWidget(path, "Section: Original Game", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Disable All Extras", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = HPExtra_IsSuspended(); })
 +        .Callback([](WidgetInfo& info) { HPExtra_DisableAll(); });
 +    AddWidget(path, "Restore Extras", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPExtra_IsSuspended(); })
 +        .Callback([](WidgetInfo& info) { HPExtra_RestoreAll(); });
++    path = { "Extra", "HUD", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: HUD", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Hearts", WIDGET_CVAR_COMBOBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPHud.Hearts"))
@@ -3626,6 +3835,15 @@ index 00000000..462f6c50
 +    AddWidget(path, "Perfect Parry Banner", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPHud.ParryBanner"))
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Shows PERFECT PARRY in big letters when you parry perfectly\n(the ring of light at the hit point is always shown)."));
++    AddWidget(path, "HUD Size: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .CVar(CVAR_ENHANCEMENT("HPHud.Scale"))
++        .Options(FloatSliderOptions().Min(0.6f).Max(1.8f).DefaultValue(1.0f).Format("%.2f").Tooltip(
++            "Makes the modern HUD, enemy bars and texts bigger or smaller."));
++    AddWidget(path, "Colorblind-Friendly Colors", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHud.Colorblind"))
++        .Options(CheckboxOptions().Tooltip("Enemy and boss health bars become blue and a broken posture flashes white\n"
++                                           "instead of red, so they are easy to tell apart."));
++    path = { "Extra", "Movement", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Movement", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Sprint (Hold Roll)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPSprint.Enabled"))
@@ -3682,7 +3900,12 @@ index 00000000..462f6c50
 +        .CVar(CVAR_ENHANCEMENT("HPEpona.SprintLength"))
 +        .Options(FloatSliderOptions().Min(1.0f).Max(3.0f).DefaultValue(1.8f).Format("%.1fx").Tooltip(
 +            "How long the burst of speed lasts after each carrot. 1.0 is the original game."));
++    path = { "Extra", "Combat", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Combat", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Hit-Stop on Sword Hits", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHitStop.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Link and the enemy freeze for a split second (1/20 s) when a normal\n"
++                                           "sword or stick hit lands: hits feel solid, like in modern action games."));
 +    AddWidget(path, "Heavy Hits", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPHeavy.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Strong attacks feel heavier: Biggoron's sword, hammer, jump attacks\n"
@@ -3715,6 +3938,7 @@ index 00000000..462f6c50
 +                     .ComboMap({ { 0, "Generous (4 frames)" }, { 1, "Normal (3 frames)" }, { 2, "Hard (2 frames)" } })
 +                     .DefaultIndex(1)
 +                     .Tooltip("How precise the shield timing must be."));
++    path.column = SECTION_COLUMN_2;
 +    AddWidget(path, "Section: Lock-on", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Modern Lock-On (Elden Ring-style)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPLockMode.Enabled"))
@@ -3738,7 +3962,7 @@ index 00000000..462f6c50
 +        .CVar(CVAR_ENHANCEMENT("HPLockOn.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Faster lock-on animation, glowing and pulsing reticle, "
 +                                           "floating target arrow."));
-+    path.column = SECTION_COLUMN_2;
++    path = { "Extra", "Graphics", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Effects and particles", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Better Sword Trail", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"))
@@ -3792,6 +4016,7 @@ index 00000000..462f6c50
 +        })
 +        .CVar(CVAR_ENHANCEMENT("HPAtmosphere.Intensity"))
 +        .Options(FloatSliderOptions().Min(0.25f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx"));
++    path = { "Extra", "Challenge", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Difficulty", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Apply Souls Preset", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = HPCombat_SoulsPresetActive(); })
@@ -3841,6 +4066,8 @@ index 00000000..462f6c50
 +        .CVar(CVAR_ENHANCEMENT("HPSouls.IFrameCap"))
 +        .Options(IntSliderOptions().Min(0).Max(20).DefaultValue(10).Format("%d").Tooltip(
 +            "1 frame = 1/20 of a second. The original game gives 20."));
++    path.column = SECTION_COLUMN_2;
++    AddWidget(path, "Section: Posture", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Posture System (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPPosture.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Enemies and bosses have a posture bar. Perfect parries and sword hits\n"
@@ -3861,6 +4088,7 @@ index 00000000..462f6c50
 +        .CVar(CVAR_ENHANCEMENT("HPPosture.Deathblow"))
 +        .Options(IntSliderOptions().Min(5).Max(60).DefaultValue(15).Format("%d").Tooltip(
 +            "Extra damage of the first hit while the enemy is stunned."));
++    path = { "Extra", "Navi", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Navi", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Navi Info on Request", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPNaviInfo.Enabled"))
@@ -3881,6 +4109,7 @@ index 00000000..462f6c50
 +        .Options(CheckboxOptions().Tooltip("Navi no longer flashes by herself to offer a hint.\n"
 +                                           "Her advice only comes when you ask for it.\n"
 +                                           "Best together with \"Navi Hint on Request\"."));
++    path = { "Extra", "Challenge", SECTION_COLUMN_2 };
 +    AddWidget(path, "Section: Bosses", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Boss Bar and Slow Motion", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPBossBar.Enabled"))
@@ -3908,7 +4137,8 @@ index 00000000..462f6c50
 +    }
 +
 +    // HarkinianPad graphics (Metal backend: iPad / Mac). Everything off until the master switch is on.
-+    path.column = SECTION_COLUMN_3;
++    path = { "Extra", "HUD", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Aiming and Map", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Better Aiming Reticle", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPReticle.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Clear crosshair for Bow, Slingshot, Boomerang and Hookshot:\n"
@@ -3919,6 +4149,7 @@ index 00000000..462f6c50
 +        .Options(CheckboxOptions().Tooltip("Shows where Link is on the minimap in real time, also in dungeons\n"
 +                                           "without the Compass (chests and boss stay hidden).\n"
 +                                           "The arrow is also bigger and easier to see."));
++    path = { "Extra", "Graphics", SECTION_COLUMN_2 };
 +    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
 +    auto hpPostHidden = [](WidgetInfo& info) {
 +        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0;
@@ -3997,10 +4228,11 @@ index 00000000..462f6c50
 +
 +    // Traduzione: avvolge il preFunc di ogni widget. A ogni frame imposta nome e tooltip
 +    // nella lingua scelta (italiano di default, ripiego sull'inglese se manca la voce).
-+    auto& columns = menuEntries.at("Extra").sidebars.at("Extra").columnWidgets;
-+    for (auto& column : columns) {
++    for (auto& sidebarKv : menuEntries.at("Extra").sidebars)
++    for (auto& column : sidebarKv.second.columnWidgets) {
 +        for (auto& widget : column) {
-+            if (widget.name.empty() || widget.name == "Language / Lingua") {
++            if (widget.name.empty() || widget.name == "Language / Lingua" ||
++                widget.name == "Modern Experience Info") {
 +                continue;
 +            }
 +            const std::string enName = widget.name;

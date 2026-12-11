@@ -55,3 +55,13 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - iPad: i tasti seguono la disposizione touch (HarkinianPad_GetNativeHudButtonCenter). A e C-Su restano originali.
 - Parata perfetta: anello + raggi sul punto del colpo, scritta PARATA PERFETTA, lampo.
 - Build bloccate: GitHub Actions non parte per problema di pagamento/limite di spesa sull'account.
+
+## Menu riorganizzato + Esperienza moderna (non testato in gioco)
+- Menu Extra diviso in schede: Inizio, HUD, Combattimento, Sfida, Movimento, Grafica, Navi.
+  Extra e' la prima scheda del menu; titoli e schede del menu SoH tradotti in italiano.
+- "Esperienza moderna": un pulsante accende un insieme bilanciato (salva e ripristina i valori).
+  Include l'Autosave gia' presente in SoH (ogni 3 minuti), non rifatto.
+- Hit-stop leggero sui colpi normali di spada (HPHitStop.Enabled). I colpi pesanti lo avevano gia'.
+- HUD: dimensione regolabile (HPHud.Scale) e colori per daltonici (HPHud.Colorblind).
+- Non fatto (piu' difficile): ruota degli oggetti, mappa di pausa nuova, prossimo obiettivo,
+  traduzione di tutte le singole voci del menu SoH.
