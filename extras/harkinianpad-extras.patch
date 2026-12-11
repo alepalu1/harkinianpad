@@ -5976,10 +5976,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..081cc394
+index 00000000..c6ef2115
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,262 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -6059,6 +6059,9 @@ index 00000000..081cc394
 +        { "Boss Rematches (experimental)", { "Rivincite coi boss (sperimentale)", "Rivivi un boss che hai già sconfitto, da questo menu. Compaiono solo i boss battuti,\nsolo per l'età attuale di Link. Ogni vittoria rende più difficile la rivincita successiva (più danni subiti,\npoi il boss diventa più veloce) e dà rupie più il pieno di cuori, magia e munizioni.\nDurante una rivincita non viene scritto nulla nel salvataggio e la partita viene ripristinata dopo.\nSe perdi, continui da dove avevi iniziato la rivincita." } },
 +        { "Rematches won: ", { "Rivincite vinte: ", nullptr } },
 +        { "Rematch: ", { "Rivincita: ", nullptr } },
++        { "Screen: ", { "Schermo: ", nullptr } },
++        { "Game image: ", { "Immagine del gioco: ", nullptr } },
++        { " (half resolution: blurry)", { " (metà risoluzione: sfocata)", nullptr } },
 +        { "HarkinianPad Graphics", { "Grafica HarkinianPad", nullptr } },
 +        { "Enhanced Graphics (Post-processing)", { "Grafica migliorata (post-processing)", "Interruttore generale degli effetti qui sotto (solo Metal: iPad e Mac).\nUn passaggio in più a schermo intero + un piccolo bagliore a 1/4 di risoluzione.\nSe il gioco scatta, spegni prima il Bagliore." } },
 +        { "Filmic Tone Mapping (ACES)", { "Tono cinematografico (ACES)", "Contrasto da cinema: ombre più profonde, luci più morbide." } },
@@ -6569,10 +6572,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..f64f9f9e
+index 00000000..cd31ad9b
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,659 @@
+@@ -0,0 +1,672 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -6584,6 +6587,8 @@ index 00000000..f64f9f9e
 +#include "soh/Enhancements/HarkinianPad/HPStrings.h"
 +#include "soh/Enhancements/HarkinianPad/HPExtra.h"
 +#include "soh/Enhancements/HarkinianPad/HPCombat.h"
++
++extern "C" void HPGfx_GetResolutionInfo(int* out);
 +
 +extern "C" {
 +#include "z64.h"
@@ -7095,6 +7100,17 @@ index 00000000..f64f9f9e
 +            "Draws the game at the real pixel resolution of the iPad/Mac screen instead of half of it.\n"
 +            "Much sharper picture. Turn it off only if the game stutters.\n"
 +            "Keep Settings > Graphics > Internal Resolution at 1 with this on."));
++    AddWidget(path, "Resolution info", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
++        int r[6] = { 0, 0, 0, 0, 0, 0 };
++        HPGfx_GetResolutionInfo(r);
++        info.isHidden = r[2] <= 0 || r[3] <= 0;
++        std::string text = HPTr("Screen: ") + std::to_string(r[2]) + "x" + std::to_string(r[3]) + " px\n" +
++                           HPTr("Game image: ") + std::to_string(r[4]) + "x" + std::to_string(r[5]);
++        if (r[5] > 0 && r[5] * 3 < r[3] * 2) {
++            text += HPTr(" (half resolution: blurry)");
++        }
++        info.name = text;
++    });
 +    auto hpPostHidden = [](WidgetInfo& info) {
 +        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.PostFX"), 0) == 0;
 +    };

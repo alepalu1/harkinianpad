@@ -129,7 +129,7 @@ index 4c6a705..da3d3ac 100644
      std::map<int, FBInfo> mFrameBuffers;
  
 diff --git a/src/fast/Fast3dGui.cpp b/src/fast/Fast3dGui.cpp
-index 237a502..27f0ee6 100644
+index 237a502..afc6cd9 100644
 --- a/src/fast/Fast3dGui.cpp
 +++ b/src/fast/Fast3dGui.cpp
 @@ -1,3 +1,4 @@
@@ -166,7 +166,24 @@ index 237a502..27f0ee6 100644
              break;
  #ifdef ENABLE_DX11
          case WindowBackend::FAST3D_DXGI_DX11:
-@@ -320,8 +336,26 @@ void Fast3dGui::CalculateGameViewport() {
+@@ -303,6 +319,16 @@ void Fast3dGui::DrawFloatingWindows() {
+     }
+ }
+ 
++// HarkinianPad: window size in points, screen size in pixels and game framebuffer size, shown in the
++// graphics menu so a screenshot tells whether the game really renders at the screen's resolution.
++static int sHPResInfo[6] = { 0, 0, 0, 0, 0, 0 };
++
++extern "C" void HPGfx_GetResolutionInfo(int* out) {
++    for (int i = 0; i < 6; i++) {
++        out[i] = sHPResInfo[i];
++    }
++}
++
+ void Fast3dGui::CalculateGameViewport() {
+     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+@@ -320,8 +346,31 @@ void Fast3dGui::CalculateGameViewport() {
      mainPos.y -= mTemporaryWindowPos.y;
      ImVec2 size = ImGui::GetContentRegionAvail();
      const auto interpreter = mInterpreter.lock().get();
@@ -175,6 +192,7 @@ index 237a502..27f0ee6 100644
 +    // HarkinianPad: su schermi Retina (iPad, Mac) ImGui lavora in "punti" e il gioco veniva disegnato
 +    // a meta' dei pixel reali, poi ingrandito (immagine pixelosa). Con questa opzione usa i pixel veri.
 +    float hpNative = 1.0f;
++    int hpWinW = 0, hpWinH = 0, hpPixW = 0, hpPixH = 0;
 +#ifdef __APPLE__
 +    // Rapporto pixel reali / punti, letto da SDL (su iPad ImGui riporta 1 anche se lo schermo e' 2x).
 +    if (mImpl.Backend == WindowBackend::FAST3D_SDL_METAL && mImpl.Metal.Renderer != nullptr &&
@@ -186,6 +204,10 @@ index 237a502..27f0ee6 100644
 +        if (outH > 0 && winH > 0) {
 +            hpNative = std::clamp(static_cast<float>(outH) / static_cast<float>(winH), 1.0f, 3.0f);
 +        }
++        hpWinW = winW;
++        hpWinH = winH;
++        hpPixW = outW;
++        hpPixH = outH;
 +    }
 +#endif
 +    interpreter->mCurDimensions.width =
@@ -195,12 +217,33 @@ index 237a502..27f0ee6 100644
      interpreter->mGameWindowViewport.x = (int16_t)mainPos.x;
      interpreter->mGameWindowViewport.y = (int16_t)mainPos.y;
      interpreter->mGameWindowViewport.width = (int16_t)size.x;
+@@ -356,6 +405,13 @@ void Fast3dGui::CalculateGameViewport() {
+         }
+     }
+ 
++    sHPResInfo[0] = hpWinW;
++    sHPResInfo[1] = hpWinH;
++    sHPResInfo[2] = hpPixW;
++    sHPResInfo[3] = hpPixH;
++    sHPResInfo[4] = (int)interpreter->mCurDimensions.width;
++    sHPResInfo[5] = (int)interpreter->mCurDimensions.height;
++
+     ImGui::End();
+ }
+ 
 diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
-index 21300c8..6753d5b 100644
+index 21300c8..3b57312 100644
 --- a/src/fast/backends/gfx_metal.cpp
 +++ b/src/fast/backends/gfx_metal.cpp
-@@ -29,11 +29,17 @@
+@@ -27,13 +27,24 @@
+ #define CA_PRIVATE_IMPLEMENTATION
+ #define MTL_PRIVATE_IMPLEMENTATION
  #include <Metal/Metal.hpp>
++#if defined(__IOS__)
++#include <objc/message.h>
++#include <objc/runtime.h>
++#include <CoreGraphics/CGGeometry.h>
++#endif
  
  #include <SDL_render.h>
 +#include <SDL_video.h>
@@ -217,7 +260,7 @@ index 21300c8..6753d5b 100644
  
  #include "libultraship/libultra/abi.h"
  #include "ship/Context.h"
-@@ -69,6 +75,65 @@ static void SetDepthClamp(MTL::RenderCommandEncoder* encoder) {
+@@ -69,6 +80,113 @@ static void SetDepthClamp(MTL::RenderCommandEncoder* encoder) {
  #endif
  }
  
@@ -235,6 +278,45 @@ index 21300c8..6753d5b 100644
 +    return Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger("gEnhancements.HPGfx.NativeRes", 1) != 0;
 +}
 +
++#if defined(__IOS__) && (defined(__arm64__) || defined(__aarch64__))
++// HarkinianPad: SDL can report the iPad window in points (1x) even with ALLOW_HIGHDPI, and then the
++// whole game is drawn at half the real pixels and stretched 2x by the display (soft, grainy picture;
++// screenshots show the typical 2x bilinear pattern). Ask Core Animation directly: the Metal layer's
++// size in points times the screen's native scale is the true pixel size. The layer's contentsScale is
++// set to match, so SDL's own drawable-size updates (rotation, layout) agree with ours.
++static bool HPLayerPixelSize(void* layer, int* w, int* h) {
++    if (layer == nullptr) {
++        return false;
++    }
++    id l = static_cast<id>(layer);
++    Class screenClass = objc_getClass("UIScreen");
++    if (screenClass == nullptr) {
++        return false;
++    }
++    id screen = reinterpret_cast<id (*)(Class, SEL)>(objc_msgSend)(screenClass, sel_registerName("mainScreen"));
++    if (screen == nullptr) {
++        return false;
++    }
++    const CGFloat scale = reinterpret_cast<CGFloat (*)(id, SEL)>(objc_msgSend)(screen, sel_registerName("nativeScale"));
++    if (!(scale >= 1.0) || scale > 4.0) {
++        return false;
++    }
++    const CGRect bounds = reinterpret_cast<CGRect (*)(id, SEL)>(objc_msgSend)(l, sel_registerName("bounds"));
++    const int pw = static_cast<int>(bounds.size.width * scale);
++    const int ph = static_cast<int>(bounds.size.height * scale);
++    if (pw <= 0 || ph <= 0) {
++        return false;
++    }
++    const CGFloat current = reinterpret_cast<CGFloat (*)(id, SEL)>(objc_msgSend)(l, sel_registerName("contentsScale"));
++    if (current != scale) {
++        reinterpret_cast<void (*)(id, SEL, CGFloat)>(objc_msgSend)(l, sel_registerName("setContentsScale:"), scale);
++    }
++    *w = pw;
++    *h = ph;
++    return true;
++}
++#endif
++
 +void HPGetWindowPixelSize(SDL_Renderer* renderer, int* w, int* h) {
 +    *w = 0;
 +    *h = 0;
@@ -249,6 +331,15 @@ index 21300c8..6753d5b 100644
 +    if (*w <= 0 || *h <= 0) {
 +        SDL_GetRendererOutputSize(renderer, w, h);
 +    }
++#if defined(__IOS__) && (defined(__arm64__) || defined(__aarch64__))
++    if (HPNativeResEnabled()) {
++        int lw = 0, lh = 0;
++        if (HPLayerPixelSize(SDL_RenderGetMetalLayer(renderer), &lw, &lh) && lw > *w && lh > *h) {
++            *w = lw;
++            *h = lh;
++        }
++    }
++#endif
 +}
 +
 +// Fonts are rasterised once into an atlas at their nominal size; on a 2x screen with the 2x UI
@@ -283,7 +374,7 @@ index 21300c8..6753d5b 100644
  // MARK: - ImGui & SDL Wrappers
  
  bool GfxRenderingAPIMetal::NonUniformThreadGroupSupported() {
-@@ -107,7 +172,23 @@ static void SetupScreenFramebuffer(uint32_t width, uint32_t height);
+@@ -107,7 +225,23 @@ static void SetupScreenFramebuffer(uint32_t width, uint32_t height);
  
  void GfxRenderingAPIMetal::NewFrame() {
      int width, height;
@@ -308,7 +399,7 @@ index 21300c8..6753d5b 100644
      SetupScreenFramebuffer(width, height);
  
      MTL::RenderPassDescriptor* current_render_pass = mFramebuffers[0].mRenderPassDescriptor;
-@@ -129,7 +210,8 @@ void GfxRenderingAPIMetal::RenderDrawData(ImDrawData* drawData) {
+@@ -129,7 +263,8 @@ void GfxRenderingAPIMetal::RenderDrawData(ImDrawData* drawData) {
      MTL::Texture* screen_texture = mTextures[framebuffer.mTextureId].texture;
      int fb_width = (int)(drawData->DisplaySize.x * drawData->FramebufferScale.x);
      int fb_height = (int)(drawData->DisplaySize.y * drawData->FramebufferScale.y);
@@ -318,7 +409,7 @@ index 21300c8..6753d5b 100644
          return;
  
      ImGui_ImplMetal_RenderDrawData(drawData, framebuffer.mCommandBuffer, framebuffer.mCommandEncoder);
-@@ -234,10 +316,38 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+@@ -234,10 +369,38 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
      MTL::VertexDescriptor* vertex_descriptor =
          gfx_metal_build_shader(buf, numFloats, cc_features, mCurrentFilterMode == FILTER_THREE_POINT);
  
@@ -357,7 +448,7 @@ index 21300c8..6753d5b 100644
      if (error != nullptr)
          SPDLOG_ERROR("Failed to compile shader library, error {}",
                       error->localizedDescription()->cString(NS::UTF8StringEncoding));
-@@ -279,6 +389,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+@@ -279,6 +442,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
      prg->usedTextures[5] = cc_features.used_blend[1];
      prg->numInputs = cc_features.numInputs;
      prg->numFloats = numFloats;
@@ -365,7 +456,7 @@ index 21300c8..6753d5b 100644
  
      // Prepoluate pipeline state cache with program and available msaa levels
      for (int i = 0; i < ARRAY_COUNT(mMsaaNumQualityLevels); i++) {
-@@ -358,10 +469,12 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
+@@ -358,10 +522,12 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
  
      NS::AutoreleasePool* autorelease_pool = NS::AutoreleasePool::alloc()->init();
  
@@ -380,7 +471,7 @@ index 21300c8..6753d5b 100644
      texture_descriptor->setSampleCount(1);
      texture_descriptor->setStorageMode(MTL::StorageModeShared);
  
-@@ -369,7 +482,7 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
+@@ -369,7 +535,7 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
  
      MTL::Texture* texture = texture_data->texture;
      if (texture_data->texture == nullptr || texture_data->texture->width() != width ||
@@ -389,7 +480,7 @@ index 21300c8..6753d5b 100644
          if (texture_data->texture != nullptr)
              texture_data->texture->release();
  
-@@ -379,6 +492,13 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
+@@ -379,6 +545,13 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
      NS::UInteger bytes_per_pixel = 4;
      NS::UInteger bytes_per_row = bytes_per_pixel * width;
      texture->replaceRegion(region, 0, rgba32_buf, bytes_per_row);
@@ -403,7 +494,7 @@ index 21300c8..6753d5b 100644
      texture_data->texture = texture;
  
      autorelease_pool->release();
-@@ -402,6 +522,13 @@ void GfxRenderingAPIMetal::SetSamplerParameters(int tile, bool linear_filter, ui
+@@ -402,6 +575,13 @@ void GfxRenderingAPIMetal::SetSamplerParameters(int tile, bool linear_filter, ui
                                            : MTL::SamplerMinMagFilterNearest;
      sampler_descriptor->setMinFilter(filter);
      sampler_descriptor->setMagFilter(filter);
@@ -417,7 +508,7 @@ index 21300c8..6753d5b 100644
      sampler_descriptor->setSAddressMode(gfx_cm_to_metal(cms));
      sampler_descriptor->setTAddressMode(gfx_cm_to_metal(cmt));
      sampler_descriptor->setRAddressMode(MTL::SamplerAddressModeRepeat);
-@@ -547,6 +674,18 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
+@@ -547,6 +727,18 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
          mPrimDepthDirty = false;
      }
  
@@ -436,7 +527,7 @@ index 21300c8..6753d5b 100644
      if (current_framebuffer.mLastShaderProgram != mShaderProgram) {
          current_framebuffer.mLastShaderProgram = mShaderProgram;
  
-@@ -580,6 +719,15 @@ void GfxRenderingAPIMetal::StartFrame() {
+@@ -580,6 +772,15 @@ void GfxRenderingAPIMetal::StartFrame() {
  
      mCurrentVertexBufferOffset = 0;
  
@@ -452,7 +543,7 @@ index 21300c8..6753d5b 100644
      mFrameAutoreleasePool = NS::AutoreleasePool::alloc()->init();
  }
  
-@@ -762,7 +910,7 @@ void GfxRenderingAPIMetal::UpdateFramebufferParameters(int fb_id, uint32_t width
+@@ -762,7 +963,7 @@ void GfxRenderingAPIMetal::UpdateFramebufferParameters(int fb_id, uint32_t width
      // see `SetupScreenFramebuffer`.
      if (fb_id == 0) {
          int width, height;
@@ -461,7 +552,7 @@ index 21300c8..6753d5b 100644
          mLayer->setDrawableSize({ CGFloat(width), CGFloat(height) });
  
          return;
-@@ -1288,6 +1436,271 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
+@@ -1288,6 +1489,271 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
  void GfxRenderingAPIMetal::SetSrgbMode() {
      mSrgbMode = true;
  }

@@ -248,3 +248,18 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Parata perfetta: niente scritta grande ne' lampo a tutto schermo. Piccolo lampo a croce e anello sul
   punto del colpo, un solo suono (il "ting" dello scudo un po' piu' acuto). Scritta piccola "Parata"
   facoltativa (spenta di default).
+
+## Immagine sgranata: misura sugli screenshot e fix della risoluzione su iPad
+
+- Misura sugli screenshot IMG_0221, IMG_0222 e IMG_0223 (2360x1640): le differenze tra pixel vicini si alternano
+  pari/dispari (circa 1,4:1) sia in orizzontale sia in verticale. È l'impronta di un'immagine disegnata a metà
+  risoluzione (1180x820) e poi ingrandita 2x con filtro bilineare. Lo stesso test su un'immagine nitida rimpicciolita
+  e ri-ingrandita dà lo stesso schema, con la stessa fase. Le mipmap non c'entravano: tutto il gioco era a 1x.
+- Causa: su iPad SDL può riportare la finestra in punti anche con `SDL_WINDOW_ALLOW_HIGHDPI`. Il backend Metal,
+  ImGui e la dimensione del framebuffer del gioco si basano tutti su quel valore.
+- Fix (`gfx_metal.cpp`, `HPGetWindowPixelSize`): su iOS la dimensione in pixel ora si legge da Core Animation, cioè
+  i bounds del layer Metal per il `nativeScale` dello schermo. Il `contentsScale` del layer viene allineato, così
+  quando SDL aggiorna il drawable (rotazione, layout) non torna a 1x. Drawable, scala del framebuffer di ImGui e
+  framebuffer del gioco usano tutti questo valore.
+- Diagnostica: in Extra > Grafica, sotto "Risoluzione Retina nativa", ora c'è la riga
+  "Schermo: WxH px / Immagine del gioco: WxH". Se l'immagine è ancora a metà risoluzione la riga lo dice.
