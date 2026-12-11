@@ -15,7 +15,7 @@ workflows:
         IPA_NAME: ShipOfHarkinian.ipa
         EXTRAS_PATCH: extras/harkinianpad-extras.patch
         # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
-        EXTRAS_SHA256: baaacda997f4bbe98a8350d52ff8966506a7b99aab49f2a13facc0077835b31f
+        EXTRAS_SHA256: 1a820794aff6a1ef4779b5a4d8caa08ce8b65599ceb40436b0f4bc134c0584ef
         LUS_PATCH: extras/harkinianpad-lus.patch
         LUS_SHA256: 3c8b53fed796bb9a88d26c6bfbc792e2ac0f639fedc7311886fdedd977c45819
     scripts:

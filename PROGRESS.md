@@ -197,10 +197,16 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - **Colpo rotante facile**: piu' severo (levetta quasi a fondo, ~300 gradi in 0,55 s, niente pause o
   ritorni), per non partire per sbaglio.
 
-## Texture effetti con AI generativa
+## HUD ed effetti con le texture originali
 
-- Le texture degli effetti (luce, scintilla, anello, polvere, foglia, stella d'impatto, fendente) ora
-  vengono da immagini **originali generate con un tool AI di immagini (Canva)**, chieste in stile
-  cel-shading da avventura fantasy 3D anni '90 rimasterizzata: niente immagini prese dal gioco.
-- Convertite in 64x64 IA16 (intensita' + trasparenza) da `extras/hp-fx-ai-textures.py` e incluse in
-  `HPFxTexData.h`. La scia della spada resta procedurale (e' un gradiente).
+- Le texture AI degli effetti sono state tolte (troppo "AI"). Niente immagini nel repo.
+- Cuori, barra della magia, icona rupia e chiave ora usano le **texture originali del gioco**, lette a
+  runtime dai dati del giocatore (`HPHudTex.cpp`), con gli stessi colori dell'HUD N64 (rosso 255,70,50,
+  doppia difesa con bordo bianco, magia verde 0,200,0 e gialla quando si consuma, colori del portafoglio).
+- Tocco moderno: ingrandimento bicubico con bordi netti (nitide su Retina) e ombra morbida.
+- Barre dei nemici e dei boss: cornice chiara come la barra magia, rosso vivo con la sfumatura della
+  texture originale, danno recente che si svuota in giallo. Boss con cornice dorata.
+- Effetti: scintilla, stella d'impatto, polvere e foglia usano gli sprite originali (gEffSpark1Tex,
+  gEffHitMark2Tex, gDust3Tex, gWitheredLeafTex) ingranditi in modo morbido; bagliore, anello, scia e
+  fendente restano forme semplici procedurali. Se una texture non si carica si usa il disegno vecchio.
+- Da provare su iPad: aspetto di cuori/magia/rupie, barre nemici, effetti dei colpi.
