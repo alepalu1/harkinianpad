@@ -177,3 +177,22 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Guida di Navi: niente consigli senza Navi, da morti o in prima persona; nuvoletta più in basso e più
   stretta per non coprire cuori e pulsanti; gli a capo non fanno più saltare le parole mentre si scrivono.
 - Barra della postura con cornice bronzo, coerente con le barre stile Dark Souls.
+
+## Feedback test iPad: nitidezza, barre, rotante, Navi
+
+- **Immagine sgranata su iPad (causa trovata)**: con Metal, SDL/ImGui riportavano lo schermo in "punti"
+  (scala 1) invece dei pixel Retina: UI e gioco venivano disegnati a meta' risoluzione e ingranditi.
+  Ora il drawable usa i pixel veri (`SDL_GetWindowSizeInPixels`), ImGui riceve la scala giusta e il
+  gioco segue (opzione esistente `HPGfx.NativeRes`, attiva di base).
+- **Font nitidi**: i glifi vengono rasterizzati alla densita' reale (scala UI x Retina) invece di essere
+  ingranditi 4x. Atlante verificato con uno strumento: 4096x4096.
+- **Post-processing meno slavato**: saturazione 1.2, bloom 0.15 (soglia 0.88), calore 0.15; FXAA solo sui
+  bordi veri (soglia piu' alta), non piu' sui dettagli delle texture.
+- **Texture effetti**: colori piu' saturi (meno nucleo bianco), polvere senza grana fine.
+- **Barre vita**: piu' sottili (nemici 3-3,5, boss 4,5); la parte del danno recente scende subito anche
+  durante le combo. Disegno nuovo in `HPDraw.cpp` (solo ImGui), controllato con anteprima offline.
+- **Navi**: riquadro piatto blu notte stile messaggi di Navi, senza bagliori/contatore, triangolo
+  "avanti" a fine testo. Nuovo tasto **Navi** mappabile su joystick/tastiera (Controlli > Controller
+  Bindings > "Navi (HarkinianPad)"), di base Select/View/Share e N; tasto N64 facoltativo.
+- **Colpo rotante facile**: piu' severo (levetta quasi a fondo, ~300 gradi in 0,55 s, niente pause o
+  ritorni), per non partire per sbaglio.

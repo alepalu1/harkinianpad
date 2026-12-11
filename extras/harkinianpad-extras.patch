@@ -34,11 +34,12 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..d03ed594
+index 00000000..d6ea328b
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2375 @@
+@@ -0,0 +1,2346 @@
 +#include "HPCombat.h"
++#include "HPDraw.h"
 +
 +#include <algorithm>
 +#include <cmath>
@@ -504,9 +505,6 @@ index 00000000..d03ed594
 +}
 +
 +const char* EnemyName(Actor* a);
-+void SoulsBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 top, ImU32 bottom, float alpha, float scale,
-+              bool bright = false);
-+
 +const char* MiniBossName(s16 id) {
 +    switch (id) {
 +        case ACTOR_EN_TORCH2:
@@ -601,7 +599,7 @@ index 00000000..d03ed594
 +    sBoss.introFrames++;
 +
 +    float frac = std::clamp(static_cast<float>(sBoss.health) / sBoss.maxHealth, 0.0f, 1.0f);
-+    sBoss.lag = std::max(frac, sBoss.lag - 0.004f);
++    sBoss.lag = std::max(frac, sBoss.lag - (0.006f + 0.08f * (sBoss.lag - frac)));
 +
 +    if (sBoss.mini) {
 +        // Mini-boss: niente fasi; sconfitto = la barra si svuota e sparisce.
@@ -1016,9 +1014,10 @@ index 00000000..d03ed594
 +        }
 +        b.lastH = h;
 +        const float frac = b.maxH > 0 ? std::clamp(static_cast<float>(h) / b.maxH, 0.0f, 1.0f) : 0.0f;
-+        // La parte gialla resta ferma 0,6 s e poi scende.
-+        if (now - b.hitTime > 0.6) {
-+            b.lag = std::max(frac, b.lag - dt * 0.7f);
++        // La parte chiara (danno appena fatto) resta un attimo e poi scende in fretta, anche durante
++        // una combo: piu' e' lunga, piu' scende veloce, cosi' la barra si vede calare a ogni colpo.
++        if (now - b.hitTime > 0.22) {
++            b.lag = std::max(frac, b.lag - dt * (0.9f + 5.0f * (b.lag - frac)));
 +        }
 +        b.lag = std::clamp(b.lag, frac, 1.0f);
 +
@@ -1041,13 +1040,13 @@ index 00000000..d03ed594
 +        }
 +        const float al = b.alpha;
 +        // Stile Dark Souls: barra sottile e squadrata, rosso scuro, cornice bronzo scuro, niente nome.
-+        const float w = (isTarget ? 104.0f : 86.0f) * scale;
-+        const float hh = (isTarget ? 6.0f : 5.0f) * scale;
++        const float w = (isTarget ? 96.0f : 76.0f) * scale;
++        const float hh = (isTarget ? 3.5f : 3.0f) * scale;
 +        const float x0 = c.x - w * 0.5f;
 +        const float y = c.y - 10.0f * scale;
 +        const ImU32 t = cb ? IM_COL32(96, 160, 240, 255) : IM_COL32(176, 34, 30, 255);
 +        const ImU32 d = cb ? IM_COL32(34, 92, 178, 255) : IM_COL32(112, 14, 16, 255);
-+        SoulsBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + hh), frac, b.lag, t, d, b.alpha, scale, isTarget);
++        HPDraw_HealthBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + hh), frac, b.lag, t, d, b.alpha, scale, false, isTarget);
 +    }
 +}
 +
@@ -1420,34 +1419,6 @@ index 00000000..d03ed594
 +        if (i1.y - i0.y > 3.0f * scale && fx - i0.x > ir * 2.0f) {
 +            dl->AddLine(ImVec2(i0.x + ir, i0.y + scale), ImVec2(fx - ir, i0.y + scale), IM_COL32(255, 255, 255, A(95)),
 +                        std::max(1.0f, scale));
-+        }
-+    }
-+}
-+
-+// Barra in stile Dark Souls: rettangolo sottile senza arrotondamenti, ombra, bordo nero, filetto
-+// bronzo scuro, fondo quasi nero e riempimento rosso scuro con una leggera sfumatura verticale.
-+// La parte del danno appena fatto e' giallo-ocra. bright = bersaglio agganciato (filetto piu' chiaro).
-+void SoulsBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 top, ImU32 bottom, float alpha, float scale,
-+              bool bright) {
-+    auto A = [&](int v) { return static_cast<int>(v * alpha); };
-+    const float o = std::max(1.0f, scale);
-+    dl->AddRectFilled(ImVec2(p0.x - o, p0.y - o + 1.5f * scale), ImVec2(p1.x + o, p1.y + o + 1.5f * scale), IM_COL32(0, 0, 0, A(70)));
-+    dl->AddRectFilled(ImVec2(p0.x - 2 * o, p0.y - 2 * o), ImVec2(p1.x + 2 * o, p1.y + 2 * o), IM_COL32(0, 0, 0, A(220)));
-+    const ImU32 frame = bright ? IM_COL32(176, 148, 96, A(255)) : IM_COL32(104, 86, 58, A(255));
-+    dl->AddRect(ImVec2(p0.x - o, p0.y - o), ImVec2(p1.x + o, p1.y + o), frame, 0.0f, 0, o);
-+    dl->AddRectFilled(p0, p1, IM_COL32(14, 10, 10, A(235)));
-+    const float w = p1.x - p0.x;
-+    frac = std::clamp(frac, 0.0f, 1.0f);
-+    lag = std::clamp(lag, frac, 1.0f);
-+    if (lag > frac + 0.002f) {
-+        dl->AddRectFilled(ImVec2(p0.x + w * frac, p0.y), ImVec2(p0.x + w * lag, p1.y), IM_COL32(214, 168, 72, A(225)));
-+    }
-+    if (frac > 0.0f) {
-+        const float fx = p0.x + w * frac;
-+        dl->AddRectFilledMultiColor(p0, ImVec2(fx, p1.y), WithAlpha(top, alpha), WithAlpha(top, alpha), WithAlpha(bottom, alpha),
-+                                    WithAlpha(bottom, alpha));
-+        if (p1.y - p0.y >= 4.0f * scale) {
-+            dl->AddLine(ImVec2(p0.x, p0.y + 0.5f), ImVec2(fx, p0.y + 0.5f), IM_COL32(255, 190, 170, A(60)), 1.0f);
 +        }
 +    }
 +}
@@ -2074,7 +2045,7 @@ index 00000000..d03ed594
 +            return;
 +        }
 +        const float w = vp->Size.x * 0.58f;
-+        const float h = 7.0f * scale;
++        const float h = 4.5f * scale;
 +        const float x0 = vp->Pos.x + (vp->Size.x - w) * 0.5f;
 +        const float y0 = vp->Pos.y + vp->Size.y - 54.0f * scale - h;
 +        const float frac = std::clamp(static_cast<float>(sBoss.health) / sBoss.maxHealth, 0.0f, 1.0f);
@@ -2092,7 +2063,7 @@ index 00000000..d03ed594
 +        const bool cb = Colorblind();
 +        const ImU32 t = cb ? IM_COL32(96, 160, 240, 255) : IM_COL32(170, 30, 28, 255);
 +        const ImU32 d = cb ? IM_COL32(34, 92, 178, 255) : IM_COL32(104, 12, 14, 255);
-+        SoulsBar(dl, o0, o1, frac, lag, t, d, fade, scale, true);
++        HPDraw_HealthBar(dl, o0, o1, frac, lag, t, d, fade, scale, true, false);
 +        if (!sBoss.mini && sBoss.introFrames < 60 && sBoss.name != nullptr) {
 +            // Barre da cinema all'inizio dello scontro.
 +            const float t = sBoss.introFrames < 40 ? 1.0f : (60 - sBoss.introFrames) / 20.0f;
@@ -2481,6 +2452,169 @@ index 00000000..e59b0406
 +struct ImFont;
 +void HPNaviGuide_Draw(ImDrawList* dl, ImGuiViewport* vp, float scale, ImFont* font);
 +#endif
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPDraw.cpp b/soh/soh/Enhancements/HarkinianPad/HPDraw.cpp
+new file mode 100644
+index 00000000..fe404a2a
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPDraw.cpp
+@@ -0,0 +1,132 @@
++// HarkinianPad: pure HUD drawing helpers (see HPDraw.h).
++#include "HPDraw.h"
++
++#include <algorithm>
++#include <cfloat>
++#include <cmath>
++
++namespace {
++
++ImU32 Rgba(int r, int g, int b, float a) {
++    return IM_COL32(r, g, b, static_cast<int>(std::clamp(a, 0.0f, 1.0f) * 255.0f + 0.5f));
++}
++
++ImU32 Fade(ImU32 c, float a) {
++    const float base = static_cast<float>((c >> IM_COL32_A_SHIFT) & 0xFF);
++    return (c & ~IM_COL32_A_MASK) | (static_cast<ImU32>(std::clamp(base * a, 0.0f, 255.0f)) << IM_COL32_A_SHIFT);
++}
++
++// Snap to the physical pixel grid so 1 px lines stay sharp instead of smearing over two pixels.
++float Snap(float v) {
++    const float s = ImGui::GetCurrentContext() != nullptr ? ImGui::GetIO().DisplayFramebufferScale.y : 1.0f;
++    return s > 0.0f ? std::round(v * s) / s : v;
++}
++
++} // namespace
++
++void HPDraw_HealthBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 fill, ImU32 fillDark,
++                      float alpha, float scale, bool boss, bool target) {
++    p0 = ImVec2(Snap(p0.x), Snap(p0.y));
++    p1 = ImVec2(Snap(p1.x), Snap(p1.y));
++    const float px = 1.0f / std::max(ImGui::GetIO().DisplayFramebufferScale.y, 1.0f); // one physical pixel
++    const float o = std::max(px, Snap(0.75f * scale));                                // outline width
++    const float w = p1.x - p0.x;
++    frac = std::clamp(frac, 0.0f, 1.0f);
++    lag = std::clamp(lag, frac, 1.0f);
++
++    // Soft drop shadow, then a dark outline that keeps the bar readable on any background.
++    dl->AddRectFilled(ImVec2(p0.x - o, p0.y + o), ImVec2(p1.x + o, p1.y + 2.0f * o), Rgba(0, 0, 0, alpha * 0.30f));
++    dl->AddRectFilled(ImVec2(p0.x - o, p0.y - o), ImVec2(p1.x + o, p1.y + o), Rgba(6, 4, 4, alpha * 0.82f));
++    if (boss) {
++        // Fine bronze frame with a 1 px gap, like the long boss bars of the Souls games.
++        const float g = o + px;
++        dl->AddRect(ImVec2(p0.x - g - px, p0.y - g - px), ImVec2(p1.x + g + px, p1.y + g + px), Rgba(150, 122, 78, alpha * 0.85f),
++                    0.0f, 0, px * 1.0f);
++    } else if (target) {
++        dl->AddRect(ImVec2(p0.x - o - px, p0.y - o - px), ImVec2(p1.x + o + px, p1.y + o + px), Rgba(236, 226, 206, alpha * 0.55f),
++                    0.0f, 0, px);
++    }
++    // Empty part: very dark red-brown, so the missing health reads as "lost", not as black hole.
++    dl->AddRectFilled(p0, p1, Rgba(36, 14, 12, alpha * 0.92f));
++    // Recent damage: pale and translucent, it drains right after the hit.
++    if (lag > frac + 0.002f) {
++        dl->AddRectFilled(ImVec2(p0.x + w * frac, p0.y), ImVec2(p0.x + w * lag, p1.y), Rgba(226, 196, 150, alpha * 0.62f));
++    }
++    if (frac > 0.0f) {
++        const float fx = std::max(p0.x + px, Snap(p0.x + w * frac));
++        dl->AddRectFilledMultiColor(p0, ImVec2(fx, p1.y), Fade(fill, alpha), Fade(fill, alpha), Fade(fillDark, alpha),
++                                    Fade(fillDark, alpha));
++        if (p1.y - p0.y >= 3.0f * px * 2.0f) {
++            dl->AddRectFilled(p0, ImVec2(fx, p0.y + px), Rgba(255, 196, 176, alpha * 0.28f));
++        }
++    }
++}
++
++void HPDraw_NaviBox(ImDrawList* dl, ImVec2 vpPos, ImVec2 vpSize, float scale, ImFont* font, const char* text,
++                    size_t textBytes, size_t shownBytes, float alpha, float ease, double time) {
++    if (font == nullptr || text == nullptr || textBytes == 0 || alpha <= 0.01f) {
++        return;
++    }
++    const float k = std::max(scale / 0.75f, 0.8f);
++    const float fs = std::round(19.0f * k);
++    const float w = std::min(vpSize.x * 0.52f, 700.0f * k);
++    const float padX = 16.0f * k, padY = 11.0f * k;
++    const float iconW = 26.0f * k;
++    const float textW = w - padX * 2.0f - iconW;
++    const char* end = text + textBytes;
++    const char* shownEnd = text + std::min(shownBytes, textBytes);
++    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, textW, text, end);
++    const float lineH = fs * 1.12f;
++    const int lines = std::max(1, static_cast<int>(std::round(ts.y / fs)));
++    const float h = std::max(lines * lineH + padY * 2.0f, iconW + padY * 2.0f);
++    const float x0 = Snap(vpPos.x + (vpSize.x - w) * 0.5f);
++    const float y0 = Snap(vpPos.y + vpSize.y * 0.15f - (1.0f - ease) * 10.0f * k);
++    const ImVec2 p0(x0, y0), p1(x0 + w, y0 + h);
++    const float rnd = 9.0f * k;
++    const float px = 1.0f / std::max(ImGui::GetIO().DisplayFramebufferScale.y, 1.0f);
++
++    // Flat translucent navy box with a faint lighter inner line: simple and readable, like the game's
++    // Navi messages; no glows or gradients.
++    dl->AddRectFilled(ImVec2(p0.x, p0.y + 2.0f * k), ImVec2(p1.x, p1.y + 2.0f * k), Rgba(0, 0, 0, alpha * 0.22f), rnd);
++    dl->AddRectFilled(p0, p1, Rgba(10, 24, 66, alpha * 0.80f), rnd);
++    dl->AddRect(ImVec2(p0.x + px, p0.y + px), ImVec2(p1.x - px, p1.y - px), Rgba(150, 190, 255, alpha * 0.28f), rnd, 0,
++                std::max(px, 1.0f * k * 0.75f));
++
++    // Navi: a small ball of light with a soft halo, drifting gently.
++    const ImVec2 nc(p0.x + padX + iconW * 0.35f,
++                    p0.y + padY + fs * 0.55f + std::sin(static_cast<float>(time) * 2.6f) * 1.5f * k);
++    const float r = 5.5f * k;
++    const float pulse = 0.85f + 0.15f * std::sin(static_cast<float>(time) * 5.0f);
++    dl->AddCircleFilled(nc, r * 2.3f * pulse, Rgba(120, 190, 255, alpha * 0.12f), 28);
++    dl->AddCircleFilled(nc, r * 1.45f, Rgba(140, 205, 255, alpha * 0.30f), 24);
++    dl->AddCircleFilled(nc, r * 0.95f, Rgba(185, 228, 255, alpha * 0.85f), 20);
++    dl->AddCircleFilled(nc, r * 0.55f, Rgba(255, 255, 255, alpha), 16);
++
++    // Text: typed in, line breaks computed on the full text so words never jump while typing.
++    const float tx = Snap(p0.x + padX + iconW);
++    float ly = Snap(p0.y + padY + (lineH - fs) * 0.5f);
++    const float sh = std::max(px, 1.0f * k);
++    for (const char* line = text; line < end && line < shownEnd;) {
++        const char* wrap = font->CalcWordWrapPositionA(fs / font->FontSize, line, end, textW);
++        if (wrap <= line) {
++            wrap = line + 1;
++        }
++        const char* drawEnd = std::min(wrap, shownEnd);
++        dl->AddText(font, fs, ImVec2(tx, ly + sh), Rgba(0, 0, 0, alpha * 0.45f), line, drawEnd);
++        dl->AddText(font, fs, ImVec2(tx, ly), Rgba(248, 250, 255, alpha), line, drawEnd);
++        ly += lineH;
++        line = wrap;
++        while (line < end && (*line == ' ' || *line == '\n')) {
++            line++;
++        }
++    }
++
++    // "Next" triangle, bobbing, once everything is written.
++    if (shownEnd >= end) {
++        const float b = std::sin(static_cast<float>(time) * 6.0f) * 1.5f * k;
++        const ImVec2 c(p1.x - padX * 0.9f, p1.y - padY * 0.85f + b);
++        const float tw = 5.0f * k, th = 4.5f * k;
++        dl->AddTriangleFilled(ImVec2(c.x - tw, c.y - th), ImVec2(c.x + tw, c.y - th), ImVec2(c.x, c.y + th * 0.4f),
++                              Rgba(132, 222, 120, alpha * 0.95f));
++    }
++}
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPDraw.h b/soh/soh/Enhancements/HarkinianPad/HPDraw.h
+new file mode 100644
+index 00000000..796d84f9
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPDraw.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++// HarkinianPad: pure drawing helpers for the HUD (only ImGui, no game state), so they can also be
++// rendered offline to check how they look at real Retina sizes.
++
++#include <cstddef>
++#include <imgui.h>
++
++// Thin health bar (Dark Souls style). frac = health left, lag = recent damage (>= frac).
++// boss = long bar with a fine bronze frame; target = locked-on enemy (slightly brighter outline).
++void HPDraw_HealthBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 fill, ImU32 fillDark,
++                      float alpha, float scale, bool boss, bool target);
++
++// Navi's text box, in the spirit of the game's own blue Navi message box: flat translucent navy,
++// soft corners, white text, a small Navi light on the left and the bobbing "next" triangle once the
++// text is complete. shownBytes = how much of the text is typed so far (UTF-8 safe, computed by caller).
++// ease = 0..1 slide-in, alpha = fade.
++void HPDraw_NaviBox(ImDrawList* dl, ImVec2 vpPos, ImVec2 vpSize, float scale, ImFont* font, const char* text,
++                    size_t textBytes, size_t shownBytes, float alpha, float ease, double time);
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
 new file mode 100644
 index 00000000..8678d65c
@@ -2888,10 +3022,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..62b12bf3
+index 00000000..cc538fe7
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1375 @@
+@@ -0,0 +1,1374 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -2963,8 +3097,8 @@ index 00000000..62b12bf3
 +
 +// Index = HPFxStyle. Matches the approved previews: original, soft (cool, BotW-inspired), very bright.
 +static const HPFxPalette sHPFxPalettes[] = {
-+    { { 255, 246, 208, 255 }, { 255, 179, 71, 0 }, { 255, 243, 196, 255 }, { 255, 255, 255, 255 },
-+      { 201, 187, 160, 255 }, { 150, 210, 255, 255 }, { 255, 255, 255, 255 }, { 160, 210, 255, 255 }, 1.0f, 1.0f,
++    { { 255, 234, 164, 255 }, { 255, 136, 20, 0 }, { 255, 218, 120, 255 }, { 255, 255, 255, 255 },
++      { 192, 172, 138, 255 }, { 100, 184, 255, 255 }, { 255, 255, 255, 255 }, { 110, 180, 255, 255 }, 1.0f, 1.0f,
 +      0.75f },
 +    { { 233, 252, 255, 255 }, { 79, 200, 255, 0 }, { 159, 234, 255, 255 }, { 191, 243, 255, 255 },
 +      { 183, 199, 194, 255 }, { 120, 220, 255, 255 }, { 232, 251, 255, 255 }, { 88, 211, 255, 255 }, 0.8f, 1.25f,
@@ -3051,7 +3185,7 @@ index 00000000..62b12bf3
 +static void HPFx_TexelGlow(f32 x, f32 y, f32* i, f32* a) {
 +    f32 d2 = x * x + y * y;
 +    *a = (expf(-d2 * 3.0f) * 0.8f + expf(-d2 * 20.0f) * 0.2f) * HPFx_EdgeWindow(x, y);
-+    *i = expf(-d2 * 9.0f);
++    *i = expf(-d2 * 26.0f);
 +}
 +
 +// Spark: a thin streak, brightest just behind the head, tapering into a tail.
@@ -3061,7 +3195,7 @@ index 00000000..62b12bf3
 +    f32 across = expf(-(y * y) / (width * width));
 +    f32 along = powf(t, 1.3f) * HPFx_Smooth(1.0f, 0.85f, t);
 +    *a = across * along;
-+    *i = expf(-(y * y) / (width * width * 0.18f)) * along;
++    *i = expf(-(y * y) / (width * width * 0.10f)) * along * 0.9f;
 +}
 +
 +// Shock ring: a crisp outer edge with a soft inner glow that fades towards the centre.
@@ -3070,17 +3204,16 @@ index 00000000..62b12bf3
 +    f32 edge = expf(-((d - 0.78f) * (d - 0.78f)) / 0.0035f);
 +    f32 inner = HPFx_Smooth(0.25f, 0.78f, d) * HPFx_Smooth(0.86f, 0.78f, d) * 0.35f;
 +    *a = HPFx_Clamp01(edge + inner) * HPFx_Smooth(0.98f, 0.9f, d);
-+    *i = edge;
++    *i = edge * 0.6f;
 +}
 +
 +// Smoke / dust puff: billowy edge made of a few noise octaves, denser and brighter in the middle.
 +static void HPFx_TexelDust(f32 x, f32 y, f32* i, f32* a) {
 +    f32 d = sqrtf(x * x + y * y);
-+    f32 n = HPFx_Noise(x * 3.0f + 7.0f, y * 3.0f + 3.0f) * 0.55f + HPFx_Noise(x * 6.0f + 1.0f, y * 6.0f + 9.0f) * 0.30f +
-+            HPFx_Noise(x * 12.0f + 5.0f, y * 12.0f + 2.0f) * 0.15f;
++    f32 n = HPFx_Noise(x * 2.5f + 7.0f, y * 2.5f + 3.0f) * 0.65f + HPFx_Noise(x * 5.0f + 1.0f, y * 5.0f + 9.0f) * 0.35f;
 +    f32 body = HPFx_Smooth(0.95f, 0.35f, d + (n - 0.5f) * 0.55f);
-+    *a = body * (0.65f + 0.35f * n) * HPFx_EdgeWindow(x, y);
-+    *i = 0.55f + 0.45f * HPFx_Clamp01(1.0f - d) * (0.6f + 0.4f * n);
++    *a = body * (0.8f + 0.2f * n) * HPFx_EdgeWindow(x, y);
++    *i = 0.45f + 0.4f * HPFx_Clamp01(1.0f - d);
 +}
 +
 +// Leaf: pointed oval with a slightly serrated edge, a central vein and side veins.
@@ -3100,7 +3233,7 @@ index 00000000..62b12bf3
 +    f32 feather = HPFx_Smooth(0.0f, 0.05f, t);
 +    (void)x;
 +    *a = powf(1.0f - t, 1.35f) * feather;
-+    *i = expf(-(t / 0.14f) * (t / 0.14f)) + 0.15f * expf(-(t / 0.4f) * (t / 0.4f));
++    *i = expf(-(t / 0.10f) * (t / 0.10f)) + 0.10f * expf(-(t / 0.35f) * (t / 0.35f));
 +}
 +
 +// Impact star: hot core, four long thin rays, four short diagonal rays and a faint halo.
@@ -3115,7 +3248,7 @@ index 00000000..62b12bf3
 +    f32 core = expf(-d * d * 30.0f);
 +    f32 halo = expf(-d * d * 4.0f) * 0.22f;
 +    *a = HPFx_Clamp01(rays + diag + core + halo) * HPFx_Smooth(1.0f, 0.9f, d);
-+    *i = HPFx_Clamp01(core * 1.5f + (rays + diag) * 0.6f);
++    *i = HPFx_Clamp01(core * 1.3f + (rays + diag) * 0.35f);
 +}
 +
 +// Slash streak: a thin crescent, sharp at both ends, white-hot along the cutting edge.
@@ -3126,7 +3259,7 @@ index 00000000..62b12bf3
 +    f32 across = expf(-(cy * cy) / (width * width));
 +    f32 edge = expf(-((cy + width * 0.45f) * (cy + width * 0.45f)) / (width * width * 0.08f));
 +    *a = across * len;
-+    *i = HPFx_Clamp01(edge * 1.2f + across * 0.35f) * len;
++    *i = HPFx_Clamp01(edge * 1.0f + across * 0.15f) * len;
 +}
 +
 +// 4x4 supersampling per texel: smooth edges at any size on screen.
@@ -3566,18 +3699,18 @@ index 00000000..62b12bf3
 +
 +    switch (type) {
 +        case 2: // flesh hit
-+            core = HPFx_Rgba(255, 244, 225, 255);
-+            edge = HPFx_Rgba(255, 70, 35, 0);
++            core = HPFx_Rgba(255, 232, 196, 255);
++            edge = HPFx_Rgba(255, 38, 12, 0);
 +            sparks = 9;
 +            break;
 +        case 3: // metal / armor
-+            core = HPFx_Rgba(255, 255, 240, 255);
-+            edge = HPFx_Rgba(255, 190, 70, 0);
++            core = HPFx_Rgba(255, 246, 204, 255);
++            edge = HPFx_Rgba(255, 150, 16, 0);
 +            sparks = 14;
 +            break;
 +        default: // generic white hit
-+            core = HPFx_Rgba(255, 255, 250, 255);
-+            edge = HPFx_Rgba(255, 205, 120, 0);
++            core = HPFx_Rgba(255, 248, 224, 255);
++            edge = HPFx_Rgba(255, 172, 48, 0);
 +            sparks = 6;
 +            break;
 +    }
@@ -4335,10 +4468,10 @@ index 00000000..8efd486b
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
 new file mode 100644
-index 00000000..a9e7b213
+index 00000000..f5b9e192
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
-@@ -0,0 +1,890 @@
+@@ -0,0 +1,842 @@
 +// HarkinianPad: Navi Guide. Premi un tasto e Navi da' un consiglio vago e senza spoiler su quello che hai
 +// davanti, in ordine di importanza:
 +//   1. il boss o il nemico agganciato (punto debole, detto in modo vago);
@@ -4351,6 +4484,7 @@ index 00000000..a9e7b213
 +// chiari. I testi sono scritti a mano (italiano e inglese) e non dicono mai la soluzione esatta.
 +// Il consiglio appare in una nuvoletta di Navi disegnata con ImGui (nessun testo del gioco modificato).
 +#include "HPCombat.h"
++#include "HPDraw.h"
 +
 +#include <algorithm>
 +#include <cmath>
@@ -4361,6 +4495,13 @@ index 00000000..a9e7b213
 +#include <libultraship/bridge/consolevariablebridge.h>
 +
 +#include "soh/ShipInit.hpp"
++#include "soh/OTRGlobals.h"
++#include <ship/Context.h>
++#include <ship/controller/controldeck/ControlDeck.h>
++#include <ship/controller/controldevice/controller/Controller.h>
++#include <ship/controller/controldevice/controller/ControllerButton.h>
++#include <ship/controller/controldevice/controller/mapping/sdl/SDLButtonToButtonMapping.h>
++#include <ship/controller/controldevice/controller/mapping/keyboard/KeyboardKeyToButtonMapping.h>
 +#include "soh/Enhancements/game-interactor/GameInteractor.h"
 +#include "soh/cvar_prefixes.h"
 +#include "soh/Enhancements/HarkinianPad/HPStrings.h"
@@ -5096,8 +5237,11 @@ index 00000000..a9e7b213
 +        (player->stateFlags1 & (PLAYER_STATE1_IN_CUTSCENE | PLAYER_STATE1_DEAD | PLAYER_STATE1_FIRST_PERSON))) {
 +        return;
 +    }
-+    const s32 mask = CVarGetInteger(HPC("HPNaviGuide.Btn"), BTN_DUP);
-+    if (mask != 0 && CHECK_BTN_ALL(play->state.input[0].press.button, mask)) {
++    // Tasto "Navi" mappabile su un tasto vero del joystick/tastiera (Configura controller), oppure,
++    // se scelto, un tasto N64 (utile con i comandi touch).
++    const u32 pressed = play->state.input[0].press.button;
++    const s32 mask = CVarGetInteger(HPC("HPNaviGuide.Btn"), 0);
++    if ((pressed & BTN_CUSTOM_HP_NAVI) || (mask != 0 && CHECK_BTN_ALL(pressed, mask))) {
 +        AskNavi(play, player);
 +    }
 +}
@@ -5105,38 +5249,6 @@ index 00000000..a9e7b213
 +// ---------------------------------------------------------------------------------------------
 +// Disegno
 +// ---------------------------------------------------------------------------------------------
-+ImU32 Col(int r, int g, int b, float a) {
-+    return IM_COL32(r, g, b, static_cast<int>(std::clamp(a, 0.0f, 1.0f) * 255.0f));
-+}
-+
-+void Ellipse(ImDrawList* dl, ImVec2 c, float rx, float ry, float rot, ImU32 col) {
-+    ImVec2 pts[20];
-+    const float cs = std::cos(rot), sn = std::sin(rot);
-+    for (int i = 0; i < 20; i++) {
-+        const float t = 6.2831853f * i / 20.0f;
-+        const float x = std::cos(t) * rx, y = std::sin(t) * ry;
-+        pts[i] = ImVec2(c.x + x * cs - y * sn, c.y + x * sn + y * cs);
-+    }
-+    dl->AddConvexPolyFilled(pts, 20, col);
-+}
-+
-+// Navi: alone morbido, ali che sbattono e nucleo bianco (come la fata del gioco, ma nitida a ogni risoluzione).
-+void DrawNavi(ImDrawList* dl, ImVec2 c, float r, float alpha, double t) {
-+    for (int i = 6; i >= 1; i--) {
-+        const float k = i / 6.0f;
-+        dl->AddCircleFilled(c, r * (0.9f + 2.4f * k), Col(120, 200, 255, alpha * 0.10f * (1.0f - k * 0.7f)), 32);
-+    }
-+    const float flap = 0.55f + 0.45f * std::sin(static_cast<float>(t) * 26.0f);
-+    for (int side = -1; side <= 1; side += 2) {
-+        const ImVec2 w1(c.x + side * r * 0.95f, c.y - r * 0.55f);
-+        const ImVec2 w2(c.x + side * r * 0.75f, c.y + r * 0.45f);
-+        Ellipse(dl, w1, r * 0.95f, r * 0.42f * flap + r * 0.08f, side * -0.6f, Col(210, 240, 255, alpha * 0.55f));
-+        Ellipse(dl, w2, r * 0.62f, r * 0.30f * flap + r * 0.06f, side * 0.5f, Col(210, 240, 255, alpha * 0.40f));
-+    }
-+    dl->AddCircleFilled(c, r * 0.78f, Col(150, 215, 255, alpha * 0.9f), 24);
-+    dl->AddCircleFilled(c, r * 0.48f, Col(255, 255, 255, alpha), 20);
-+}
-+
 +} // namespace
 +
 +void HPNaviGuide_Draw(ImDrawList* dl, ImGuiViewport* vp, float scale, ImFont* font) {
@@ -5148,83 +5260,56 @@ index 00000000..a9e7b213
 +    if (age < 0.0 || age > sBubble.duration) {
 +        return;
 +    }
-+    const float fadeIn = static_cast<float>(std::min(1.0, age / 0.18));
-+    const float fadeOut = static_cast<float>(std::min(1.0, (sBubble.duration - age) / 0.35));
++    const float fadeIn = static_cast<float>(std::min(1.0, age / 0.15));
++    const float fadeOut = static_cast<float>(std::min(1.0, (sBubble.duration - age) / 0.3));
 +    const float a = std::min(fadeIn, fadeOut);
 +    const float ease = 1.0f - (1.0f - fadeIn) * (1.0f - fadeIn);
 +
-+    const float fs = 21.0f * std::max(scale / 0.75f, 0.8f) * 0.95f;
-+    // Larga al massimo meta' schermo e sotto la fascia dei cuori / pulsanti, cosi' non copre l'HUD.
-+    const float w = std::min(vp->Size.x * 0.5f, 760.0f * scale / 0.75f);
-+    const float pad = 16.0f * scale;
-+    const float orb = 34.0f * scale;
-+    const float textW = w - pad * 2.0f - orb - 10.0f * scale;
++    // Testo che si scrive da solo (taglio su carattere UTF-8 intero).
 +    const char* full = sBubble.text.c_str();
-+    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, textW, full);
-+    const float titleH = fs * 0.8f;
-+    const float h = std::max(ts.y + titleH + pad * 1.8f, orb + pad * 1.5f);
-+    const float x0 = vp->Pos.x + (vp->Size.x - w) * 0.5f;
-+    const float y0 = vp->Pos.y + vp->Size.y * 0.18f - (1.0f - ease) * 18.0f * scale;
-+    const ImVec2 p0(x0, y0), p1(x0 + w, y0 + h);
-+    const float rnd = 14.0f * scale;
-+
-+    // Ombra e alone, poi il pannello in due toni (blu notte trasparente, come i dialoghi di Navi).
-+    dl->AddRectFilled(ImVec2(p0.x + 3 * scale, p0.y + 5 * scale), ImVec2(p1.x + 3 * scale, p1.y + 5 * scale),
-+                      Col(0, 0, 0, a * 0.35f), rnd);
-+    for (int i = 3; i >= 1; i--) {
-+        const float g = i * 3.0f * scale;
-+        dl->AddRect(ImVec2(p0.x - g, p0.y - g), ImVec2(p1.x + g, p1.y + g), Col(110, 190, 255, a * 0.05f * (4 - i)),
-+                    rnd + g, 0, 2.5f * scale);
-+    }
-+    dl->AddRectFilled(p0, p1, Col(10, 22, 52, a * 0.88f), rnd);
-+    dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + h * 0.48f), Col(40, 80, 150, a * 0.22f), rnd, ImDrawFlags_RoundCornersTop);
-+    dl->AddRect(p0, p1, Col(150, 215, 255, a * 0.85f), rnd, 0, std::max(1.0f, 1.6f * scale));
-+    dl->AddLine(ImVec2(p0.x + rnd, p0.y + 2.0f * scale), ImVec2(p1.x - rnd, p0.y + 2.0f * scale),
-+                Col(255, 255, 255, a * 0.18f), std::max(1.0f, scale));
-+
-+    // Navi a sinistra, che fluttua piano.
-+    const ImVec2 nc(p0.x + pad + orb * 0.5f, p0.y + h * 0.5f + std::sin(static_cast<float>(now) * 3.0f) * 2.5f * scale);
-+    DrawNavi(dl, nc, orb * 0.36f, a, now);
-+
-+    // Titolo e testo che si scrive da solo (taglio su carattere UTF-8 intero).
-+    const float tx = p0.x + pad + orb + 10.0f * scale;
-+    const float ty = p0.y + pad * 0.8f;
-+    char title[64];
-+    snprintf(title, sizeof(title), "Navi  %d/%d%s", sBubble.index, sBubble.total,
-+             sBubble.clearer ? "  +" : "");
-+    dl->AddText(font, fs * 0.72f, ImVec2(tx, ty), Col(150, 215, 255, a), title);
-+
 +    size_t len = sBubble.text.size();
-+    size_t shown = static_cast<size_t>(std::max(0.0, age - 0.12) * 55.0);
++    size_t shown = static_cast<size_t>(std::max(0.0, age - 0.10) * 55.0);
 +    if (shown < len) {
 +        while (shown < len && (static_cast<unsigned char>(full[shown]) & 0xC0) == 0x80) {
 +            shown++;
 +        }
-+        len = shown;
++    } else {
++        shown = len;
 +    }
-+    // A capo calcolati sul testo completo: una parola che si sta ancora scrivendo resta gia' sulla riga
-+    // giusta invece di saltare alla riga sotto quando e' finita.
-+    const char* end = full + sBubble.text.size();
-+    const char* shownEnd = full + len;
-+    const float lineH = fs; // ImGui: una riga alta quanto la dimensione del font
-+    float ly = ty + titleH;
-+    for (const char* line = full; line < end && line < shownEnd;) {
-+        const char* wrap = font->CalcWordWrapPositionA(fs / font->FontSize, line, end, textW);
-+        if (wrap <= line) {
-+            wrap = line + 1;
-+        }
-+        const char* drawEnd = std::min(wrap, shownEnd);
-+        dl->AddText(font, fs, ImVec2(tx + 1.5f, ly + 1.5f), Col(0, 0, 0, a * 0.7f), line, drawEnd);
-+        dl->AddText(font, fs, ImVec2(tx, ly), Col(245, 248, 255, a), line, drawEnd);
-+        ly += lineH;
-+        line = wrap;
-+        while (line < end && (*line == ' ' || *line == '\n')) {
-+            line++;
-+        }
++    HPDraw_NaviBox(dl, vp->Pos, vp->Size, scale, font, full, len, shown, a, ease, now);
++}
++
++// Una sola volta: se il tasto "Navi" non ha ancora nessun tasto fisico, gli assegna Select/View/Share
++// del joystick e N sulla tastiera (poi si cambia in Configura controller).
++static void HPNaviDefaultMapping() {
++    if (CVarGetInteger(HPC("HPNaviGuide.DefaultMapped"), 0)) {
++        return;
 +    }
++    auto deck = Ship::Context::GetRawInstance() != nullptr ? Ship::Context::GetRawInstance()->GetControlDeck() : nullptr;
++    auto controller = deck != nullptr ? deck->GetControllerByPort(0) : nullptr;
++    auto button = controller != nullptr ? controller->GetButton(BTN_CUSTOM_HP_NAVI) : nullptr;
++    if (button == nullptr) {
++        return;
++    }
++    if (button->GetAllButtonMappings().empty()) {
++        std::shared_ptr<Ship::ControllerButtonMapping> pad =
++            std::make_shared<Ship::SDLButtonToButtonMapping>(0, BTN_CUSTOM_HP_NAVI, SDL_CONTROLLER_BUTTON_BACK);
++        std::shared_ptr<Ship::ControllerButtonMapping> key =
++            std::make_shared<Ship::KeyboardKeyToButtonMapping>(0, BTN_CUSTOM_HP_NAVI, Ship::KbScancode::LUS_KB_N);
++        button->AddButtonMapping(pad);
++        button->AddButtonMapping(key);
++        pad->SaveToConfig();
++        key->SaveToConfig();
++        button->SaveButtonMappingIdsToConfig();
++    }
++    CVarSetInteger(HPC("HPNaviGuide.DefaultMapped"), 1);
++    CVarSave();
 +}
 +
 +static void RegisterHPNaviGuide() {
++    if (CVarGetInteger(HPC("HPNaviGuide.Enabled"), 0)) {
++        HPNaviDefaultMapping();
++    }
 +    COND_HOOK(OnPlayerUpdate, CVarGetInteger(HPC("HPNaviGuide.Enabled"), 0), OnPlayerUpdateGuide);
 +}
 +
@@ -5532,7 +5617,7 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..f2b89863
+index 00000000..068bb8fe
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 @@ -0,0 +1,259 @@
@@ -5557,8 +5642,8 @@ index 00000000..f2b89863
 +        { "Swim Sprint Button:", { "Tasto scatto a nuoto:", "Tasto da tenere premuto per nuotare veloce." } },
 +        { "Swim Sprint Speed: %.2fx", { "Velocità a nuoto: %.2fx", nullptr } },
 +        { "More Useful Magic", { "Magie più utili", "- L'attacco rotante caricato si carica in circa 1 secondo invece di 2.\n- Girare la levetta viene riconosciuto molto più facilmente: basta circa 3/4\n  di giro in meno di un secondo.\n- Senza abbastanza magia l'attacco caricato parte comunque (rotante normale)\n  invece di spegnersi.\n- Il Fuoco di Din esce il doppio più veloce; Fuoco di Din e Amore di Nayru\n  costano metà magia." } },
-+        { "Navi Guide (Vague Hints)", { "Guida di Navi (consigli vaghi)", "Premi il tasto qui sotto e Navi ti dà un consiglio vago e senza spoiler su quello\nche hai davanti: il boss o il nemico agganciato, la stanza (torce spente, interruttori,\nporte chiuse, muri sospetti, blocchi, forzieri), come ragionare in questo dungeon\no dove andare nella storia. Premi ancora per il consiglio successivo; dopo un giro\ncompleto i consigli diventano un po' più chiari." } },
-+        { "Navi Guide Button:", { "Tasto guida di Navi:", "Tasto che chiede un consiglio a Navi." } },
++        { "Navi Guide (Vague Hints)", { "Guida di Navi (consigli vaghi)", "Premi il tasto Navi e lei ti dà un consiglio vago e senza spoiler su quello\nche hai davanti: il boss o il nemico agganciato, la stanza (torce spente, interruttori,\nporte chiuse, muri sospetti, blocchi, forzieri), come ragionare in questo dungeon\no dove andare nella storia. Premi ancora per il consiglio successivo; dopo un giro\ncompleto i consigli diventano un po' più chiari.\nIl tasto Navi è un tasto vero del controller: di base Select/View/Share sul joystick\ne N sulla tastiera. Si cambia in Impostazioni > Controlli > Controller Bindings >\n\"Navi (HarkinianPad)\"." } },
++        { "Navi Guide Button:", { "Tasto N64 per Navi (facoltativo):", "Facoltativo: anche un tasto N64 (utile con i comandi touch).\nLascia vuoto per usare solo il tasto Navi del controller." } },
 +        { "Roll I-Frames (Dark Souls Dodge)", { "Invincibilità nella capriola (stile Dark Souls)", "Schivata stile Dark Souls: una breve finestra di invincibilità appena inizia la capriola.\nCon il tempismo giusto l'attacco ti attraversa (niente danni, niente contraccolpo).\nCon il tempismo sbagliato vieni colpito. La comoda finestra di fine capriola del gioco originale viene tolta." } },
 +        { "Dodge Window: %d frames", { "Finestra di schivata: %d frame", "1 frame = 1/20 di secondo. 5 = 0,25 s (difficile). 3 = molto difficile. 9 = vicino alla capriola media di Dark Souls." } },
 +        { "Jump Button", { "Tasto di salto", "Salta quando vuoi mentre sei fermo, cammini o corri a terra.\nAssegna \"Modificatore 2\" nell'editor dei comandi, oppure scegli un altro tasto qui sotto." } },
@@ -5946,11 +6031,35 @@ index 4d6ab8fe..912c865c 100644
 -                                                               CVAR_BUNNY_HOOD_NAME, CVAR_SPEED_MODIFIER_JUMP_TOGGLE });
 +                                                               CVAR_BUNNY_HOOD_NAME, CVAR_SPEED_MODIFIER_JUMP_TOGGLE,
 +                                                               CVAR_HP_SPRINT_NAME });
+diff --git a/soh/soh/Enhancements/controls/SohInputEditorWindow.cpp b/soh/soh/Enhancements/controls/SohInputEditorWindow.cpp
+index 25b464b2..9a1692a2 100644
+--- a/soh/soh/Enhancements/controls/SohInputEditorWindow.cpp
++++ b/soh/soh/Enhancements/controls/SohInputEditorWindow.cpp
+@@ -1625,6 +1625,11 @@ void SohInputEditorWindow::DrawLinkTab() {
+             DrawButtonLine("M2", portIndex, BTN_CUSTOM_MODIFIER2);
+         }
+ 
++        if (ImGui::CollapsingHeader("Navi (HarkinianPad)", NULL, ImGuiTreeNodeFlags_DefaultOpen)) {
++            // Tasto fisico (joystick o tastiera) che chiede un consiglio a Navi (Extra > Navi Guide).
++            DrawButtonLine("Navi", portIndex, BTN_CUSTOM_HP_NAVI);
++        }
++
+         if (ImGui::CollapsingHeader("Ocarina Controls")) {
+             DrawOcarinaControlPanel();
+         }
 diff --git a/soh/soh/OTRGlobals.cpp b/soh/soh/OTRGlobals.cpp
-index 30ee980c..91a04abe 100644
+index 30ee980c..295c8bb5 100644
 --- a/soh/soh/OTRGlobals.cpp
 +++ b/soh/soh/OTRGlobals.cpp
-@@ -357,6 +357,7 @@ OTRGlobals::OTRGlobals() {
+@@ -329,6 +329,7 @@ OTRGlobals::OTRGlobals() {
+         BTN_CUSTOM_OCARINA_DISABLE_SONGS,
+         BTN_CUSTOM_OCARINA_PITCH_UP,
+         BTN_CUSTOM_OCARINA_PITCH_DOWN,
++        BTN_CUSTOM_HP_NAVI,
+     }));
+     context->InitControlDeck(controlDeck);
+     context->InitResourceManager({ portArchivePath }, {}, 3, true);
+@@ -357,6 +358,7 @@ OTRGlobals::OTRGlobals() {
          fontStandardLarger = CreateFontWithSize(20.0f, "fonts/Montserrat-Regular.ttf");
          fontStandardLargest = CreateFontWithSize(24.0f, "fonts/Montserrat-Regular.ttf");
          fontJapanese = CreateFontWithSize(24.0f, "fonts/NotoSansJP-Regular.ttf", true);
@@ -5959,10 +6068,19 @@ index 30ee980c..91a04abe 100644
      }
  
 diff --git a/soh/soh/OTRGlobals.h b/soh/soh/OTRGlobals.h
-index 1c4745d9..f969bc3f 100644
+index 1c4745d9..8b2ca342 100644
 --- a/soh/soh/OTRGlobals.h
 +++ b/soh/soh/OTRGlobals.h
-@@ -61,6 +61,7 @@ class OTRGlobals {
+@@ -12,6 +12,8 @@
+ #define BTN_CUSTOM_OCARINA_DISABLE_SONGS ((CONTROLLERBUTTONS_T)0x00200000)
+ #define BTN_CUSTOM_OCARINA_PITCH_UP ((CONTROLLERBUTTONS_T)0x00400000)
+ #define BTN_CUSTOM_OCARINA_PITCH_DOWN ((CONTROLLERBUTTONS_T)0x00800000)
++// HarkinianPad: extra button you can map to any controller/keyboard key (Configure Controller).
++#define BTN_CUSTOM_HP_NAVI ((CONTROLLERBUTTONS_T)0x01000000)
+ 
+ #define M_PIf 3.14159265358979323846f
+ #define M_PI_2f 1.57079632679489661923f // pi/2
+@@ -61,6 +63,7 @@ class OTRGlobals {
      ImFont* fontMonoLarger = nullptr;
      ImFont* fontMonoLargest = nullptr;
      ImFont* fontJapanese = nullptr;
@@ -6092,10 +6210,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..72cdb986
+index 00000000..6544c449
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,655 @@
+@@ -0,0 +1,659 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -6534,15 +6652,19 @@ index 00000000..72cdb986
 +                                           "beyond what Navi normally says. Works again and again."));
 +    AddWidget(path, "Navi Guide (Vague Hints)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Press the button below and Navi gives a vague, spoiler-free hint about\n"
++        .Options(CheckboxOptions().Tooltip("Press the Navi button and Navi gives a vague, spoiler-free hint about\n"
 +                                           "what is in front of you: the boss or enemy you are locked on to, the room\n"
 +                                           "(dark torches, switches, locked doors, suspicious walls, blocks, chests),\n"
 +                                           "how to think in this dungeon, or where to go next in the story.\n"
-+                                           "Press again for the next hint; after a full round hints get a bit clearer."));
++                                           "Press again for the next hint; after a full round hints get a bit clearer.\n"
++                                           "The Navi button is a real controller button: by default Select/View/Share\n"
++                                           "on a gamepad and N on the keyboard. Change it in Settings > Controls >\n"
++                                           "Controller Bindings > \"Navi (HarkinianPad)\"."));
 +    AddWidget(path, "Navi Guide Button:", WIDGET_CVAR_BTN_SELECTOR)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Btn"))
-+        .Options(BtnSelectorOptions().DefaultValue(BTN_DUP).Tooltip("Button that asks Navi for a hint."));
++        .Options(BtnSelectorOptions().DefaultValue(0).Tooltip("Optional: also an N64 button (useful with touch controls).\n"
++                                                              "Leave empty to use only the controller's Navi button."));
 +    AddWidget(path, "Navi Stays Quiet Until Asked", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPNaviHint.OnRequestOnly"))
 +        .Options(CheckboxOptions().Tooltip("Navi no longer flashes by herself to offer a hint.\n"
@@ -6637,11 +6759,11 @@ index 00000000..72cdb986
 +    AddWidget(path, "Saturation: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Saturation"))
-+        .Options(FloatSliderOptions().Min(0.5f).Max(1.6f).DefaultValue(1.12f).Format("%.2f"));
++        .Options(FloatSliderOptions().Min(0.5f).Max(1.6f).DefaultValue(1.2f).Format("%.2f"));
 +    AddWidget(path, "Warmth: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Warmth"))
-+        .Options(FloatSliderOptions().Min(-1.0f).Max(1.0f).DefaultValue(0.3f).Format("%.2f"));
++        .Options(FloatSliderOptions().Min(-1.0f).Max(1.0f).DefaultValue(0.15f).Format("%.2f"));
 +    AddWidget(path, "Vignette: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Vignette"))
@@ -6653,11 +6775,11 @@ index 00000000..72cdb986
 +    AddWidget(path, "Bloom Intensity: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.BloomIntensity"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(1.5f).DefaultValue(0.25f).Format("%.2f"));
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.5f).DefaultValue(0.15f).Format("%.2f"));
 +    AddWidget(path, "Bloom Threshold: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.BloomThreshold"))
-+        .Options(FloatSliderOptions().Min(0.3f).Max(1.0f).DefaultValue(0.8f).Format("%.2f").Tooltip(
++        .Options(FloatSliderOptions().Min(0.3f).Max(1.0f).DefaultValue(0.88f).Format("%.2f").Tooltip(
 +            "Lower = more things glow."));
 +    AddWidget(path, "Anti-Aliasing (FXAA)", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc(hpPostHidden)
@@ -9207,7 +9329,7 @@ index 18fbd3f5..253990e9 100644
              }
              break;
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..1282a93b 100644
+index 6dc2e125..4f3170fd 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
 @@ -38,6 +38,24 @@
@@ -9276,14 +9398,16 @@ index 6dc2e125..1282a93b 100644
      Player_PlaySfx(this, sfxId);
  }
  
-@@ -2039,6 +2077,44 @@ void Player_AnimReplaceNormalPlayLoopAdjusted(PlayState* play, Player* this, Lin
+@@ -2039,6 +2077,51 @@ void Player_AnimReplaceNormalPlayLoopAdjusted(PlayState* play, Player* this, Lin
      Player_AnimReplacePlayLoopAdjusted(play, this, anim, 0x1C);
  }
  
 +// HarkinianPad extras: easier spin attack. Vanilla wants a fast, wide stick circle inside 4 frames (0.2 s),
-+// which a thumbstick or touch pad often misses. Here 16 frames (0.8 s) of stick angles are kept and a spin is
-+// recognised when the stick turns about 3/4 of a circle in one direction without passing through the centre.
++// which a thumbstick or touch pad often misses. Here the last 11 frames (0.55 s) of stick angles are kept and a
++// spin is recognised only for a deliberate circle: stick pushed almost to the edge the whole time, about 300
++// degrees in one direction, no turning back and no pauses. Normal running/turning never gets that far.
 +#define HP_STICK_HISTORY 16
++#define HP_SPIN_FRAMES 11
 +static s16 sHPStickAngle[HP_STICK_HISTORY];
 +static u8 sHPStickValid[HP_STICK_HISTORY];
 +static s32 sHPStickIndex = 0;
@@ -9292,11 +9416,12 @@ index 6dc2e125..1282a93b 100644
 +    s32 i;
 +    s32 idx = sHPStickIndex;
 +    s32 sum = 0;
++    s32 stalls = 0;
 +
 +    if (!CVarGetInteger(CVAR_ENHANCEMENT("HPMagic.Enabled"), 0)) {
 +        return false;
 +    }
-+    for (i = 0; i < HP_STICK_HISTORY - 1; i++) {
++    for (i = 0; i < HP_SPIN_FRAMES - 1; i++) {
 +        s32 prev = (idx + HP_STICK_HISTORY - 1) % HP_STICK_HISTORY;
 +        s16 d;
 +
@@ -9304,12 +9429,16 @@ index 6dc2e125..1282a93b 100644
 +            break;
 +        }
 +        d = (s16)(sHPStickAngle[idx] - sHPStickAngle[prev]);
-+        // Turning back by more than a little breaks the circle.
-+        if ((sum != 0) && (((sum > 0) && (d < -0x800)) || ((sum < 0) && (d > 0x800)))) {
++        // Turning back at all (beyond stick noise) breaks the circle.
++        if ((sum != 0) && (((sum > 0) && (d < -0x300)) || ((sum < 0) && (d > 0x300)))) {
++            break;
++        }
++        // A circle keeps moving: more than two (almost) still frames = the player is just steering.
++        if (ABS(d) < 0x400 && ++stalls > 2) {
 +            break;
 +        }
 +        sum += d;
-+        if (ABS(sum) >= 0xB000) {
++        if (ABS(sum) >= 0xD800) {
 +            memset(sHPStickValid, 0, sizeof(sHPStickValid));
 +            return true;
 +        }
@@ -9321,7 +9450,7 @@ index 6dc2e125..1282a93b 100644
  void Player_ProcessControlStick(PlayState* play, Player* this) {
      s8 spinAngle;
      s8 direction;
-@@ -2062,6 +2138,14 @@ void Player_ProcessControlStick(PlayState* play, Player* this) {
+@@ -2062,6 +2145,14 @@ void Player_ProcessControlStick(PlayState* play, Player* this) {
  
      GameInteractor_ExecuteOnPlayerProcessStick();
  
@@ -9330,13 +9459,13 @@ index 6dc2e125..1282a93b 100644
 +    if (this->actor.category == ACTORCAT_PLAYER) {
 +        sHPStickIndex = (sHPStickIndex + 1) % HP_STICK_HISTORY;
 +        sHPStickAngle[sHPStickIndex] = sControlStickAngle;
-+        sHPStickValid[sHPStickIndex] = (sControlStickMagnitude >= 32.0f);
++        sHPStickValid[sHPStickIndex] = (sControlStickMagnitude >= 50.0f);
 +    }
 +
      this->controlStickSpinAngles[this->controlStickDataIndex] = spinAngle;
      this->controlStickDirections[this->controlStickDataIndex] = direction;
  }
-@@ -3459,7 +3543,7 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
+@@ -3459,7 +3550,7 @@ void Player_UseItem(PlayState* play, Player* this, s32 item) {
                  // Handle magic spells
                  if (((itemAction == PLAYER_IA_FARORES_WIND) && (gSaveContext.respawn[RESPAWN_MODE_TOP].data > 0)) ||
                      ((gSaveContext.magicCapacity != 0) && (gSaveContext.magicState == MAGIC_STATE_IDLE) &&
@@ -9345,7 +9474,7 @@ index 6dc2e125..1282a93b 100644
                      this->itemAction = itemAction;
                      this->unk_6AD = 4;
                  } else {
-@@ -3831,7 +3915,8 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
+@@ -3831,7 +3922,8 @@ void Player_UpdateZTargeting(Player* this, PlayState* play) {
  
                  // Get saved Z Target setting.
                  // Dark Link uses Hold Targeting.
@@ -9355,7 +9484,7 @@ index 6dc2e125..1282a93b 100644
  
                  this->stateFlags1 |= PLAYER_STATE1_Z_TARGETING;
  
-@@ -4276,6 +4361,10 @@ s32 Player_CanSpinAttack(Player* this) {
+@@ -4276,6 +4368,10 @@ s32 Player_CanSpinAttack(Player* this) {
          return false;
      }
  
@@ -9366,7 +9495,7 @@ index 6dc2e125..1282a93b 100644
      iter = &this->controlStickSpinAngles[0];
      iter2 = &sp3C[0];
  
-@@ -4496,6 +4585,9 @@ s32 func_80837B18_modified(PlayState* play, Player* this, s32 damage, u8 modifie
+@@ -4496,6 +4592,9 @@ s32 func_80837B18_modified(PlayState* play, Player* this, s32 damage, u8 modifie
      s32 modifiedDamage = damage;
      if (modified) {
          modifiedDamage *= (1 << CVarGetInteger(CVAR_ENHANCEMENT("DamageMult"), 0));
@@ -9376,7 +9505,7 @@ index 6dc2e125..1282a93b 100644
      }
  
      return Health_ChangeBy(play, modifiedDamage);
-@@ -4766,6 +4858,18 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4766,6 +4865,18 @@ s32 func_808382DC(Player* this, PlayState* play) {
              Player_PlayVoiceSfx(this, NA_SE_VO_LI_TAKEN_AWAY);
              play->haltAllActors = true;
              Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
@@ -9395,7 +9524,7 @@ index 6dc2e125..1282a93b 100644
          } else if ((this->knockbackType != PLAYER_KNOCKBACK_NONE) &&
                     ((this->knockbackType >= PLAYER_KNOCKBACK_LARGE) || (this->invincibilityTimer == 0))) {
              u8 knockbackResponse[] = {
-@@ -4794,6 +4898,24 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4794,6 +4905,24 @@ s32 func_808382DC(Player* this, PlayState* play) {
                           (this->cylinder.info.atHit != NULL) && (this->cylinder.info.atHit->atFlags & 0x20000000))) {
  
                  Player_RequestRumble(this, 180, 20, 100, 0);
@@ -9420,7 +9549,7 @@ index 6dc2e125..1282a93b 100644
  
                  if (!Player_IsChildWithHylianShield(this)) {
                      if (this->invincibilityTimer >= 0) {
-@@ -5921,7 +6043,7 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
+@@ -5921,7 +6050,7 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
      //! When `MAGIC_STATE_CONSUME_SETUP` is set in `Player_Action_808507F4`, magic will eventually be
      //! consumed to a stale target value. If that stale target value is higher than the current
      //! magic value, it will be consumed to zero.
@@ -9429,7 +9558,7 @@ index 6dc2e125..1282a93b 100644
  
      u8 isFastFarores = CVarGetInteger(CVAR_ENHANCEMENT("FastFarores"), 0) && this->itemAction == PLAYER_IA_FARORES_WIND;
  
-@@ -6143,6 +6265,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
+@@ -6143,6 +6272,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
      s32 forceTalkToNavi = false;
      s32 canTalkToLockOnWithCUp;
  
@@ -9449,7 +9578,7 @@ index 6dc2e125..1282a93b 100644
      canTalkToLockOnWithCUp =
          (lockOnActor != NULL) &&
          (CHECK_FLAG_ALL(lockOnActor->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_TALK_WITH_C_UP) ||
-@@ -6319,6 +6454,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
+@@ -6319,6 +6461,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
  }
  
  void func_8083BCD0(Player* this, PlayState* play, s32 controlStickDirection) {
@@ -9471,7 +9600,7 @@ index 6dc2e125..1282a93b 100644
      func_80838940(this, D_80853D4C[controlStickDirection][0], !(controlStickDirection & 1) ? 5.8f : 3.5f, play,
                    NA_SE_VO_LI_SWORD_N);
  
-@@ -9771,7 +9921,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9928,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -9496,7 +9625,7 @@ index 6dc2e125..1282a93b 100644
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -9845,6 +10011,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9845,6 +10018,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
                  if ((speedTarget < 3.0f) || (this->controlStickDirections[this->controlStickDataIndex] != 0)) {
                      speedTarget = 3.0f;
                  }
@@ -9507,7 +9636,7 @@ index 6dc2e125..1282a93b 100644
  
                  GameInteractor_Should(VB_PLAYER_ROLL_STEER, false, this, play, yawTarget);
                  func_8083DF68(this, speedTarget, this->actor.shape.rot.y);
-@@ -9952,7 +10122,8 @@ void func_80844DC8(Player* this, PlayState* play) {
+@@ -9952,7 +10129,8 @@ void func_80844DC8(Player* this, PlayState* play) {
  }
  
  void func_80844E3C(Player* this) {
@@ -9517,7 +9646,7 @@ index 6dc2e125..1282a93b 100644
  }
  
  void Player_Action_80844E68(Player* this, PlayState* play) {
-@@ -12234,6 +12405,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -12234,6 +12412,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
                  input.cur.button &= ~(BTN_A | BTN_B | BTN_CUP);
                  input.press.button &= ~(BTN_A | BTN_B | BTN_CUP);
              }
@@ -9529,7 +9658,7 @@ index 6dc2e125..1282a93b 100644
          }
  
          if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
-@@ -16610,3 +16786,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -16610,3 +16793,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)
