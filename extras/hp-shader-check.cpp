@@ -79,6 +79,12 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (!Write(dir + "/hp_threepoint_lod.metal", t)) return 2;
+        // Same shader with the alpha-weighted (no halo) blend, as used by alpha shaders.
+        if (!Fast::HPInjectPremulFilter(t) || t.find("hpRgb") == std::string::npos) {
+            fprintf(stderr, "no-halo filter injection failed\n");
+            return 1;
+        }
+        if (!Write(dir + "/hp_threepoint_premul.metal", t)) return 2;
     }
     // Fine alpha dither: the stock block is taken from the real Fast3D Metal template (2nd argument),
     // patched with HPInjectFineDither exactly like at runtime and wrapped in a minimal fragment, so the
@@ -108,6 +114,29 @@ int main(int argc, char** argv) {
         t += "fragment float4 fragmentShader(V in [[stage_in]], constant FrameUniforms& frameUniforms [[buffer(0)]]) {\n";
         t += "    float4 texel = in.color;\n" + body + "\n    return texel;\n}\n";
         if (!Write(dir + "/hp_alpha_dither.metal", t)) return 2;
+
+        // The real template must contain the exact lines the runtime injections look for.
+        if (src.find(Fast::kHPThreePointBlend) == std::string::npos) {
+            fprintf(stderr, "three-point blend line not found in %s\n", argv[2]);
+            return 1;
+        }
+        // Cut-out edge anti-aliasing: real edge block + function constant, compiled as a fragment.
+        const std::string eopen = "@if(o_texture_edge && o_alpha)";
+        const size_t ea = src.find(eopen);
+        const size_t eb = ea == std::string::npos ? ea : src.find("@end", ea);
+        if (ea == std::string::npos || eb == std::string::npos) {
+            fprintf(stderr, "alpha edge block not found in %s\n", argv[2]);
+            return 1;
+        }
+        std::string e = "#include <metal_stdlib>\nusing namespace metal;\n";
+        e += "struct V { float4 position [[position]]; float4 color; };\n";
+        e += "fragment float4 fragmentShader(V in [[stage_in]]) {\n    float4 texel = in.color;\n";
+        e += src.substr(ea + eopen.size(), eb - ea - eopen.size()) + "\n    return texel;\n}\n";
+        if (!Fast::HPInjectEdgeAA(e) || e.find("hpA2CIn") == std::string::npos) {
+            fprintf(stderr, "edge anti-aliasing injection failed\n");
+            return 1;
+        }
+        if (!Write(dir + "/hp_alpha_edge.metal", e)) return 2;
     }
     // Negative test: an unknown layout must be left untouched.
     std::string bad = "fragment FragOut fragmentShader() { }";

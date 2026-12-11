@@ -310,13 +310,11 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   - three-point solo in ingrandimento;
   - dither del post-FX in spazio gamma.
 
-## Capriola invulnerabile, progressione e morte alla Souls
+## Capriola invulnerabile e progressione
 
 - **Capriola:** durante la finestra di schivata Link è davvero invulnerabile (timer di invincibilità negativo:
-  nessun danno da nessuna fonte, la hurtbox resta per riconoscere la schivata). Finestra di default 6 frame
-  (massimo 12).
-- **Effetto fantasma:** negli stessi frame Link viene disegnato pallido e azzurro (nebbia spettrale) e lascia una
-  scia blu (`HP_SpawnGhostTrail`). CVar `HPRollIFrames.Ghost`, attivo di default.
+  nessun danno da nessuna fonte, la hurtbox resta per riconoscere la schivata). Nessun cambio di aspetto: i colpi
+  semplicemente lo trapassano. Finestra di default 6 frame (massimo 12).
 - **Progressione** (`HPProgress.cpp`, CVar `HPProg.Enabled`, **attiva di default** su richiesta): le statistiche si
   leggono dal salvataggio.
   - Stamina massima: bambino 70, adulto 90, +10 per livello di forza, +1,5 per cuore oltre il terzo.
@@ -327,6 +325,24 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   - Danni subiti: bambino x1,2, adulto x1,1.
   - Barra della stamina più lunga con la stamina massima (sia nell'HUD moderno sia in quello originale).
 - **Banner** dei potenziamenti: quando ottieni un oggetto nuovo compare cosa ti dà. CVar `HPProg.Toasts`.
-- **Morte alla Souls** (CVar `HPProg.DeathRupees`, attiva di default): quando muori (senza fata), le rupie restano
-  nell'ultimo punto sicuro e sono segnate da una luce verde. Toccandola le riprendi; se muori prima, sono perse.
-  La macchia non viene salvata se chiudi il gioco.
+- L'effetto "fantasma" e la perdita delle rupie alla morte sono stati provati e poi tolti su richiesta.
+
+## Aloni di pixel, bordi ritagliati e Navi con il box del gioco
+
+- **Aloni:** le texture N64 hanno colori casuali (spesso neri) nei texel del tutto trasparenti. Il filtro
+  three-point li mescolava nei bordi, e sul Retina compariva un bordino scuro o colorato attorno ad alberi, erba,
+  effetti e sprite. Ora, negli shader con alpha, i tre campioni vengono pesati per l'alpha (`HPInjectPremulFilter`).
+  CVar `HPGfx.NoHalo`, attivo di default.
+- **Bordi ritagliati** (erba, foglie, recinti, capelli): l'MSAA non li leviga, perché usano un alpha test secco.
+  - Con l'MSAA attivo, la variante multisample dello shader trasforma l'alpha del bordo in una rampa di un pixel e
+    usa l'alpha to coverage (`HPInjectEdgeAA`, function constant 7 nella variante MSAA). Senza MSAA non cambia nulla.
+  - Il blending è spento per questi shader: era già inutile, visto che l'alpha valeva 1 oppure il pixel veniva
+    scartato.
+  - CVar `HPGfx.EdgeAA`, attivo di default.
+- **FXAA:** con l'MSAA attivo viene saltato, perché sopra all'MSAA sfocava solo le texture.
+- Il test shader su Codemagic compila anche `hp_threepoint_premul.metal` e `hp_alpha_edge.metal`, ricavati dal
+  template vero. Controlla anche che le righe cercate esistano davvero.
+- **Navi:** il consiglio non usa più una nuvoletta ImGui ma il sistema dei dialoghi del gioco. Un `naviTextId`
+  negativo con l'id personalizzato `0x7E5A` fa volare Navi da Link (come i suoi richiami). Il testo arriva tramite
+  il hook `OnOpenText` come `CustomMessage` nel box blu originale (`TEXTBOX_TYPE_BLUE`), con font, suoni e
+  impaginazione del gioco. Le lettere accentate che il font non ha (ì, ò) diventano lettere semplici.
