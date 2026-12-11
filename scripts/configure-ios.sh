@@ -51,7 +51,10 @@ if [ "${1:-}" = "--soh" ]; then
         exit 1
     fi
 fi
+# Forza l'SDK iOS: senza, CMake puo' trovare libz/libbz2 nell'SDK macOS e il linker fallisce.
+OSX_SYSROOT=iphoneos
 if [ "$IOS_PLATFORM" = "SIMULATORARM64" ]; then
+    OSX_SYSROOT=iphonesimulator
     BUILD_DIR="${BUILD_DIR}-sim"
 fi
 
@@ -63,6 +66,7 @@ set -- cmake -Wno-unused-cli \
     -DDEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_OSX_SYSROOT="$OSX_SYSROOT" \
     -DCMAKE_BUILD_TYPE:STRING=Release \
     -DENABLE_SCRIPTING=OFF \
     -DPLATFORM="$IOS_PLATFORM" \
