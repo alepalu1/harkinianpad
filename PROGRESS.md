@@ -117,3 +117,19 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   invece degli sprite a bassa risoluzione. Due nuove texture procedurali (stella, fendente).
 - Da provare sul dispositivo: posizione della barra della postura rispetto ai tasti touch, leggibilità
   dei nomi, intensità degli effetti.
+
+## IA aggressiva per gli altri boss e nemici
+
+- **Volvagia**: più finte dalle buche, emerge prima, combo artiglio → fuoco (o fuoco → artiglio) prima
+  di tornare sotto, artigliata a volte imparabile dalla seconda fase; in volo l'attacco non si alterna
+  più in modo fisso e il fuoco durante l'inseguimento è più frequente.
+- **Morpha**: i tentacoli si preparano e colpiscono prima, sempre di più con il calare della vita.
+- **Barinade** (ultima fase): stordimento dal boomerang più corto, torna su prima, corsa più veloce e
+  con sterzate improvvise.
+- **Bongo Bongo**: meno battute di tamburo prima di attaccare (a tempo), manata a volte imparabile.
+- **Koume e Kotake / Gemelle**: meno attese, attaccano anche fuori dai pilastri; Gemelle unite più rapide.
+- **Link Oscuro**: attacca molto più spesso, niente più pietà con poca vita, punisce Link scoperto.
+- **Mano Morta**: più veloce, gira prima, sparisce/riappare più spesso, portata maggiore.
+- Nemici comuni: Octorok (raffiche, resta fuori), Deku Baba, Tektite, Keese (picchiate più frequenti
+  e da più lontano), ReDead/Gibdo (più veloci, urlo da più lontano), Dodongo, Floormaster, Danzatore di
+  fuoco, Freezard, Armos, Shell Blade, Wallmaster (ombra più rapida, stesso avviso), Stalchild.
