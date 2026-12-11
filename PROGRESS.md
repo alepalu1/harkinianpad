@@ -271,3 +271,13 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Nuova opzione Extra > HUD > "Bottoni A/B/C pieni" (`HPHud.OpaqueButtons`). È attiva di default perché l'ha
   chiesto l'utente. Ridisegna lo sfondo di B, dei C e di A una seconda volta con lo stesso colore e alpha
   (alpha 1-(1-a)^2), così i bottoni sembrano pieni e spariscono comunque insieme all'HUD.
+
+## Impatto delle parate
+
+- Nuova funzione `HPFx_ParryImpact(play, perfect)` in HPFx.c.
+  - Parata normale contro un nemico: scossa breve della camera (5 frame) e vibrazione leggera del controller.
+    C'è un limite di una volta ogni 6 frame, così un colpo che dura più frame non fa tremare tutto.
+  - Parata perfetta: scossa più forte con un piccolo "pugno" di zoom (10 frame), vibrazione piena del controller
+    e 4 frame di rallentatore per i nemici (Link resta normale). Sostituisce la scossa quasi invisibile di prima.
+- Slider Extra > Combattimento > "Impatto delle parate" (`HPParry.Impact`): va da 0 a 2x, di default 1x, e 0 spegne
+  l'effetto. La vibrazione del controller usa il sistema rumble del gioco, quindi rispetta le impostazioni di SoH.
