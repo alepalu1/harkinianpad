@@ -285,3 +285,27 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   - Parata perfetta: `NA_SE_IT_SHIELD_REFLECT_SW` (x1.12) insieme a un clang `NA_SE_IT_SWORD_STRIKE_HARD` (x1.18).
   - Parata normale contro un nemico: un "tock" più sordo, `NA_SE_IT_SWORD_STRIKE` a frequenza 0.88 e volume 0.75,
     sopra il suono originale dello scudo.
+
+## Ricontrollo grafica: grana del dithering e scalini sui bordi
+
+- **Grana che sfarfalla:** il template Fast3D fa il dithering alpha N64 (`G_AC_DITHER`, usato per oggetti ed erba
+  lontani che sfumano, effetti e nemici che spariscono) con rumore casuale a blocchi grandi un pixel N64. Su iPad
+  sono circa 7x7 pixel veri, e cambiano a ogni frame.
+  - `HPInjectFineDither` (hp_gfx_shaders.h) sostituisce quella riga nel sorgente generato con un pattern ordinato
+    4x4 grande un pixel vero e stabile. La copertura è la stessa, ma sul Retina si vede come una trasparenza liscia.
+  - CVar `gEnhancements.HPGfx.FineDither`, attivo di default.
+- **Nota importante:** su iOS gli shader arrivano da `soh.o2r`, che `generate-port-archive.sh` genera PRIMA che la
+  patch venga applicata. Le modifiche ai file `.shader.metal` quindi non arrivano nell'app: vanno fatte come
+  iniezione a runtime sul sorgente generato (come per mipmap e acqua).
+- Il test shader su Codemagic ora riceve il `default.shader.metal` vero, ne estrae il blocco del dither, ci applica
+  l'iniezione e compila il risultato (`hp_alpha_dither.metal`).
+- **Scalini sui bordi:** su iPad l'MSAA era spento (default 1). Ora è 4x di default su iOS (interpreter e menu).
+  Sui chip Apple la risoluzione MSAA avviene on-tile. Limite noto: con MSAA attivo l'AO e il rim light del
+  post-processing si spengono da soli, perché il buffer di profondità multicampione non si può leggere. Per
+  riaverli bisognerebbe aggiungere il resolve della profondità.
+- Percorso ricontrollato e senza altri problemi:
+  - framebuffer del gioco alla risoluzione dello schermo (fix del layer);
+  - `ImGui::Image` 1:1;
+  - mipmap con filtro trilineare e anisotropico;
+  - three-point solo in ingrandimento;
+  - dither del post-FX in spazio gamma.

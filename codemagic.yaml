@@ -15,9 +15,9 @@ workflows:
         IPA_NAME: ShipOfHarkinian.ipa
         EXTRAS_PATCH: extras/harkinianpad-extras.patch
         # Se modifichi la patch, aggiorna questo hash (shasum -a 256 del file).
-        EXTRAS_SHA256: a418aa63a1f25f2317e5f2a1951a2f7c9bf2d20c55f4fcf67e105d0b07b0a668
+        EXTRAS_SHA256: 4a5788d2dcacf35d05fd23ded8c5a185114e8fdc0caf748ff1c227f920938069
         LUS_PATCH: extras/harkinianpad-lus.patch
-        LUS_SHA256: 455e849408e0b62dc7a03c9627e1cd187355dcdf9069cd13c81173ce24c050e8
+        LUS_SHA256: 76bb16fc0bfe76a0a45ec00660785bacecd17bfec3e076c63b647033e5f65774
     scripts:
       - name: Controlli di sicurezza del repository
         script: |
@@ -56,7 +56,7 @@ workflows:
           clang++ -std=c++17 -Wall -Werror -Wno-unused-variable \
             -I sources/Shipwright/libultraship/src/fast/backends \
             extras/hp-shader-check.cpp -o "$OUT/hp-shader-check"
-          "$OUT/hp-shader-check" "$OUT"
+          "$OUT/hp-shader-check" "$OUT" sources/Shipwright/libultraship/src/fast/shaders/metal/default.shader.metal
           if ! xcrun -sdk iphoneos metal --version >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain || true
           fi

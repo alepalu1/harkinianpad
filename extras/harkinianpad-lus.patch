@@ -232,7 +232,7 @@ index 237a502..afc6cd9 100644
  }
  
 diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
-index 21300c8..3b57312 100644
+index 21300c8..ddff357 100644
 --- a/src/fast/backends/gfx_metal.cpp
 +++ b/src/fast/backends/gfx_metal.cpp
 @@ -27,13 +27,24 @@
@@ -409,13 +409,20 @@ index 21300c8..3b57312 100644
          return;
  
      ImGui_ImplMetal_RenderDrawData(drawData, framebuffer.mCommandBuffer, framebuffer.mCommandEncoder);
-@@ -234,10 +369,38 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+@@ -234,10 +369,45 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
      MTL::VertexDescriptor* vertex_descriptor =
          gfx_metal_build_shader(buf, numFloats, cc_features, mCurrentFilterMode == FILTER_THREE_POINT);
  
 +    // HarkinianPad: three-point filter only up close, mipmapped hardware filter in the distance.
 +    if (mCurrentFilterMode == FILTER_THREE_POINT && HPMipmapsEnabled() && !HPInjectMipLod(buf)) {
 +        SPDLOG_WARN("HarkinianPad mipmaps: three-point filter not found in the shader, left unchanged");
++    }
++
++    // HarkinianPad: fine, stable alpha dither instead of the coarse per-frame N64 noise.
++    if (cc_features.opt_alpha && cc_features.opt_noise &&
++        Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger("gEnhancements.HPGfx.FineDither", 1) &&
++        !HPInjectFineDither(buf)) {
++        SPDLOG_WARN("HarkinianPad: alpha dither not found in the shader, left unchanged");
 +    }
 +
 +    // HarkinianPad animated water variant (only for the standard Fast3D template).
@@ -448,7 +455,7 @@ index 21300c8..3b57312 100644
      if (error != nullptr)
          SPDLOG_ERROR("Failed to compile shader library, error {}",
                       error->localizedDescription()->cString(NS::UTF8StringEncoding));
-@@ -279,6 +442,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
+@@ -279,6 +449,7 @@ struct ShaderProgram* GfxRenderingAPIMetal::CreateAndLoadNewShader(uint64_t shad
      prg->usedTextures[5] = cc_features.used_blend[1];
      prg->numInputs = cc_features.numInputs;
      prg->numFloats = numFloats;
@@ -456,7 +463,7 @@ index 21300c8..3b57312 100644
  
      // Prepoluate pipeline state cache with program and available msaa levels
      for (int i = 0; i < ARRAY_COUNT(mMsaaNumQualityLevels); i++) {
-@@ -358,10 +522,12 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
+@@ -358,10 +529,12 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
  
      NS::AutoreleasePool* autorelease_pool = NS::AutoreleasePool::alloc()->init();
  
@@ -471,7 +478,7 @@ index 21300c8..3b57312 100644
      texture_descriptor->setSampleCount(1);
      texture_descriptor->setStorageMode(MTL::StorageModeShared);
  
-@@ -369,7 +535,7 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
+@@ -369,7 +542,7 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
  
      MTL::Texture* texture = texture_data->texture;
      if (texture_data->texture == nullptr || texture_data->texture->width() != width ||
@@ -480,7 +487,7 @@ index 21300c8..3b57312 100644
          if (texture_data->texture != nullptr)
              texture_data->texture->release();
  
-@@ -379,6 +545,13 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
+@@ -379,6 +552,13 @@ void GfxRenderingAPIMetal::UploadTexture(const uint8_t* rgba32_buf, uint32_t wid
      NS::UInteger bytes_per_pixel = 4;
      NS::UInteger bytes_per_row = bytes_per_pixel * width;
      texture->replaceRegion(region, 0, rgba32_buf, bytes_per_row);
@@ -494,7 +501,7 @@ index 21300c8..3b57312 100644
      texture_data->texture = texture;
  
      autorelease_pool->release();
-@@ -402,6 +575,13 @@ void GfxRenderingAPIMetal::SetSamplerParameters(int tile, bool linear_filter, ui
+@@ -402,6 +582,13 @@ void GfxRenderingAPIMetal::SetSamplerParameters(int tile, bool linear_filter, ui
                                            : MTL::SamplerMinMagFilterNearest;
      sampler_descriptor->setMinFilter(filter);
      sampler_descriptor->setMagFilter(filter);
@@ -508,7 +515,7 @@ index 21300c8..3b57312 100644
      sampler_descriptor->setSAddressMode(gfx_cm_to_metal(cms));
      sampler_descriptor->setTAddressMode(gfx_cm_to_metal(cmt));
      sampler_descriptor->setRAddressMode(MTL::SamplerAddressModeRepeat);
-@@ -547,6 +727,18 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
+@@ -547,6 +734,18 @@ void GfxRenderingAPIMetal::DrawTriangles(float buf_vbo[], size_t buf_vbo_len, si
          mPrimDepthDirty = false;
      }
  
@@ -527,7 +534,7 @@ index 21300c8..3b57312 100644
      if (current_framebuffer.mLastShaderProgram != mShaderProgram) {
          current_framebuffer.mLastShaderProgram = mShaderProgram;
  
-@@ -580,6 +772,15 @@ void GfxRenderingAPIMetal::StartFrame() {
+@@ -580,6 +779,15 @@ void GfxRenderingAPIMetal::StartFrame() {
  
      mCurrentVertexBufferOffset = 0;
  
@@ -543,7 +550,7 @@ index 21300c8..3b57312 100644
      mFrameAutoreleasePool = NS::AutoreleasePool::alloc()->init();
  }
  
-@@ -762,7 +963,7 @@ void GfxRenderingAPIMetal::UpdateFramebufferParameters(int fb_id, uint32_t width
+@@ -762,7 +970,7 @@ void GfxRenderingAPIMetal::UpdateFramebufferParameters(int fb_id, uint32_t width
      // see `SetupScreenFramebuffer`.
      if (fb_id == 0) {
          int width, height;
@@ -552,7 +559,7 @@ index 21300c8..3b57312 100644
          mLayer->setDrawableSize({ CGFloat(width), CGFloat(height) });
  
          return;
-@@ -1288,6 +1489,271 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
+@@ -1288,6 +1496,271 @@ ImTextureID GfxRenderingAPIMetal::GetTextureById(int fb_id) {
  void GfxRenderingAPIMetal::SetSrgbMode() {
      mSrgbMode = true;
  }
@@ -961,10 +968,10 @@ index 0000000..93bd63a
 +} // namespace Fast
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
-index 0000000..19b913f
+index 0000000..09a9ba4
 --- /dev/null
 +++ b/src/fast/backends/hp_gfx_shaders.h
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,447 @@
 +// HarkinianPad graphics enhancements: Metal shader sources.
 +//
 +// Kept in a plain header (no Metal/ObjC dependencies) so the CI can dump these strings and
@@ -1387,9 +1394,33 @@ index 0000000..19b913f
 +    return true;
 +}
 +
++// N64 alpha dither (G_AC_DITHER): the stock template draws random noise in blocks of one N64 pixel
++// (about 7x7 real pixels on an iPad) and re-rolls it every frame, so everything that fades (distant
++// grass and objects, effects, enemies dying) gets coarse, flickering grain. A fixed 4x4 ordered
++// pattern at real-pixel size keeps exactly the same coverage but reads as smooth transparency.
++// The shader text comes from the stock archive, so this is applied to the generated source.
++static const char* kHPNoiseDither =
++    "texel.w *= round(saturate(random(float3(floor(coords), float(frameUniforms.frameCount))) + texel.w - 0.5));";
++static const char* kHPFineDither = R"MSL({
++            const float hpBayer[16] = { 0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
++                                        3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0 };
++            uint2 hpPix = uint2(in.position.xy) & uint2(3u);
++            float hpThreshold = (hpBayer[hpPix.y * 4u + hpPix.x] + 0.5) / 16.0;
++            texel.w *= (texel.w > hpThreshold) ? 1.0 : 0.0;
++        })MSL";
++
++static inline bool HPInjectFineDither(std::string& src) {
++    size_t pos = src.find(kHPNoiseDither);
++    if (pos == std::string::npos || src.find(kHPNoiseDither, pos + 1) != std::string::npos) {
++        return false;
++    }
++    src.replace(pos, strlen(kHPNoiseDither), kHPFineDither);
++    return true;
++}
++
 +} // namespace Fast
 diff --git a/src/fast/interpreter.cpp b/src/fast/interpreter.cpp
-index 730b6f2..dfd80d0 100644
+index 730b6f2..be7f826 100644
 --- a/src/fast/interpreter.cpp
 +++ b/src/fast/interpreter.cpp
 @@ -1917,9 +1917,9 @@ void Interpreter::GfxSpTri1(uint8_t vtx1_idx, uint8_t vtx2_idx, uint8_t vtx3_idx
@@ -1420,7 +1451,21 @@ index 730b6f2..dfd80d0 100644
      uint32_t tm = 0;
      uint32_t tex_width[2], tex_height[2], tex_width2[2], tex_height2[2];
      uint32_t effective_tile[2];
-@@ -5080,7 +5089,15 @@ void Interpreter::StartFrame() {
+@@ -4979,7 +4988,13 @@ void Interpreter::Init(class GfxWindowBackend* wapi, class GfxRenderingAPI* rapi
+     mRapi->UpdateFramebufferParameters(0, width, height, 1, false, true, true, true);
+     mCurDimensions.internal_mul =
+         Ship::Context::GetRawInstance()->GetConsoleVariables()->GetFloat(CVAR_INTERNAL_RESOLUTION, 1);
++#ifdef __IOS__
++    // HarkinianPad: Apple GPUs resolve MSAA on-tile almost for free, and without it every polygon edge
++    // shows stair steps. 4x by default on iPad; the menu slider still changes it.
++    mMsaaLevel = Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_MSAA_VALUE, 4);
++#else
+     mMsaaLevel = Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger(CVAR_MSAA_VALUE, 1);
++#endif
+ 
+     mCurDimensions.width = width;
+     mCurDimensions.height = height;
+@@ -5080,7 +5095,15 @@ void Interpreter::StartFrame() {
  
      mPrvDimensions = mCurDimensions;
      mPrevNativeDimensions = mNativeDimensions;
@@ -1437,7 +1482,7 @@ index 730b6f2..dfd80d0 100644
          mRendersToFb = true;
          if (!ViewportMatchesRendererResolution()) {
              mRapi->UpdateFramebufferParameters(mGameFb, mCurDimensions.width, mCurDimensions.height, mMsaaLevel, true,
-@@ -5094,6 +5111,10 @@ void Interpreter::StartFrame() {
+@@ -5094,6 +5117,10 @@ void Interpreter::StartFrame() {
          if (mMsaaLevel > 1 && !ViewportMatchesRendererResolution()) {
              mRapi->UpdateFramebufferParameters(mGameFbMsaaResolved, mCurDimensions.width, mCurDimensions.height, 1,
                                                 false, false, false, false);
@@ -1448,7 +1493,7 @@ index 730b6f2..dfd80d0 100644
          }
      } else {
          mRendersToFb = false;
-@@ -5191,7 +5212,7 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
+@@ -5191,7 +5218,7 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
          mRapi->StartDrawToFramebuffer(0, 1);
          mRapi->ClearFramebuffer(true, true);
          if (mMsaaLevel > 1) {
@@ -1457,7 +1502,7 @@ index 730b6f2..dfd80d0 100644
                  mRapi->ResolveMSAAColorBuffer(mGameFbMsaaResolved, mGameFb);
                  mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFbMsaaResolved);
              } else {
-@@ -5200,6 +5221,10 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
+@@ -5200,6 +5227,10 @@ void Interpreter::Run(Gfx* commands, const std::unordered_map<Mtx*, MtxF>& mtx_r
          } else {
              mGfxFrameBuffer = (uintptr_t)mRapi->GetFramebufferTextureId(mGameFb);
          }
@@ -1468,7 +1513,7 @@ index 730b6f2..dfd80d0 100644
      } else if (mFbActive) {
          // Failsafe reset to main framebuffer to prevent softlocking the renderer
          mFbActive = 0;
-@@ -5426,6 +5451,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
+@@ -5426,6 +5457,7 @@ void gfx_cc_get_features(uint64_t shader_id0, uint64_t shader_id1, struct CCFeat
      cc_features->opt_invisible = (shader_id1 & SHADER_OPT(INVISIBLE)) != 0;
      cc_features->opt_grayscale = (shader_id1 & SHADER_OPT(GRAYSCALE)) != 0;
      cc_features->opt_prim_depth = (shader_id1 & SHADER_OPT(PRIM_DEPTH)) != 0;

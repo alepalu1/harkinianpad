@@ -3,6 +3,8 @@
 // combiner output, laid out like the Fast3D Metal template) so CI can compile them with
 // `xcrun metal`. Fails if the water injection does not recognise the template layout.
 #include <cstdio>
+#include <fstream>
+#include <sstream>
 #include <string>
 #include "hp_gfx_shaders.h"
 
@@ -77,6 +79,35 @@ int main(int argc, char** argv) {
             return 1;
         }
         if (!Write(dir + "/hp_threepoint_lod.metal", t)) return 2;
+    }
+    // Fine alpha dither: the stock block is taken from the real Fast3D Metal template (2nd argument),
+    // patched with HPInjectFineDither exactly like at runtime and wrapped in a minimal fragment, so the
+    // Metal compiler checks the code that ships.
+    if (argc > 2) {
+        std::ifstream in(argv[2]);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string src = ss.str();
+        const std::string open = "@if(o_alpha && o_noise)";
+        const size_t a = src.find(open);
+        const size_t b = a == std::string::npos ? a : src.find("@end", a);
+        if (a == std::string::npos || b == std::string::npos) {
+            fprintf(stderr, "alpha dither block not found in %s\n", argv[2]);
+            return 1;
+        }
+        std::string body = src.substr(a + open.size(), b - a - open.size());
+        if (!Fast::HPInjectFineDither(body) || body.find("hpBayer") == std::string::npos) {
+            fprintf(stderr, "fine dither injection failed\n");
+            return 1;
+        }
+        std::string t = "#include <metal_stdlib>\nusing namespace metal;\n";
+        t += "struct FrameUniforms { int frameCount; float noiseScale; };\n";
+        t += "float random(float3 value) {\n    float random = dot(sin(value), float3(12.9898, 78.233, 37.719));\n";
+        t += "    return fract(sin(random) * 143758.5453);\n}\n";
+        t += "struct V { float4 position [[position]]; float4 color; };\n";
+        t += "fragment float4 fragmentShader(V in [[stage_in]], constant FrameUniforms& frameUniforms [[buffer(0)]]) {\n";
+        t += "    float4 texel = in.color;\n" + body + "\n    return texel;\n}\n";
+        if (!Write(dir + "/hp_alpha_dither.metal", t)) return 2;
     }
     // Negative test: an unknown layout must be left untouched.
     std::string bad = "fragment FragOut fragmentShader() { }";

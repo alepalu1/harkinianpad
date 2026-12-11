@@ -7296,6 +7296,34 @@ index 00000000..1d54ea23
 +    }
 +}
 +} // namespace SohGui
+diff --git a/soh/soh/SohGui/SohMenuSettings.cpp b/soh/soh/SohGui/SohMenuSettings.cpp
+index c951ec6b..13657a95 100644
+--- a/soh/soh/SohGui/SohMenuSettings.cpp
++++ b/soh/soh/SohGui/SohMenuSettings.cpp
+@@ -373,7 +373,11 @@ void SohMenu::AddMenuSettings() {
+         .CVar(CVAR_MSAA_VALUE)
+         .RaceDisable(false)
+         .Callback([](WidgetInfo& info) {
++#ifdef __IOS__
++            Ship::Context::GetRawInstance()->GetWindow()->SetMsaaLevel(CVarGetInteger(CVAR_MSAA_VALUE, 4));
++#else
+             Ship::Context::GetRawInstance()->GetWindow()->SetMsaaLevel(CVarGetInteger(CVAR_MSAA_VALUE, 1));
++#endif
+         })
+         .Options(
+             IntSliderOptions()
+@@ -382,7 +386,11 @@ void SohMenu::AddMenuSettings() {
+                          "Higher sample count will result in smoother edges on models, but may reduce performance.")
+                 .Min(1)
+                 .Max(8)
++#ifdef __IOS__
++                .DefaultValue(4));
++#else
+                 .DefaultValue(1));
++#endif
+ #endif
+     auto fps = CVarGetInteger(CVAR_SETTING("InterpolationFPS"), 20);
+     const char* fpsFormat = fps == 20 ? "Original (%d)" : "%d";
 diff --git a/soh/src/code/z_actor.c b/soh/src/code/z_actor.c
 index 77c5abce..39fd1daf 100644
 --- a/soh/src/code/z_actor.c
