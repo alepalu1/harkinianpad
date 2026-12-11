@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..8e6318e8
+index 00000000..3e72e387
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2057 @@
+@@ -0,0 +1,2118 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -55,6 +55,7 @@ index 00000000..8e6318e8
 +#include "soh/SohGui/ImGuiUtils.h"
 +#include "soh/OTRGlobals.h"
 +#include "soh/Enhancements/HarkinianPad/HPStrings.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
 +#include <imgui_internal.h>
 +#include <ship/Context.h>
 +#include <fast/Fast3dGui.h>
@@ -250,6 +251,8 @@ index 00000000..8e6318e8
 +bool sExhausted = false;      // svuotata: niente capriole finche' non torna a meta'
 +u32 sGuardBrokenUntil = 0;
 +double sStaminaDenied = -10.0; // tempo ImGui dell'ultima azione rifiutata (anello che trema)
++u32 sRegenBlockedUntil = 0;    // dopo la guardia rotta la stamina resta vuota un po' (punizione)
++s32 sBlockDamage = 0;          // danno da applicare quando la guardia si rompe o il colpo e' imparabile
 +
 +float StaminaDrain() {
 +    switch (CVarGetInteger(HPC("HPStamina.Drain"), 1)) {
@@ -281,7 +284,7 @@ index 00000000..8e6318e8
 +        return;
 +    }
 +    // Pausa di 0,6 s dopo l'ultimo consumo, poi ricarica: ~2 s da vuota a piena (scudo abbassato).
-+    if (static_cast<u32>(play->gameplayFrames - sStaminaUsed) > 12) {
++    if (static_cast<u32>(play->gameplayFrames - sStaminaUsed) > 12 && play->gameplayFrames >= sRegenBlockedUntil) {
 +        const bool shielding = (player->stateFlags1 & PLAYER_STATE1_SHIELDING) != 0;
 +        float rate = shielding ? 0.9f : 2.5f;
 +        if (sExhausted) {
@@ -295,15 +298,16 @@ index 00000000..8e6318e8
 +}
 +
 +// Guardia rotta: chiamata quando una parata costa piu' della stamina rimasta.
++// Link viene buttato a terra (z_player.c), resta senza scudo per 2,5 s e la stamina riparte solo dopo 1,5 s.
 +void GuardBreak(PlayState* play, Player* player, bool hostile) {
 +    sStamina = 0.0f;
 +    sExhausted = true;
 +    sStaminaUsed = play->gameplayFrames;
-+    sGuardBrokenUntil = play->gameplayFrames + 30; // 1,5 s senza scudo
-+    if (hostile && gSaveContext.health > 4) {
-+        Health_ChangeBy(play, -4); // un quarto di cuore
-+    }
-+    HPFx_ImpactShake(play, 3, 8);
++    sGuardBrokenUntil = play->gameplayFrames + 50;
++    sRegenBlockedUntil = play->gameplayFrames + 30;
++    (void)hostile;
++    HPFx_ImpactShake(play, 4, 12);
++    StartSlowMo(3, true);
 +    Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REMOVE, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
 +                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
 +    Audio_PlaySfxGeneral(NA_SE_IT_HAMMER_HIT, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
@@ -408,8 +412,9 @@ index 00000000..8e6318e8
 +    { CVAR_ENHANCEMENT("DamageMult"), 1 },     // danni x2
 +    { CVAR_ENHANCEMENT("NoHeartDrops"), 1 },   // niente cuori dai nemici e dai vasi
 +    { CVAR_ENHANCEMENT("NoRandomDrops"), 1 },  // niente bottino casuale
-+    { CVAR_ENHANCEMENT("HyperEnemies"), 1 },   // nemici piu' veloci e aggressivi
++    { CVAR_ENHANCEMENT("HyperEnemies"), 0 },   // nemici al doppio della velocita' (grezzo: spento, c'e' l'IA aggressiva)
 +    { CVAR_ENHANCEMENT("HyperBosses"), 0 },    // boss piu' veloci (spento di base, si accende dal menu)
++    { CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 1 }, // IA aggressiva (aggiunta in fondo: non sposta i valori salvati)
 +};
 +constexpr int kSoulsCount = sizeof(kSoulsPreset) / sizeof(kSoulsPreset[0]);
 +
@@ -980,6 +985,38 @@ index 00000000..8e6318e8
 +                        1.5f * scale);
 +        }
 +    }
++}
++
++// Attacco imparabile: rombo rosso con "!" sopra il nemico (entra con un piccolo scatto e pulsa).
++void DrawPerilous(ImDrawList* dl, ImGuiViewport* vp, float scale) {
++    PlayState* play = gPlayState;
++    if (play == nullptr || play->pauseCtx.state != 0) {
++        return;
++    }
++    HPAI_ForEachPerilous(play, [&](Actor* a, float t, bool active) {
++        if (!active) {
++            return;
++        }
++        Vec3f top = a->focus.pos;
++        top.y += 45.0f;
++        ImVec2 c;
++        if (!WorldToScreen(play, top, vp, &c)) {
++            return;
++        }
++        const float pop = t < 0.15f ? 1.0f + 0.6f * (1.0f - t / 0.15f) : 1.0f;
++        const float pulse = 0.75f + 0.25f * std::sin(t * 18.0f);
++        const float r = 17.0f * scale * pop;
++        dl->AddCircleFilled(c, r * 1.9f, IM_COL32(255, 30, 10, static_cast<int>(70 * pulse)), 32);
++        dl->AddCircleFilled(c, r * 1.35f, IM_COL32(255, 60, 20, static_cast<int>(90 * pulse)), 32);
++        const ImVec2 q0(c.x, c.y - r), q1(c.x + r, c.y), q2(c.x, c.y + r), q3(c.x - r, c.y);
++        dl->AddQuadFilled(q0, q1, q2, q3, IM_COL32(120, 0, 0, 230));
++        dl->AddQuad(q0, q1, q2, q3, IM_COL32(255, 70, 40, 255), 3.0f * scale);
++        dl->AddQuad(ImVec2(c.x, c.y - r * 0.72f), ImVec2(c.x + r * 0.72f, c.y), ImVec2(c.x, c.y + r * 0.72f),
++                    ImVec2(c.x - r * 0.72f, c.y), IM_COL32(255, 170, 120, 160), 1.2f * scale);
++        const ImU32 w = IM_COL32(255, 240, 225, 255);
++        dl->AddRectFilled(ImVec2(c.x - r * 0.11f, c.y - r * 0.55f), ImVec2(c.x + r * 0.11f, c.y + r * 0.15f), w, 1.5f);
++        dl->AddCircleFilled(ImVec2(c.x, c.y + r * 0.38f), r * 0.12f, w, 12);
++    });
 +}
 +
 +// Anello della stamina accanto a Link (verde, giallo quando e' bassa, rosso lampeggiante se svuotata).
@@ -1718,6 +1755,7 @@ index 00000000..8e6318e8
 +                }
 +                DrawEnemyBars(dl, vp, sc);
 +                DrawStamina(dl, vp, sc);
++                DrawPerilous(dl, vp, sc);
 +                if (CVarGetInteger(HPC("HPMap.ShowLink"), 0)) {
 +                    DrawMapMarker(dl, vp);
 +                }
@@ -1843,19 +1881,38 @@ index 00000000..8e6318e8
 +                         (attacker->category == ACTORCAT_ENEMY || attacker->category == ACTORCAT_BOSS);
 +    const bool perfect = CVarGetInteger(HPC("HPParry.Enabled"), 0) &&
 +                         static_cast<s32>(play->gameplayFrames - sGuardStart) <= ParryWindowFrames();
++    const s32 hitDamage = player->shieldQuad.info.acHitInfo != nullptr ? player->shieldQuad.info.acHitInfo->toucher.damage : 8;
 +
-+    // Stamina: una parata normale costa (di piu' contro i boss, meno contro i proiettili);
-+    // la parata perfetta invece ne restituisce un po'. Un colpo che dura piu' frame paga una volta.
++    // Attacco imparabile (simbolo rosso): lo scudo non serve, nemmeno con la parata perfetta.
++    if (attacker != nullptr && HPAI_IsPerilous(play, attacker)) {
++        HPAI_EndPerilous(attacker);
++        sBlockDamage = std::max<s32>(hitDamage, 8) + 4;
++        if (StaminaOn()) {
++            StaminaSpend(play, 40.0f * StaminaDrain());
++            sRegenBlockedUntil = play->gameplayFrames + 20;
++        }
++        HPFx_ImpactShake(play, 4, 12);
++        StartSlowMo(3, true);
++        Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REMOVE, &player->actor.projectedPos, 4, &gSfxDefaultFreqAndVolScale,
++                             &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++        return 3;
++    }
++
++    // Stamina: una parata normale costa in base al danno del colpo e a quanto e' grosso il nemico
++    // (Nocca di Ferro, Moblin e boss tolgono molto di piu'); meno contro i proiettili.
++    // La parata perfetta invece ne restituisce un po'. Un colpo che dura piu' frame paga una volta.
 +    if (StaminaOn() && static_cast<u32>(play->gameplayFrames - sStaminaBlockFrame) > 6) {
 +        sStaminaBlockFrame = play->gameplayFrames;
 +        if (perfect) {
 +            sStamina = std::min(100.0f, sStamina + 10.0f);
 +        } else {
-+            const float cost =
-+                (hostile ? (attacker->category == ACTORCAT_BOSS ? 34.0f : 24.0f) : 12.0f) * StaminaDrain();
++            const float dmg = static_cast<float>(std::clamp<s32>(hitDamage, 0, 48));
++            const float cost = hostile ? (10.0f + 1.1f * dmg) * HPAI_Weight(attacker) * StaminaDrain()
++                                       : (8.0f + 0.6f * dmg) * StaminaDrain();
 +            if (sStamina < cost) {
++                sBlockDamage = std::max<s32>(4, hitDamage / 2);
 +                GuardBreak(play, player, hostile);
-+                return 0;
++                return 2;
 +            }
 +            StaminaSpend(play, cost);
 +        }
@@ -1986,6 +2043,10 @@ index 00000000..8e6318e8
 +    return 1;
 +}
 +
++extern "C" s32 HPCombat_BlockDamage(void) {
++    return sBlockDamage;
++}
++
 +extern "C" s32 HPCombat_ShieldLocked(PlayState* play) {
 +    return (StaminaOn() && play != nullptr && play->gameplayFrames < sGuardBrokenUntil) ? 1 : 0;
 +}
@@ -2097,10 +2158,10 @@ index 00000000..8e6318e8
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..eae3ba79
+index 00000000..c507fbd1
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,54 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -2110,8 +2171,11 @@ index 00000000..eae3ba79
 +extern "C" {
 +#endif
 +
-+// Chiamata da z_player.c quando lo scudo para un colpo. Ritorna 1 se la parata e' perfetta.
++// Chiamata da z_player.c quando lo scudo para un colpo.
++// 0 = parata normale, 1 = parata perfetta, 2 = guardia rotta (stamina finita), 3 = colpo imparabile.
++// Con 2 e 3 Link viene buttato a terra e subisce HPCombat_BlockDamage() di danno.
 +s32 HPCombat_OnBlock(PlayState* play, Player* player);
++s32 HPCombat_BlockDamage(void);
 +// Chiamata da HPFx_OnPlayerHit: applica il bonus di danno della riposta.
 +void HPCombat_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac);
 +// Chiamata da z_player.c quando la capriola schiva un colpo (invincibilita').
@@ -2152,12 +2216,247 @@ index 00000000..eae3ba79
 +// Finestra ImGui senza contenuto proprio: disegna la barra del boss sullo schermo.
 +std::shared_ptr<Ship::GuiWindow> HPBossBar_CreateWindow();
 +#endif
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
+new file mode 100644
+index 00000000..8678d65c
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
+@@ -0,0 +1,185 @@
++#include "HPEnemyAI.h"
++
++#include <algorithm>
++#include <unordered_map>
++#include <libultraship/bridge/consolevariablebridge.h>
++
++#include "soh/cvar_prefixes.h"
++#include "soh/Enhancements/HarkinianPad/HPCombat.h"
++
++extern "C" {
++#include "functions.h"
++#include "macros.h"
++#include "variables.h"
++extern PlayState* gPlayState;
++}
++
++namespace {
++
++struct Perilous {
++    s16 id = -1;
++    u32 start = 0;    // frame dell'annuncio
++    u32 hitFrom = 0;  // da qui il colpo e' imparabile
++    u32 until = 0;    // fine
++};
++std::unordered_map<Actor*, Perilous> sPerilous;
++
++// Vita iniziale vista per ogni boss (per le fasi).
++struct BossLife {
++    s16 id = -1;
++    int maxH = 0;
++};
++std::unordered_map<Actor*, BossLife> sBossLife;
++
++} // namespace
++
++extern "C" s32 HPAI_On(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 0) != 0;
++}
++
++extern "C" s32 HPAI_Chance(f32 p) {
++    return HPAI_On() && Rand_ZeroOne() < p;
++}
++
++extern "C" s16 HPAI_Wait(s16 vanilla) {
++    if (!HPAI_On() || vanilla <= 1) {
++        return vanilla;
++    }
++    // Tra il 35% e il 65% dell'attesa originale: piu' corta ma non prevedibile.
++    const f32 k = 0.35f + 0.30f * Rand_ZeroOne();
++    return static_cast<s16>(std::max(1, static_cast<int>(vanilla * k + 0.5f)));
++}
++
++extern "C" s32 HPAI_BossPhase(Actor* boss) {
++    if (boss == nullptr) {
++        return 0;
++    }
++    BossLife& b = sBossLife[boss];
++    if (b.id != boss->id) {
++        b = BossLife();
++        b.id = boss->id;
++    }
++    b.maxH = std::max<int>(b.maxH, boss->colChkInfo.health);
++    if (b.maxH <= 0) {
++        return 0;
++    }
++    const f32 f = static_cast<f32>(boss->colChkInfo.health) / b.maxH;
++    return f > 0.66f ? 0 : (f > 0.33f ? 1 : 2);
++}
++
++extern "C" s16 HPAI_BossWait(Actor* boss, s16 vanilla) {
++    if (!HPAI_On() || vanilla <= 1) {
++        return vanilla;
++    }
++    static const f32 kPhase[3] = { 0.70f, 0.55f, 0.40f };
++    const f32 k = kPhase[HPAI_BossPhase(boss)] * (0.85f + 0.30f * Rand_ZeroOne());
++    return static_cast<s16>(std::max(1, static_cast<int>(vanilla * k + 0.5f)));
++}
++
++extern "C" void HPAI_Perilous(PlayState* play, Actor* actor, s16 warnFrames, s16 activeFrames) {
++    if (play == nullptr) {
++        play = gPlayState; // le funzioni "Setup" dei nemici spesso non ricevono PlayState
++    }
++    if (!HPAI_On() || play == nullptr || actor == nullptr) {
++        return;
++    }
++    Perilous& p = sPerilous[actor];
++    p.id = actor->id;
++    p.start = play->gameplayFrames;
++    p.hitFrom = play->gameplayFrames + std::max<s16>(warnFrames, 0) / 2; // imparabile gia' a meta' annuncio
++    p.until = play->gameplayFrames + std::max<s16>(warnFrames, 1) + std::max<s16>(activeFrames, 1);
++    Audio_PlaySfxGeneral(NA_SE_SY_WARNING_COUNT_E, &actor->projectedPos, 4, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++}
++
++extern "C" void HPAI_EndPerilous(Actor* actor) {
++    sPerilous.erase(actor);
++}
++
++extern "C" s32 HPAI_IsPerilous(PlayState* play, Actor* actor) {
++    if (!HPAI_On() || play == nullptr || actor == nullptr) {
++        return 0;
++    }
++    auto it = sPerilous.find(actor);
++    if (it == sPerilous.end() || it->second.id != actor->id) {
++        return 0;
++    }
++    const u32 f = play->gameplayFrames;
++    return (f >= it->second.hitFrom && f <= it->second.until) ? 1 : 0;
++}
++
++extern "C" s32 HPAI_PlayerOpen(PlayState* play) {
++    if (!HPAI_On() || play == nullptr) {
++        return 0;
++    }
++    Player* player = GET_PLAYER(play);
++    if (player == nullptr) {
++        return 0;
++    }
++    if (HPCombat_ShieldLocked(play)) {
++        return 1;
++    }
++    // A terra dopo un colpo forte, o mentre si rialza.
++    return (player->stateFlags1 & PLAYER_STATE1_DAMAGED) != 0;
++}
++
++extern "C" f32 HPAI_Weight(Actor* actor) {
++    if (actor == nullptr) {
++        return 1.0f;
++    }
++    switch (actor->id) {
++        case ACTOR_EN_IK:
++            return 1.9f; // Nocca di Ferro: ascia enorme
++        case ACTOR_EN_MB:
++            return 1.6f; // Moblin
++        case ACTOR_BOSS_GANON2:
++            return 2.2f; // Ganon
++        case ACTOR_BOSS_GANON:
++        case ACTOR_BOSS_GANONDROF:
++            return 1.5f;
++        case ACTOR_EN_TEST:
++            return 1.15f; // Stalfos
++        case ACTOR_EN_GELDB:
++            return 1.1f;
++        case ACTOR_EN_WF:
++            return 0.9f;
++        default:
++            break;
++    }
++    f32 w = 1.0f;
++    if (actor->category == ACTORCAT_BOSS) {
++        w = 1.4f;
++    } else if (actor->colChkInfo.mass >= MASS_HEAVY) {
++        w = 1.3f;
++    }
++    // Nemici grossi = colpi piu' pesanti.
++    w *= std::clamp(actor->colChkInfo.cylRadius / 30.0f, 0.85f, 1.5f);
++    return w;
++}
++
++void HPAI_ForEachPerilous(PlayState* play, const std::function<void(Actor*, float, bool)>& fn) {
++    if (play == nullptr) {
++        return;
++    }
++    for (auto it = sPerilous.begin(); it != sPerilous.end();) {
++        const Perilous& p = it->second;
++        if (play->gameplayFrames > p.until + 2) {
++            it = sPerilous.erase(it);
++            continue;
++        }
++        // L'attore deve esistere ancora (cerco nelle liste, non mi fido del puntatore).
++        Actor* a = it->first;
++        bool found = false;
++        for (int cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS }) {
++            for (Actor* x = play->actorCtx.actorLists[cat].head; x != nullptr && !found; x = x->next) {
++                found = x == a;
++            }
++        }
++        if (!found || a->id != p.id || a->update == nullptr) {
++            it = sPerilous.erase(it);
++            continue;
++        }
++        fn(a, (play->gameplayFrames - p.start) / 20.0f, play->gameplayFrames <= p.until);
++        ++it;
++    }
++}
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
+new file mode 100644
+index 00000000..978e53a1
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
+@@ -0,0 +1,38 @@
++#pragma once
++// HarkinianPad: IA aggressiva dei nemici e dei boss (stile soulslike).
++// Non sono moltiplicatori di velocita': ogni nemico ha decisioni nuove nel suo codice (combo, finte,
++// passi laterali, punizioni quando Link e' scoperto) e alcuni attacchi pesanti sono "imparabili",
++// annunciati da un simbolo rosso. Tutto spento se "HPEnemyAI.Enabled" e' 0.
++#include "z64.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// 1 se l'IA aggressiva e' attiva.
++s32 HPAI_On(void);
++// Vero con probabilita' p (sempre falso se l'IA e' spenta).
++s32 HPAI_Chance(f32 p);
++// Attesa tra un'azione e l'altra: con l'IA attiva diventa piu' corta e irregolare (mai sotto 1).
++// Per i boss si accorcia ancora con le fasi (66% / 33% di vita).
++s16 HPAI_Wait(s16 vanilla);
++s16 HPAI_BossWait(Actor* boss, s16 vanilla);
++// Fase del boss in base alla vita rispetto a quella iniziale: 0 = >66%, 1 = >33%, 2 = resto.
++s32 HPAI_BossPhase(Actor* boss);
++// Attacco imparabile: simbolo rosso sopra il nemico per warnFrames, poi il colpo resta imparabile per
++// activeFrames. Parare (anche perfettamente) non serve: bisogna schivare o allontanarsi.
++void HPAI_Perilous(PlayState* play, Actor* actor, s16 warnFrames, s16 activeFrames);
++void HPAI_EndPerilous(Actor* actor);
++s32 HPAI_IsPerilous(PlayState* play, Actor* actor);
++// 1 se Link e' scoperto (a terra, guardia rotta, si sta rialzando): i nemici ne approfittano.
++s32 HPAI_PlayerOpen(PlayState* play);
++// Quanto "pesa" un nemico (stamina tolta parando i suoi colpi). 1.0 = nemico normale.
++f32 HPAI_Weight(Actor* actor);
++
++#ifdef __cplusplus
++}
++
++#include <functional>
++// Per il disegno (HPCombat): chiama fn per ogni attacco imparabile annunciato. t = secondi dall'inizio.
++void HPAI_ForEachPerilous(PlayState* play, const std::function<void(Actor*, float, bool)>& fn);
++#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..3462dbbe
+index 00000000..5730ea28
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,138 @@
 +#include "HPExtra.h"
 +
 +#include <cstdio>
@@ -2182,6 +2481,7 @@ index 00000000..3462dbbe
 +    CVAR_ENHANCEMENT("HPPosture.Enabled"), CVAR_ENHANCEMENT("HPNaviInfo.Enabled"),
 +    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"), CVAR_ENHANCEMENT("HPMap.ShowLink"), CVAR_ENHANCEMENT("HPHitStop.Enabled"),
 +    CVAR_ENHANCEMENT("HPStamina.Enabled"), CVAR_ENHANCEMENT("HPLockRoll.Enabled"), CVAR_ENHANCEMENT("HPEnemyBars.Enabled"),
++    CVAR_ENHANCEMENT("HPEnemyAI.Enabled"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
 +constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
@@ -3785,10 +4085,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..bc6603ed
+index 00000000..29b1e830
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,199 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -3838,7 +4138,7 @@ index 00000000..bc6603ed
 +        { "Souls: Damage Taken", { "Souls: danni subiti", "Quanti danni in più subisci. 2x = doppi." } },
 +        { "Souls: No Hearts From Enemies and Pots", { "Souls: niente cuori da nemici e vasi", "Niente cuori dal bottino. Ti curi solo con fate, pozioni e simili." } },
 +        { "Souls: No Random Drops", { "Souls: niente bottino casuale", "Niente rupie, munizioni o magia casuali da nemici, erba e vasi." } },
-+        { "Souls: Faster Enemies", { "Souls: nemici più veloci", "Nemici normali e mini-boss si muovono e agiscono al doppio della velocità." } },
++        { "Souls: Faster Enemies", { "Souls: nemici più veloci", "Nemici normali e mini-boss si muovono e agiscono al doppio della velocità.\nMolto difficile insieme all'IA aggressiva." } },
 +        { "Souls: Faster Bosses", { "Souls: boss più veloci", "I boss principali si muovono e agiscono al doppio della velocità." } },
 +        { "Tougher Enemies: %.2fx", { "Nemici più resistenti: %.2fx", "Moltiplicatore della vita dei nemici (vale per i nemici che compaiono dopo il cambio)." } },
 +        { "Shorter Invincibility After Hit", { "Meno invincibilità dopo un colpo", "Dopo un colpo subito sei invincibile per meno tempo." } },
@@ -3874,13 +4174,14 @@ index 00000000..bc6603ed
 +        { "Bloom Intensity: %.2f", { "Intensità del bagliore: %.2f", nullptr } },
 +        { "Bloom Threshold: %.2f", { "Soglia del bagliore: %.2f", "Più basso = più cose brillano." } },
 +        { "Show Link on Minimap", { "Link sulla minimappa", "Mostra in tempo reale dove si trova Link sulla minimappa, anche nei dungeon\nsenza bussola (forzieri e boss restano nascosti).\nIl triangolo diventa un indicatore moderno con il cono di visuale,\npiù piccolo sulle mappe piccole." } },
-+        { "Stamina (Blocking and Rolls)", { "Stamina (parate e capriole)", "Parare non è più gratis: ogni colpo parato e ogni capriola con l'aggancio\nconsumano stamina (anello accanto a Link). La parata perfetta ne restituisce un po'.\nCon troppa poca stamina la guardia si rompe: un po' di danno e lo scudo\nresta abbassato per un attimo. Si ricarica da sola." } },
++        { "Stamina (Blocking and Rolls)", { "Stamina (parate e capriole)", "Parare non è più gratis: ogni colpo parato e ogni capriola con l'aggancio\nconsumano stamina (anello accanto a Link). I nemici grossi e gli attacchi pesanti ne tolgono\nmolta di più. La parata perfetta ne restituisce un po'.\nCon troppa poca stamina la guardia SI ROMPE: Link finisce a terra, lo scudo resta giù\nper 2,5 secondi e la stamina resta vuota per un attimo.\nSi ricarica da sola (più piano con lo scudo alzato)." } },
 +        { "Stamina Drain", { "Consumo di stamina", "Quanta stamina costano parate e capriole." } },
 +        { "Light", { "Leggero", nullptr } },
 +        { "Normal", { "Normale", nullptr } },
 +        { "Heavy", { "Pesante", nullptr } },
 +        { "Roll While Locked On", { "Capriola con l'aggancio", "Con l'aggancio attivo, A + sinistra/destra/indietro fa una capriola in quella direzione\n(al posto del salto laterale e del salto all'indietro), con l'invincibilità della capriola.\nMeglio insieme a \"Invincibilità nella capriola\"." } },
 +        { "Section: Enemies", { "Sezione: Nemici", nullptr } },
++        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Ganon)\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
 +        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita sottili sopra i nemici, con una parte gialla che mostra\nil danno appena fatto. Visibili per il bersaglio agganciato e per i nemici\ncolpiti negli ultimi secondi. Sostituiscono la barra di SoH." } },
 +        { "Mini-Boss Bars", { "Barra anche per i mini-boss", "Anche Link Oscuro, Nocca di Ferro, Mano Morta e Grande Octorok hanno la barra in basso." } },
 +        { "King Dodongo", { "Re Dodongo", nullptr } },
@@ -4284,10 +4585,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..71d267d4
+index 00000000..77274928
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,580 @@
+@@ -0,0 +1,594 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -4499,9 +4800,11 @@ index 00000000..71d267d4
 +    AddWidget(path, "Stamina (Blocking and Rolls)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPStamina.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Blocking is no longer free: every blocked hit and every lock-on roll\n"
-+                                           "uses stamina (ring next to Link). A perfect parry gives some back.\n"
-+                                           "With too little stamina the guard breaks: a little damage and the\n"
-+                                           "shield stays down for a moment. It refills by itself."));
++                                           "uses stamina (ring next to Link). Big enemies and heavy attacks drain\n"
++                                           "much more. A perfect parry gives some back.\n"
++                                           "With too little stamina the guard BREAKS: Link is knocked to the ground,\n"
++                                           "the shield stays down for 2.5 seconds and stamina stays empty for a moment.\n"
++                                           "It refills by itself (slower with the shield up)."));
 +    AddWidget(path, "Stamina Drain", WIDGET_CVAR_COMBOBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPStamina.Enabled"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPStamina.Drain"))
@@ -4603,6 +4906,17 @@ index 00000000..71d267d4
 +    AddWidget(path, "Undo Souls Preset", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .Callback([](WidgetInfo& info) { HPCombat_RevertSoulsPreset(); });
++    AddWidget(path, "Aggressive Enemy AI (Soulslike)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"))
++        .Options(CheckboxOptions().Tooltip(
++            "Enemies and bosses fight smarter, not just faster:\n"
++            "- shorter, irregular pauses and erratic side steps\n"
++            "- combos (Stalfos, Lizalfos, Wolfos, Gerudo, Iron Knuckle, Moblin, Ganon)\n"
++            "- they rush in when you are knocked down or your guard is broken\n"
++            "- some heavy attacks are UNBLOCKABLE: a red symbol appears above the enemy,\n"
++            "  you must roll away (a block knocks you down)\n"
++            "- bosses get more aggressive at 66% and 33% health, with feints and new patterns.\n"
++            "Made to be played with Stamina, Perfect Parry and Roll While Locked On."));
 +    AddWidget(path, "Souls: Damage Taken", WIDGET_CVAR_COMBOBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .CVar(CVAR_ENHANCEMENT("DamageMult"))
@@ -4621,7 +4935,8 @@ index 00000000..71d267d4
 +    AddWidget(path, "Souls: Faster Enemies", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .CVar(CVAR_ENHANCEMENT("HyperEnemies"))
-+        .Options(CheckboxOptions().Tooltip("Regular enemies and mini-bosses move and act twice as fast."));
++        .Options(CheckboxOptions().Tooltip("Regular enemies and mini-bosses move and act twice as fast.\n"
++                                           "Very hard together with Aggressive Enemy AI."));
 +    AddWidget(path, "Souls: Faster Bosses", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .CVar(CVAR_ENHANCEMENT("HyperBosses"))
@@ -5543,6 +5858,239 @@ index e5ab5e23..5ff8354b 100644
              gSPSegment(OVERLAY_DISP++, 0x06, play->objectCtx.status[this->actor.objBankIndex].segment);
              gSPDisplayList(OVERLAY_DISP++, gLinkAdultHookshotReticleDL);
          }
+diff --git a/soh/src/overlays/actors/ovl_Boss_Dodongo/z_boss_dodongo.c b/soh/src/overlays/actors/ovl_Boss_Dodongo/z_boss_dodongo.c
+index 5f189fac..2c683eee 100644
+--- a/soh/src/overlays/actors/ovl_Boss_Dodongo/z_boss_dodongo.c
++++ b/soh/src/overlays/actors/ovl_Boss_Dodongo/z_boss_dodongo.c
+@@ -1,4 +1,5 @@
+ #include "z_boss_dodongo.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "textures/boss_title_cards/object_kingdodongo.h"
+ #include "objects/object_kingdodongo/object_kingdodongo.h"
+ #include "overlays/actors/ovl_Door_Warp1/z_door_warp1.h"
+@@ -667,6 +668,8 @@ void BossDodongo_SetupRoll(BossDodongo* this) {
+     this->actionFunc = BossDodongo_Roll;
+     this->numWallCollisions = 0;
+     this->unk_1DA = 27;
++    // HarkinianPad: the roll can't be blocked: show the red warning.
++    HPAI_Perilous(NULL, &this->actor, 12, 40);
+ }
+ 
+ void BossDodongo_SetupBlowFire(BossDodongo* this) {
+@@ -897,6 +900,11 @@ void BossDodongo_Walk(BossDodongo* this, PlayState* play) {
+ 
+     if ((this->unk_1DA == 0) && (this->unk_1BC == 0)) {
+         if ((this->actor.xzDistToPlayer < 500.0f) && (this->unk_1A4 != 0) && !this->playerPosInRange) {
++            if ((HPAI_BossPhase(&this->actor) >= 1) && HPAI_Chance(0.35f)) {
++                // HarkinianPad: feint. Instead of opening his mouth he curls up and rolls at Link.
++                BossDodongo_SetupRoll(this);
++                return;
++            }
+             BossDodongo_SetupInhale(this);
+             BossDodongo_SpawnFire(this, play, -1);
+         }
+diff --git a/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c b/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c
+index 58bd1b01..98a7a345 100644
+--- a/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c
++++ b/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c
+@@ -1,4 +1,5 @@
+ #include "z_boss_ganon.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "overlays/ovl_Boss_Ganon/ovl_Boss_Ganon.h"
+ #include "overlays/actors/ovl_En_Ganon_Mant/z_en_ganon_mant.h"
+ #include "overlays/actors/ovl_En_Zl3/z_en_zl3.h"
+@@ -1905,6 +1906,8 @@ void BossGanon_SetupPoundFloor(BossGanon* this, PlayState* play) {
+     this->unk_1C2 = 0;
+     this->timers[0] = 40;
+     this->actionFunc = BossGanon_PoundFloor;
++    // HarkinianPad: the dive onto the floor can't be blocked: show the red warning.
++    HPAI_Perilous(play, &this->actor, 20, 30);
+     this->actor.velocity.x = 0.0f;
+     this->actor.velocity.y = 0.0f;
+     this->fwork[GDF_CENTER_POS] = 100.0f;
+@@ -2257,7 +2260,7 @@ void BossGanon_SetupWait(BossGanon* this, PlayState* play) {
+     Animation_MorphToLoop(&this->skelAnime, &gGanondorfFloatAnim, -10.0f);
+     this->actionFunc = BossGanon_Wait;
+     this->fwork[GDF_FWORK_0] = 0.0f;
+-    this->timers[0] = (s16)Rand_ZeroFloat(64.0f) + 30;
++    this->timers[0] = HPAI_BossWait(&this->actor, (s16)Rand_ZeroFloat(64.0f) + 30);
+     this->unk_1C2 = 0;
+     sCape->minY = 2.0f;
+ }
+@@ -2282,7 +2285,7 @@ void BossGanon_Wait(BossGanon* this, PlayState* play) {
+             (fabsf(player->actor.world.pos.z) < 110.0f)) {
+             BossGanon_SetupPoundFloor(this, play);
+         } else if ((this->timers[0] == 0) && !(player->stateFlags1 & PLAYER_STATE1_HANGING_OFF_LEDGE)) {
+-            this->timers[0] = (s16)Rand_ZeroFloat(30.0f) + 30;
++            this->timers[0] = HPAI_BossWait(&this->actor, (s16)Rand_ZeroFloat(30.0f) + 30);
+ 
+             if ((s8)this->actor.colChkInfo.health >= 20) {
+                 BossGanon_SetupChargeLightBall(this, play);
+@@ -4041,7 +4044,8 @@ void BossGanon_LightBall_Update(Actor* thisx, PlayState* play2) {
+                             // if ganondorf is 250 units away from link, at least 3 volleys are required
+                             if ((ganondorf->actor.xyzDistToPlayerSq > 62500.0f) && (this->unk_1A4 < 3)) {
+                                 this->unk_1C2 = 1;
+-                            } else if (Rand_ZeroOne() < 0.7f) {
++                            } else if (Rand_ZeroOne() < (HPAI_On() ? 0.82f : 0.7f)) {
++                                // HarkinianPad: longer energy ball rallies.
+                                 this->unk_1C2 = 1;
+                             } else {
+                                 this->unk_1C2 = 3;
+diff --git a/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c b/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c
+index fee03b75..fbdabd65 100644
+--- a/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c
++++ b/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c
+@@ -1,4 +1,5 @@
+ #include "z_boss_ganon2.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "overlays/actors/ovl_Demo_Gj/z_demo_gj.h"
+ #include "overlays/actors/ovl_En_Zl3/z_en_zl3.h"
+ #include "objects/object_ganon/object_ganon.h"
+@@ -1088,7 +1089,7 @@ void func_808FFC84(BossGanon2* this) {
+ }
+ 
+ void func_808FFCFC(BossGanon2* this, PlayState* play) {
+-    if (this->actor.xzDistToPlayer < 150.0f &&
++    if (this->actor.xzDistToPlayer < (HPAI_On() ? 190.0f : 150.0f) &&
+         ABS((s16)(this->actor.yawTowardsPlayer - this->actor.shape.rot.y)) < 0x2800) {
+         this->unk_311 = false;
+         func_80900580(this, play);
+@@ -1112,7 +1113,7 @@ void func_808FFDB0(BossGanon2* this, PlayState* play) {
+         if (this->unk_334 != 0) {
+             this->unk_1A2[0] = Rand_ZeroFloat(30.0f);
+         } else {
+-            this->unk_1A2[0] = 40;
++            this->unk_1A2[0] = HPAI_BossWait(&this->actor, 40);
+         }
+ 
+         this->unk_336 = 1;
+@@ -1284,6 +1285,10 @@ void func_80900580(BossGanon2* this, PlayState* play) {
+         Animation_MorphToPlayOnce(&this->skelAnime, &gGanonRightSwordSwingAnim, -5.0f);
+         this->unk_194 = Animation_GetLastFrame(&gGanonRightSwordSwingAnim);
+         this->unk_198 = (this->unk_194 - 15.0f) - 5.0f;
++        // HarkinianPad: the second (right hand) swing is often unblockable (red warning).
++        if (HPAI_Chance(0.5f)) {
++            HPAI_Perilous(play, &this->actor, (s16)CLAMP_MIN(this->unk_198 - 6.0f, 6.0f), 12);
++        }
+     }
+ 
+     this->actionFunc = func_80900650;
+@@ -1314,6 +1319,10 @@ void func_80900650(BossGanon2* this, PlayState* play) {
+ 
+         if ((this->unk_311 == 1) && (this->actor.xzDistToPlayer < 250.0f) && this->unk_313) {
+             func_80900580(this, play);
++        } else if ((this->unk_311 == 0) && (this->actor.xzDistToPlayer < 220.0f) && this->unk_313 &&
++                   (HPAI_BossPhase(&this->actor) >= 1) && HPAI_Chance(0.4f)) {
++            // HarkinianPad: from the second phase a third swing can follow the two-hit string.
++            func_80900580(this, play);
+         } else {
+             func_808FFDB0(this, play);
+         }
+diff --git a/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c b/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
+index 8f7b9666..280ebf25 100644
+--- a/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
++++ b/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "z_boss_ganondrof.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "objects/object_gnd/object_gnd.h"
+ #include "overlays/actors/ovl_En_fHG/z_en_fhg.h"
+ #include "overlays/actors/ovl_En_Fhg_Fire/z_en_fhg_fire.h"
+@@ -439,7 +440,7 @@ void BossGanondrof_SetupNeutral(BossGanondrof* this, f32 arg1) {
+     this->actionFunc = BossGanondrof_Neutral;
+     this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
+     this->fwork[GND_FLOAT_SPEED] = 0.0f;
+-    this->timers[0] = (s16)(Rand_ZeroOne() * 64.0f) + 30;
++    this->timers[0] = HPAI_BossWait(&this->actor, (s16)(Rand_ZeroOne() * 64.0f) + 30);
+ }
+ 
+ void BossGanondrof_Neutral(BossGanondrof* this, PlayState* play) {
+@@ -456,12 +457,13 @@ void BossGanondrof_Neutral(BossGanondrof* this, PlayState* play) {
+     switch (this->flyMode) {
+         case GND_FLY_NEUTRAL:
+             if (this->timers[0] == 0) {
+-                this->timers[0] = (s16)(Rand_ZeroOne() * 64.0f) + 30;
++                this->timers[0] = HPAI_BossWait(&this->actor, (s16)(Rand_ZeroOne() * 64.0f) + 30);
+                 rand01 = Rand_ZeroOne();
+                 if (thisx->colChkInfo.health < 5) {
++                    // HarkinianPad: in the second half he charges with the spear much more often.
+                     if (rand01 < 0.25f) {
+                         BossGanondrof_SetupThrow(this, play);
+-                    } else if (rand01 >= 0.8f) {
++                    } else if (rand01 >= (HPAI_On() ? 0.55f : 0.8f)) {
+                         this->flyMode = GND_FLY_CHARGE;
+                         this->timers[0] = 60;
+                         this->fwork[GND_FLOAT_SPEED] = 0.0f;
+@@ -584,7 +586,9 @@ void BossGanondrof_SetupThrow(BossGanondrof* this, PlayState* play) {
+     this->fwork[GND_END_FRAME] = Animation_GetLastFrame(&gPhantomGanonThrowAnim);
+     Animation_MorphToPlayOnce(&this->skelAnime, &gPhantomGanonThrowAnim, -5.0f);
+     this->actionFunc = BossGanondrof_Throw;
+-    if ((Rand_ZeroOne() <= 0.1f) && (this->work[GND_THROW_COUNT] >= 10) && (this->flyMode == GND_FLY_NEUTRAL)) {
++    // HarkinianPad: the delayed (slow) throw, a feint that baits an early swing, comes sooner and more often.
++    if ((Rand_ZeroOne() <= (HPAI_On() ? 0.3f : 0.1f)) && (this->work[GND_THROW_COUNT] >= (HPAI_On() ? 3 : 10)) &&
++        (this->flyMode == GND_FLY_NEUTRAL)) {
+         this->work[GND_ACTION_STATE] = THROW_SLOW;
+         this->work[GND_THROW_FRAME] = 1000;
+         lightTime = 32;
+@@ -754,6 +758,8 @@ void BossGanondrof_SetupCharge(BossGanondrof* this, PlayState* play) {
+     this->actionFunc = BossGanondrof_Charge;
+     this->timers[0] = 20;
+     this->work[GND_ACTION_STATE] = CHARGE_WINDUP;
++    // HarkinianPad: the spear charge can't be blocked: show the red warning.
++    HPAI_Perilous(play, &this->actor, 20, 30);
+ }
+ 
+ void BossGanondrof_Charge(BossGanondrof* this, PlayState* play) {
+diff --git a/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c b/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
+index f3b922d2..4414a1f2 100644
+--- a/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
++++ b/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
+@@ -1,4 +1,5 @@
+ #include "z_boss_goma.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "textures/boss_title_cards/object_goma.h"
+ #include "objects/object_goma/object_goma.h"
+ #include "overlays/actors/ovl_En_Goma/z_en_goma.h"
+@@ -432,7 +433,7 @@ void BossGoma_SetupEncounter(BossGoma* this, PlayState* play) {
+ void BossGoma_SetupFloorIdle(BossGoma* this) {
+     f32 lastFrame = Animation_GetLastFrame(&gGohmaIdleCrouchedAnim);
+ 
+-    this->framesUntilNextAction = Rand_S16Offset(20, 30);
++    this->framesUntilNextAction = HPAI_BossWait(&this->actor, Rand_S16Offset(20, 30));
+     Animation_Change(&this->skelanime, &gGohmaIdleCrouchedAnim, 1.0f, 0.0f, lastFrame, ANIMMODE_LOOP, -5.0f);
+     this->actionFunc = BossGoma_FloorIdle;
+ }
+@@ -441,7 +442,7 @@ void BossGoma_SetupFloorIdle(BossGoma* this) {
+  * On the ceiling and not doing anything for 20-30 frames, leads to spawning children gohmas
+  */
+ void BossGoma_SetupCeilingIdle(BossGoma* this) {
+-    this->framesUntilNextAction = Rand_S16Offset(20, 30);
++    this->framesUntilNextAction = HPAI_BossWait(&this->actor, Rand_S16Offset(20, 30));
+     Animation_Change(&this->skelanime, &gGohmaHangAnim, 1.0f, 0.0f, Animation_GetLastFrame(&gGohmaHangAnim),
+                      ANIMMODE_LOOP, -5.0f);
+     this->actionFunc = BossGoma_CeilingIdle;
+@@ -517,7 +518,7 @@ void BossGoma_SetupFloorMain(BossGoma* this) {
+     Animation_Change(&this->skelanime, &gGohmaWalkCrouchedAnim, 1.0f, 0.0f,
+                      Animation_GetLastFrame(&gGohmaWalkCrouchedAnim), ANIMMODE_LOOP, -5.0f);
+     this->actionFunc = BossGoma_FloorMain;
+-    this->framesUntilNextAction = Rand_S16Offset(70, 110);
++    this->framesUntilNextAction = HPAI_BossWait(&this->actor, Rand_S16Offset(70, 110));
+ }
+ 
+ /**
+@@ -575,6 +576,10 @@ void BossGoma_SetupFloorAttack(BossGoma* this) {
+     this->actionFunc = BossGoma_FloorAttack;
+     this->actionState = 0;
+     this->framesUntilNextAction = 0;
++    // HarkinianPad: from the second phase the claw strike is often unblockable (red warning).
++    if ((HPAI_BossPhase(&this->actor) >= 1) && HPAI_Chance(0.5f)) {
++        HPAI_Perilous(NULL, &this->actor, 8, 10);
++    }
+ }
+ 
+ /**
 diff --git a/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c b/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c
 index 2f29f3d0..06f5a339 100644
 --- a/soh/src/overlays/actors/ovl_En_Bom/z_en_bom.c
@@ -5631,6 +6179,75 @@ index 0465df2f..cb3102dd 100644
                  player->naviTextId = ElfMessage_GetCUpText(play);
  
                  if (player->naviTextId == 0x15F) {
+diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
+index b0bbb0eb..fcae1e9a 100644
+--- a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
++++ b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "z_en_geldb.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "objects/object_geldb/object_geldb.h"
+ #include "soh/Enhancements/randomizer/randomizer_entrance.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+@@ -417,7 +418,7 @@ void EnGeldB_Flee(EnGeldB* this, PlayState* play) {
+ void EnGeldB_SetupReady(EnGeldB* this) {
+     Animation_MorphToLoop(&this->skelAnime, &gGerudoRedNeutralAnim, -4.0f);
+     this->action = GELDB_READY;
+-    this->timer = Rand_ZeroOne() * 10.0f + 5.0f;
++    this->timer = HPAI_Wait(Rand_ZeroOne() * 10.0f + 5.0f);
+     this->actor.speedXZ = 0.0f;
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+     EnGeldB_SetupAction(this, EnGeldB_Ready);
+@@ -453,10 +454,18 @@ void EnGeldB_Ready(EnGeldB* this, PlayState* play) {
+         if ((this->actor.xzDistToPlayer < 100.0f) && (player->meleeWeaponState != 0) && (ABS(angleToLink) >= 0x1F40)) {
+             this->actor.shape.rot.y = this->actor.world.rot.y = this->actor.yawTowardsPlayer;
+             EnGeldB_SetupCircle(this);
++        } else if (HPAI_PlayerOpen(play) && (this->actor.xzDistToPlayer < 220.0f) &&
++                   Actor_IsFacingPlayer(&this->actor, 0x2000)) {
++            // HarkinianPad: Link is down or his guard is broken: close in and strike.
++            if (this->actor.xzDistToPlayer > 110.0f) {
++                EnGeldB_SetupRollForward(this);
++            } else {
++                EnGeldB_SetupSlash(this);
++            }
+         } else if (--this->timer == 0) {
+             if (Actor_IsFacingPlayer(&this->actor, 30 * 0x10000 / 360)) {
+                 if ((210.0f > this->actor.xzDistToPlayer) && (this->actor.xzDistToPlayer > 150.0f) &&
+-                    (Rand_ZeroOne() < 0.3f)) {
++                    (Rand_ZeroOne() < (HPAI_On() ? 0.5f : 0.3f))) {
+                     if (Actor_OtherIsTargeted(play, &this->actor) || (Rand_ZeroOne() > 0.5f) ||
+                         (ABS(angleToLink) < 0x38E0)) {
+                         EnGeldB_SetupRollForward(this);
+@@ -873,9 +882,13 @@ void EnGeldB_Slash(EnGeldB* this, PlayState* play) {
+             if (angleToLink > 0x4000) {
+                 this->lookTimer = 20;
+             }
+-        } else if (Rand_ZeroOne() > 0.7f || (this->actor.xzDistToPlayer >= 120.0f)) {
++        } else if (Rand_ZeroOne() > (HPAI_On() ? 0.85f : 0.7f) || (this->actor.xzDistToPlayer >= 120.0f)) {
+             EnGeldB_SetupReady(this);
+-            this->timer = (Rand_ZeroOne() * 5.0f) + 5.0f;
++            this->timer = HPAI_Wait((Rand_ZeroOne() * 5.0f) + 5.0f);
++        } else if (HPAI_Chance(0.35f)) {
++            // HarkinianPad: chained second slash.
++            this->actor.shape.rot.y = this->actor.world.rot.y = this->actor.yawTowardsPlayer;
++            EnGeldB_SetupSlash(this);
+         } else {
+             this->actor.world.rot.y = this->actor.yawTowardsPlayer;
+             if (Rand_ZeroOne() > 0.7f) {
+@@ -903,6 +916,11 @@ void EnGeldB_SetupSpinAttack(EnGeldB* this) {
+     this->spinAttackState = 0;
+     this->actor.speedXZ = 0.0f;
+     EnGeldB_SetupAction(this, EnGeldB_SpinAttack);
++    // HarkinianPad: the dashing spin is sometimes unblockable (red warning): a block means Link is
++    // knocked down (no capture), a dodge is the answer.
++    if (HPAI_Chance(0.35f)) {
++        HPAI_Perilous(NULL, &this->actor, 12, 14);
++    }
+ }
+ 
+ void EnGeldB_SpinAttack(EnGeldB* this, PlayState* play) {
 diff --git a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c b/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
 index 0659cac2..9b45d556 100644
 --- a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
@@ -5688,8 +6305,386 @@ index 0659cac2..9b45d556 100644
  
              if (!EN_HORSE_CHECK_4(this)) {
                  Audio_PlaySfxGeneral(NA_SE_SY_CARROT_RECOVER, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
+diff --git a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
+index 5c9ab5c3..1b9564d9 100644
+--- a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
++++ b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "z_en_ik.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "scenes/dungeons/jyasinboss/jyasinboss_scene.h"
+ #include "objects/object_ik/object_ik.h"
+ #include "vt.h"
+@@ -390,8 +391,21 @@ void func_80A74BA4(EnIk* this, PlayState* play) {
+         Math_SmoothStepToS(&this->actor.world.rot.y, this->actor.yawTowardsPlayer, 1, phi_a3, 0);
+     }
+     this->actor.shape.rot.y = this->actor.world.rot.y;
++    if (HPAI_On()) {
++        // HarkinianPad: when Link is down or his guard is broken the knight stomps in to punish him;
++        // otherwise it keeps a heavy, irregular pace instead of a constant slow walk.
++        if (HPAI_PlayerOpen(play) && (this->actor.xzDistToPlayer > 90.0f)) {
++            this->actor.speedXZ = (this->armorStatusFlag == 0) ? 2.2f : 4.0f;
++            this->skelAnime.playSpeed = (this->armorStatusFlag == 0) ? 2.2f : 1.4f;
++        } else if (this->armorStatusFlag == 0) {
++            f32 pace = 0.9f + 0.5f * Math_SinS((s16)((s32)(play->gameplayFrames * 0x500) + (s32)(this->actor.world.pos.x * 50.0f)));
++
++            this->actor.speedXZ = CLAMP_MIN(pace, 0.6f);
++            this->skelAnime.playSpeed = this->actor.speedXZ / 0.9f;
++        }
++    }
+     yawDiff = this->actor.yawTowardsPlayer - this->actor.shape.rot.y;
+-    if ((ABS(yawDiff) <= temp_t0) && (this->actor.xzDistToPlayer < 100.0f)) {
++    if ((ABS(yawDiff) <= temp_t0) && (this->actor.xzDistToPlayer < (HPAI_On() ? 120.0f : 100.0f))) {
+         if (ABS(this->actor.yDistToPlayer) < 150.0f) {
+             if ((play->gameplayFrames & 1)) {
+                 func_80A74E2C(this);
+@@ -429,6 +443,10 @@ void func_80A74E2C(EnIk* this) {
+     this->actor.speedXZ = 0.0f;
+     Animation_Change(&this->skelAnime, &gIronKnuckleVerticalAttackAnim, 1.5f, 0.0f, frames, ANIMMODE_ONCE, -4.0f);
+     EnIk_SetupAction(this, func_80A74EBC);
++    // HarkinianPad: the overhead axe slam is often unblockable (red warning): roll away.
++    if (HPAI_Chance(0.6f)) {
++        HPAI_Perilous(NULL, &this->actor, 11, 6);
++    }
+ }
+ 
+ void func_80A74EBC(EnIk* this, PlayState* play) {
+@@ -466,6 +484,10 @@ void func_80A7506C(EnIk* this) {
+ 
+     this->unk_2FE = 0;
+     this->animationTimer = (s8)frames;
++    if (HPAI_On()) {
++        // HarkinianPad: pulls the axe out of the ground much sooner (smaller punish window).
++        this->animationTimer = (s8)(frames * 0.45f) + 1;
++    }
+     this->unk_2F8 = 7;
+     this->unk_2FF = this->unk_2FE;
+     Animation_Change(&this->skelAnime, &gIronKnuckleAxeStuckAnim, 1.0f, 0.0f, frames, ANIMMODE_LOOP, -4.0f);
+@@ -532,6 +554,15 @@ void func_80A75260(EnIk* this, PlayState* play) {
+ void func_80A753D0(EnIk* this) {
+     f32 frames = Animation_GetLastFrame(&gIronKnuckleRecoverFromHorizontalAttackAnim);
+ 
++    // HarkinianPad: horizontal sweep chained straight into the overhead slam (2-hit combo).
++    if (HPAI_On() && (this->actor.xzDistToPlayer < 140.0f) &&
++        (ABS((s16)(this->actor.yawTowardsPlayer - this->actor.shape.rot.y)) < 0x3000) && HPAI_Chance(0.45f)) {
++        this->unk_2FE = 0;
++        this->actor.shape.rot.y = this->actor.world.rot.y = this->actor.yawTowardsPlayer;
++        func_80A74E2C(this);
++        return;
++    }
++
+     this->unk_2FF = this->unk_2FE = 0;
+     this->unk_2F8 = 8;
+     Animation_Change(&this->skelAnime, &gIronKnuckleRecoverFromHorizontalAttackAnim, 1.5f, 0.0f, frames,
+diff --git a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c b/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
+index b575f3a8..18af1687 100644
+--- a/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
++++ b/soh/src/overlays/actors/ovl_En_Mb/z_en_mb.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "z_en_mb.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "objects/object_mb/object_mb.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include <libultraship/bridge/consolevariablebridge.h>
+@@ -445,7 +446,7 @@ void EnMb_SetupSpearGuardLookAround(EnMb* this) {
+ void EnMb_SetupClubWaitPlayerNear(EnMb* this) {
+     Animation_PlayLoop(&this->skelAnime, &gEnMbClubStandStillClubDownAnim);
+     this->actor.speedXZ = 0.0f;
+-    this->timer1 = Rand_S16Offset(30, 50);
++    this->timer1 = HPAI_Wait(Rand_S16Offset(30, 50));
+     this->state = ENMB_STATE_IDLE;
+     EnMb_SetupAction(this, EnMb_ClubWaitPlayerNear);
+ }
+@@ -486,7 +487,7 @@ void EnMb_SetupSpearPrepareAndCharge(EnMb* this) {
+     Animation_MorphToPlayOnce(&this->skelAnime, &gEnMbSpearPrepareChargeAnim, -4.0f);
+     this->state = ENMB_STATE_ATTACK;
+     this->actor.speedXZ = 0.0f;
+-    this->timer3 = (s16)frameCount + 6;
++    this->timer3 = (s16)frameCount + (HPAI_On() ? 2 : 6);
+     Audio_PlayActorSound2(&this->actor, NA_SE_EN_MORIBLIN_SPEAR_AT);
+     if (this->actor.params == ENMB_TYPE_SPEAR_GUARD) {
+         EnMb_SetupAction(this, EnMb_SpearGuardPrepareAndCharge);
+@@ -530,6 +531,8 @@ void EnMb_SetupClubAttack(EnMb* this) {
+     }
+ 
+     EnMb_SetupAction(this, EnMb_ClubAttack);
++    // HarkinianPad: the club slam (and its shock wave) can't be blocked: show the red warning.
++    HPAI_Perilous(NULL, &this->actor, 16, 14);
+ }
+ 
+ void EnMb_SetupSpearEndChargeQuick(EnMb* this) {
+@@ -897,7 +900,13 @@ void EnMb_ClubAttack(EnMb* this, PlayState* play) {
+             }
+             func_800358DC(&this->actor, &effSpawnPos, &this->actor.world.rot, flamesParams, 20, flamesUnused, play, -1,
+                           0);
+-            EnMb_SetupClubWaitAfterAttack(this);
++            if (HPAI_Chance(0.4f) && (this->actor.xzDistToPlayer < 450.0f)) {
++                // HarkinianPad: a second slam right away (aimed again at Link).
++                this->actor.world.rot.y = this->actor.yawTowardsPlayer;
++                EnMb_SetupClubAttack(this);
++            } else {
++                EnMb_SetupClubWaitAfterAttack(this);
++            }
+         }
+     } else {
+         if (this->timer3 != 0 && this->skelAnime.curFrame == 6.0f) {
+diff --git a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
+index 0d1931da..60f1e92b 100644
+--- a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
++++ b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "z_en_test.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "objects/object_sk2/object_sk2.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ 
+@@ -478,7 +479,7 @@ void EnTest_WaitAbove(EnTest* this, PlayState* play) {
+ void EnTest_SetupIdle(EnTest* this) {
+     Animation_PlayLoop(&this->skelAnime, &gStalfosMiddleGuardAnim);
+     this->unk_7C8 = 0xA;
+-    this->timer = (Rand_ZeroOne() * 10.0f) + 5.0f;
++    this->timer = HPAI_Wait((Rand_ZeroOne() * 10.0f) + 5.0f);
+     this->actor.speedXZ = 0.0f;
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+     EnTest_SetupAction(this, EnTest_Idle);
+@@ -657,10 +658,29 @@ void EnTest_WalkAndBlock(EnTest* this, PlayState* play) {
+             this->timer += (s16)(Rand_ZeroOne() * 5.0f);
+         }
+ 
++        if (HPAI_On()) {
++            // HarkinianPad: punish Link when he is down or his guard is broken.
++            if (HPAI_PlayerOpen(play) && Actor_IsFacingPlayer(&this->actor, 0x1555)) {
++                if (this->actor.xzDistToPlayer < 110.0f) {
++                    EnTest_SetupSlashDown(this);
++                    return;
++                }
++                if ((this->actor.xzDistToPlayer < 240.0f) && (this->actor.params != STALFOS_TYPE_CEILING)) {
++                    EnTest_SetupJumpslash(this);
++                    return;
++                }
++            }
++            // Erratic footwork: sudden side steps while closing in, never a straight line.
++            if ((this->actor.xzDistToPlayer > 90.0f) && (this->actor.xzDistToPlayer < 260.0f) && HPAI_Chance(0.05f)) {
++                func_80860EC0(this);
++                return;
++            }
++        }
++
+         if ((this->actor.xzDistToPlayer < 220.0f) && (this->actor.xzDistToPlayer > 160.0f) &&
+             (Actor_IsFacingPlayer(&this->actor, 0x71C))) {
+             if (Actor_IsTargeted(play, &this->actor)) {
+-                if (Rand_ZeroOne() < 0.1f) {
++                if (Rand_ZeroOne() < (HPAI_On() ? 0.2f : 0.1f)) {
+                     EnTest_SetupJumpslash(this);
+                     return;
+                 }
+@@ -781,7 +801,7 @@ void func_80860EC0(EnTest* this) {
+     Animation_PlayLoop(&this->skelAnime, &gStalfosSidestepAnim);
+     this->unk_7C8 = 0xF;
+     this->actor.speedXZ = (Rand_ZeroOne() > 0.5f) ? -0.5f : 0.5f;
+-    this->timer = (s16)((Rand_ZeroOne() * 15.0f) + 25.0f);
++    this->timer = HPAI_Wait((s16)((Rand_ZeroOne() * 15.0f) + 25.0f));
+     this->unk_7EC = 0.0f;
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+     EnTest_SetupAction(this, func_80860F84);
+@@ -924,7 +944,15 @@ void EnTest_SlashDown(EnTest* this, PlayState* play) {
+     }
+ 
+     if (SkelAnime_Update(&this->skelAnime)) {
+-        if ((play->gameplayFrames % 2) != 0) {
++        if (HPAI_On() && (this->actor.xzDistToPlayer < 120.0f)) {
++            // HarkinianPad: combos. Usually follows up with the rising slash, sometimes pauses
++            // (recovery) to bait a counter.
++            if (HPAI_Chance(0.65f)) {
++                EnTest_SetupSlashUp(this);
++            } else {
++                EnTest_SetupSlashDownEnd(this);
++            }
++        } else if ((play->gameplayFrames % 2) != 0) {
+             EnTest_SetupSlashDownEnd(this);
+         } else {
+             EnTest_SetupSlashUp(this);
+@@ -952,9 +980,9 @@ void EnTest_SlashDownEnd(EnTest* this, PlayState* play) {
+             }
+         }
+ 
+-        if (Rand_ZeroOne() > 0.7f) {
++        if (Rand_ZeroOne() > (HPAI_On() ? 0.9f : 0.7f)) {
+             EnTest_SetupIdle(this);
+-            this->timer = (Rand_ZeroOne() * 5.0f) + 5.0f;
++            this->timer = HPAI_Wait((Rand_ZeroOne() * 5.0f) + 5.0f);
+             return;
+         }
+ 
+@@ -1019,6 +1047,12 @@ void EnTest_SlashUp(EnTest* this, PlayState* play) {
+     }
+ 
+     if (SkelAnime_Update(&this->skelAnime)) {
++        if (HPAI_Chance(0.3f) && (this->actor.params != STALFOS_TYPE_CEILING)) {
++            // HarkinianPad: hop back and come down with a leaping slash (the jump back chains into it).
++            this->actor.world.rot.y = this->actor.yawTowardsPlayer;
++            EnTest_SetupJumpBack(this);
++            return;
++        }
+         EnTest_SetupSlashDown(this);
+     }
+ }
+@@ -1086,6 +1120,10 @@ void EnTest_SetupJumpslash(EnTest* this) {
+     this->swordCollider.base.atFlags &= ~AT_BOUNCED;
+     EnTest_SetupAction(this, EnTest_Jumpslash);
+     this->swordCollider.info.toucher.damage = 32;
++    // HarkinianPad: the leaping slash is sometimes unblockable (red warning).
++    if (HPAI_Chance(0.4f)) {
++        HPAI_Perilous(NULL, &this->actor, 10, 10);
++    }
+ 
+     if (this->unk_7DE != 0) {
+         this->unk_7DE = 3;
+diff --git a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
+index 9a3d0c68..09fc9423 100644
+--- a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
++++ b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "z_en_wf.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "vt.h"
+ #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
+ #include "objects/object_wf/object_wf.h"
+@@ -417,7 +418,7 @@ void EnWf_WaitToAppear(EnWf* this, PlayState* play) {
+ void EnWf_SetupWait(EnWf* this) {
+     Animation_MorphToLoop(&this->skelAnime, &gWolfosWaitingAnim, -4.0f);
+     this->action = WOLFOS_ACTION_WAIT;
+-    this->actionTimer = (Rand_ZeroOne() * 10.0f) + 2.0f;
++    this->actionTimer = HPAI_Wait((Rand_ZeroOne() * 10.0f) + 2.0f);
+     this->actor.speedXZ = 0.0f;
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+     EnWf_SetupAction(this, EnWf_Wait);
+@@ -626,7 +627,7 @@ void EnWf_SetupRunAroundPlayer(EnWf* this) {
+     this->skelAnime.playSpeed = this->actor.speedXZ = 6.0f;
+     this->skelAnime.playSpeed *= 0.175f;
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+-    this->actionTimer = (Rand_ZeroOne() * 30.0f) + 30.0f;
++    this->actionTimer = HPAI_Wait((Rand_ZeroOne() * 30.0f) + 30.0f);
+     this->action = WOLFOS_ACTION_RUN_AROUND_PLAYER;
+     this->runSpeed = 0.0f;
+ 
+@@ -702,6 +703,17 @@ void EnWf_RunAroundPlayer(EnWf* this, PlayState* play) {
+             Audio_PlayActorSound2(&this->actor, NA_SE_EN_WOLFOS_CRY);
+         }
+ 
++        if (HPAI_On() && !Actor_OtherIsTargeted(play, &this->actor)) {
++            // HarkinianPad: erratic circling (sudden direction changes) and lunges from the front too,
++            // not only when Link turns his back. Punishes Link when he is down or his guard is broken.
++            if (HPAI_Chance(0.035f)) {
++                this->runAngle = -this->runAngle;
++            }
++            if ((this->actor.xzDistToPlayer <= 110.0f) && (HPAI_PlayerOpen(play) || HPAI_Chance(0.05f))) {
++                EnWf_SetupSlash(this);
++                return;
++            }
++        }
+         if ((Math_CosS(angle1 - this->actor.shape.rot.y) < -0.85f) && !Actor_OtherIsTargeted(play, &this->actor) &&
+             (this->actor.xzDistToPlayer <= 80.0f)) {
+             EnWf_SetupSlash(this);
+@@ -767,9 +779,12 @@ void EnWf_Slash(EnWf* this, PlayState* play) {
+             if (yawAngleDiff > 13000) {
+                 this->unk_2E2 = 7;
+             }
+-        } else if ((Rand_ZeroOne() > 0.7f) || (this->actor.xzDistToPlayer >= 120.0f)) {
++        } else if ((Rand_ZeroOne() > (HPAI_On() ? 0.85f : 0.7f)) || (this->actor.xzDistToPlayer >= 120.0f)) {
+             EnWf_SetupWait(this);
+-            this->actionTimer = (Rand_ZeroOne() * 5.0f) + 5.0f;
++            this->actionTimer = HPAI_Wait((Rand_ZeroOne() * 5.0f) + 5.0f);
++        } else if (HPAI_Chance(0.35f) && (this->actor.xzDistToPlayer < 100.0f)) {
++            // HarkinianPad: second flurry of claws right away.
++            EnWf_SetupSlash(this);
+         } else {
+             this->actor.world.rot.y = this->actor.yawTowardsPlayer;
+ 
+@@ -973,6 +988,10 @@ void EnWf_SetupSomersaultAndAttack(EnWf* this) {
+     Audio_PlayActorSound2(&this->actor, NA_SE_EN_STAL_JUMP);
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+     EnWf_SetupAction(this, EnWf_SomersaultAndAttack);
++    // HarkinianPad: the somersault that ends in a slash is sometimes unblockable (red warning).
++    if (HPAI_Chance(0.35f)) {
++        HPAI_Perilous(NULL, &this->actor, 14, 24);
++    }
+ }
+ 
+ void EnWf_SomersaultAndAttack(EnWf* this, PlayState* play) {
+diff --git a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
+index 0fa9dfac..b85408af 100644
+--- a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
++++ b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include "z_en_zf.h"
++#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
+ #include "objects/object_zf/object_zf.h"
+ #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+ #include "soh/Enhancements/savestate_serialize.h"
+@@ -699,7 +700,7 @@ void func_80B45384(EnZf* this) {
+     Animation_Change(&this->skelAnime, &gZfCryingAnim, 1.0f, 0.0f, Animation_GetLastFrame(&gZfCryingAnim),
+                      ANIMMODE_LOOP_INTERP, -4.0f);
+     this->action = ENZF_ACTION_3;
+-    this->unk_3F0 = Rand_ZeroOne() * 10.0f + 5.0f;
++    this->unk_3F0 = HPAI_Wait(Rand_ZeroOne() * 10.0f + 5.0f);
+     this->actor.speedXZ = 0.0f;
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+     EnZf_SetupAction(this, func_80B4543C);
+@@ -732,6 +733,16 @@ void func_80B4543C(EnZf* this, PlayState* play) {
+         if ((this->actor.xzDistToPlayer < 100.0f) && (player->meleeWeaponState != 0) && (angleToPlayer >= 0x1F40)) {
+             this->actor.shape.rot.y = this->actor.world.rot.y = this->actor.yawTowardsPlayer;
+             func_80B483E4(this, play);
++        } else if (HPAI_PlayerOpen(play) && (this->actor.xzDistToPlayer < 200.0f)) {
++            // HarkinianPad: Link is down or his guard is broken: rush in.
++            this->actor.world.rot.y = this->actor.shape.rot.y = this->actor.yawTowardsPlayer;
++            if (this->actor.xzDistToPlayer < 110.0f) {
++                EnZf_SetupSlash(this);
++            } else if (this->actor.params == ENZF_TYPE_DINOLFOS) {
++                EnZf_SetupJumpForward(this);
++            } else {
++                EnZf_SetupApproachPlayer(this, play);
++            }
+         } else if (this->unk_3F0 != 0) {
+             this->unk_3F0--;
+         } else {
+@@ -1197,9 +1208,13 @@ void EnZf_Slash(EnZf* this, PlayState* play) {
+             func_80B45384(this);
+             this->unk_3F0 = Rand_ZeroOne() * 5.0f + 5.0f;
+             this->unk_3F4 = Rand_ZeroOne() * 20.0f + 100.0f;
+-        } else if ((Rand_ZeroOne() > 0.7f) || (this->actor.xzDistToPlayer >= 120.0f)) {
++        } else if ((Rand_ZeroOne() > (HPAI_On() ? 0.85f : 0.7f)) || (this->actor.xzDistToPlayer >= 120.0f)) {
+             func_80B45384(this);
+-            this->unk_3F0 = Rand_ZeroOne() * 5.0f + 5.0f;
++            this->unk_3F0 = HPAI_Wait(Rand_ZeroOne() * 5.0f + 5.0f);
++        } else if (HPAI_Chance(0.35f)) {
++            // HarkinianPad: chained second slash.
++            this->actor.world.rot.y = this->actor.shape.rot.y = this->actor.yawTowardsPlayer;
++            EnZf_SetupSlash(this);
+         } else {
+             this->actor.world.rot.y = this->actor.yawTowardsPlayer;
+ 
+@@ -2289,7 +2304,7 @@ void EnZf_Draw(Actor* thisx, PlayState* play) {
+ 
+ void EnZf_SetupCircleAroundPlayer(EnZf* this, f32 speed) {
+     Animation_MorphToLoop(&this->skelAnime, &gZfSidesteppingAnim, -1.0f);
+-    this->unk_3F0 = Rand_ZeroOne() * 10.0f + 8.0f;
++    this->unk_3F0 = HPAI_Wait(Rand_ZeroOne() * 10.0f + 8.0f);
+ 
+     if (this->actor.params == ENZF_TYPE_DINOLFOS) {
+         this->actor.speedXZ = 2.0f * speed;
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..1f0e3a8a 100644
+index 6dc2e125..ca990743 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
 @@ -38,6 +38,24 @@
@@ -5780,17 +6775,31 @@ index 6dc2e125..1f0e3a8a 100644
          } else if ((this->knockbackType != PLAYER_KNOCKBACK_NONE) &&
                     ((this->knockbackType >= PLAYER_KNOCKBACK_LARGE) || (this->invincibilityTimer == 0))) {
              u8 knockbackResponse[] = {
-@@ -4794,6 +4838,9 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4794,6 +4838,23 @@ s32 func_808382DC(Player* this, PlayState* play) {
                           (this->cylinder.info.atHit != NULL) && (this->cylinder.info.atHit->atFlags & 0x20000000))) {
  
                  Player_RequestRumble(this, 180, 20, 100, 0);
 +                if (sp64) {
-+                    HPCombat_OnBlock(play, this); // perfect parry check (HarkinianPad)
++                    // HarkinianPad: perfect parry, stamina, guard break and unblockable attacks.
++                    s32 hpBlock = HPCombat_OnBlock(play, this);
++
++                    if (hpBlock >= 2) {
++                        // Guard broken or unblockable hit: the shield doesn't help, Link is knocked down.
++                        Actor* hpAttacker = this->shieldQuad.base.ac;
++
++                        this->actor.colChkInfo.damage = HPCombat_BlockDamage();
++                        Player_RequestRumble(this, 255, 30, 150, 0);
++                        func_80837C0C(play, this, PLAYER_HIT_RESPONSE_KNOCKBACK_LARGE, 7.0f, 7.0f,
++                                      (hpAttacker != NULL) ? Actor_WorldYawTowardActor(hpAttacker, &this->actor)
++                                                           : (s16)(this->actor.shape.rot.y + 0x8000),
++                                      20);
++                        return 1;
++                    }
 +                }
  
                  if (!Player_IsChildWithHylianShield(this)) {
                      if (this->invincibilityTimer >= 0) {
-@@ -6143,6 +6190,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
+@@ -6143,6 +6204,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
      s32 forceTalkToNavi = false;
      s32 canTalkToLockOnWithCUp;
  
@@ -5810,7 +6819,7 @@ index 6dc2e125..1f0e3a8a 100644
      canTalkToLockOnWithCUp =
          (lockOnActor != NULL) &&
          (CHECK_FLAG_ALL(lockOnActor->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_TALK_WITH_C_UP) ||
-@@ -6319,6 +6379,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
+@@ -6319,6 +6393,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
  }
  
  void func_8083BCD0(Player* this, PlayState* play, s32 controlStickDirection) {
@@ -5832,7 +6841,7 @@ index 6dc2e125..1f0e3a8a 100644
      func_80838940(this, D_80853D4C[controlStickDirection][0], !(controlStickDirection & 1) ? 5.8f : 3.5f, play,
                    NA_SE_VO_LI_SWORD_N);
  
-@@ -9771,7 +9846,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9860,23 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -5857,7 +6866,7 @@ index 6dc2e125..1f0e3a8a 100644
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -9845,6 +9936,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9845,6 +9950,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
                  if ((speedTarget < 3.0f) || (this->controlStickDirections[this->controlStickDataIndex] != 0)) {
                      speedTarget = 3.0f;
                  }
@@ -5868,7 +6877,7 @@ index 6dc2e125..1f0e3a8a 100644
  
                  GameInteractor_Should(VB_PLAYER_ROLL_STEER, false, this, play, yawTarget);
                  func_8083DF68(this, speedTarget, this->actor.shape.rot.y);
-@@ -12234,6 +12329,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -12234,6 +12343,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
                  input.cur.button &= ~(BTN_A | BTN_B | BTN_CUP);
                  input.press.button &= ~(BTN_A | BTN_B | BTN_CUP);
              }
@@ -5880,7 +6889,7 @@ index 6dc2e125..1f0e3a8a 100644
          }
  
          if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
-@@ -16610,3 +16710,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -16610,3 +16724,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)

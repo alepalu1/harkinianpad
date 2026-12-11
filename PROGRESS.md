@@ -78,3 +78,23 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
   mini-boss opzionali (`HPBossBar.MiniBosses`: Link Oscuro, Nocca di Ferro, Mano Morta, Grande Octorok).
 - **Minimappa**: con "Link sulla minimappa" il triangolo diventa un indicatore moderno (pallino, punta, cono di visuale), più piccolo sulle mappe piccole.
 - Verifiche: build Linux ok, controllo sintassi iOS ok (0 errori), patch si applica, controlli di sicurezza ok. Non provato su iPad.
+
+## IA aggressiva dei nemici e dei boss, guardia rotta, colpi imparabili
+
+- Nuovo modulo `HPEnemyAI` (toggle `HPEnemyAI.Enabled`, nel preset Souls al posto dei "nemici veloci" grezzi).
+  Non sono moltiplicatori di velocità: ogni nemico ha decisioni nuove nel suo codice.
+  - Stalfos: pause più brevi, passi laterali improvvisi, combo (fendente giù + su, poi salto indietro e fendente in volo),
+    fendente in volo a volte imparabile.
+  - Nocca di Ferro: passo pesante irregolare, combo orizzontale → verticale, colpo verticale spesso imparabile,
+    ascia tolta dal terreno molto prima.
+  - Lupos: giri imprevedibili (cambio direzione), affondi anche di fronte, doppio attacco, capriola-attacco a volte imparabile.
+  - Gerudo: più attacchi rotanti (a volte imparabili: se pari finisci a terra, niente prigione), doppio fendente.
+  - Lucertolo/Dinolfos: pause più brevi, doppio fendente. Moblin: carica più rapida, doppio colpo di clava.
+  - Tutti approfittano quando Link è a terra o ha la guardia rotta.
+  - Boss (pause che si accorciano al 66% e 33% di vita): Gohma (artiglio imparabile dalla fase 2), Re Dodongo
+    (finta: rotola invece di aprire la bocca), Ganondorf Spettro (più cariche, lancio ritardato più spesso),
+    Ganondorf (scambi di sfere più lunghi), Ganon (terzo fendente, secondo fendente spesso imparabile).
+- Colpi imparabili: rombo rosso con "!" sopra il nemico + suono. Parare (anche perfettamente) butta Link a terra con danno pieno.
+- Guardia rotta: Link finisce a terra (animazione di atterramento), scudo bloccato 2,5 s, stamina ferma 1,5 s.
+- Stamina per parata in base a danno del colpo e peso del nemico (Nocca di Ferro 1.9x, Moblin 1.6x, Ganon 2.2x, boss 1.4x...).
+- Verifiche: build Linux ok, sintassi iOS 0 errori su tutti i file toccati, patch si applica, sicurezza ok. Non provato su iPad.
