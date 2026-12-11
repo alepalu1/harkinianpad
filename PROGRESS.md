@@ -98,3 +98,22 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Guardia rotta: Link finisce a terra (animazione di atterramento), scudo bloccato 2,5 s, stamina ferma 1,5 s.
 - Stamina per parata in base a danno del colpo e peso del nemico (Nocca di Ferro 1.9x, Moblin 1.6x, Ganon 2.2x, boss 1.4x...).
 - Verifiche: build Linux ok, sintassi iOS 0 errori su tutti i file toccati, patch si applica, sicurezza ok. Non provato su iPad.
+
+## HUD in stile Ocarina, postura stile Sekiro, effetti dei colpi moderni
+
+- Barre dei nemici con il **nome** (tabella inglese + italiano in HPStrings), nello stile dell'HUD del
+  gioco: bordo nero, cornice crema, riempimento piatto in due toni (`OotBar`). Anche barra del boss,
+  magia e stamina usano lo stesso stile.
+- **Stamina** spostata nell'HUD: barra dorata sotto i cuori e sopra la magia. Con i cuori originali la
+  barra va sotto i cuori del gioco e la magia originale scende di 10 unità (`HPCombat_VanillaStaminaGap`).
+  Sopra Link resta solo la scritta "GUARDIA ROTTA".
+- **Postura stile Sekiro** in basso al centro: si vede quando agganci un nemico (la sua postura) o
+  durante un boss con la postura carica. Si riempie dal centro, giallo → arancio → rosso, gioiello
+  centrale che si accende, lampo quando si rompe. Tolte le strisce di postura sopra i nemici e sotto
+  la barra del boss.
+- **Effetti dei colpi moderni** (`HPFx.ModernImpacts`, spento di default, nel preset Moderno):
+  `EffectSsHitMark_Spawn` e `EffectSsDeadDb_Spawn` disegnano particelle procedurali (lampo, stella
+  d'impatto, scia del fendente, scintille; esplosione colorata con fumo e braci + suono originale)
+  invece degli sprite a bassa risoluzione. Due nuove texture procedurali (stella, fendente).
+- Da provare sul dispositivo: posizione della barra della postura rispetto ai tasti touch, leggibilità
+  dei nomi, intensità degli effetti.

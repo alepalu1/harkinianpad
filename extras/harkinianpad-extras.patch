@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..3e72e387
+index 00000000..54bb254f
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2118 @@
+@@ -0,0 +1,2334 @@
 +#include "HPCombat.h"
 +
 +#include <algorithm>
@@ -864,6 +864,10 @@ index 00000000..3e72e387
 +}
 +
 +constexpr ImU32 kCream = IM_COL32(250, 244, 228, 255);
++ImU32 WithAlpha(ImU32 c, float a);
++void OotBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 top, ImU32 bottom, float alpha, float scale,
++            ImU32 rim = kCream);
++float sStaminaHudLag = 1.0f;
 +
 +// Font dell'HUD: uno grande (56 px) rimpicciolito resta nitido; quello del menu ingrandito era sgranato.
 +ImFont* HudFont() {
@@ -872,11 +876,70 @@ index 00000000..3e72e387
 +}
 +constexpr float kHudBase = 20.0f; // dimensione di riferimento (quella del font del menu)
 +// ---------------------------------------------------------------------------------------------
-+// Barre dei nemici (vita + postura) sopra la testa: sottili, con la parte "ritardata" gialla del
-+// danno appena fatto. Visibili per il bersaglio agganciato, per chi hai colpito da poco (6 s) e per
-+// chi ha la postura carica. I boss hanno la barra grande in basso.
++// Barre dei nemici sopra la testa, con il nome (come quella del boss): stile HUD di Ocarina, parte
++// gialla del danno appena fatto. Visibili per il bersaglio agganciato e per chi hai colpito da poco
++// (6 s). La postura del bersaglio sta nella barra stile Sekiro in basso.
 +bool EnemyBarsOn() {
 +    return CVarGetInteger(HPC("HPEnemyBars.Enabled"), 0) != 0;
++}
++
++// Nome inglese (chiave della tabella italiana) per i nemici normali.
++const char* EnemyName(Actor* a) {
++    switch (a->id) {
++        case ACTOR_EN_TEST: return "Stalfos";
++        case ACTOR_EN_ZF: return a->params == -2 ? "Dinolfos" : "Lizalfos";
++        case ACTOR_EN_WF: return a->params == 1 ? "White Wolfos" : "Wolfos";
++        case ACTOR_EN_MB: return "Moblin";
++        case ACTOR_EN_OKUTA: return "Octorok";
++        case ACTOR_EN_DEKUBABA: return "Deku Baba";
++        case ACTOR_EN_KAREBABA: return "Withered Deku Baba";
++        case ACTOR_EN_TITE: return a->params == -2 ? "Blue Tektite" : "Red Tektite";
++        case ACTOR_EN_FIREFLY: return "Keese";
++        case ACTOR_EN_ST: return "Skulltula";
++        case ACTOR_EN_SW: return (a->params & 0xE000) != 0 ? "Gold Skulltula" : "Skullwalltula";
++        case ACTOR_EN_RD: return a->params >= -1 ? "ReDead" : "Gibdo";
++        case ACTOR_EN_RR: return "Like Like";
++        case ACTOR_EN_VM: return "Beamos";
++        case ACTOR_EN_AM: return "Armos";
++        case ACTOR_EN_DODONGO: return "Dodongo";
++        case ACTOR_EN_DODOJR: return "Baby Dodongo";
++        case ACTOR_EN_REEBA: return "Leever";
++        case ACTOR_EN_PEEHAT: return "Peahat";
++        case ACTOR_EN_POH: return "Poe";
++        case ACTOR_EN_PO_FIELD: return "Poe";
++        case ACTOR_EN_PO_SISTERS: return "Poe Sister";
++        case ACTOR_EN_IK: return "Iron Knuckle";
++        case ACTOR_EN_DH: return "Dead Hand";
++        case ACTOR_EN_GELDB: return "Gerudo Thief";
++        case ACTOR_EN_FLOORMAS: return "Floormaster";
++        case ACTOR_EN_WALLMAS: return "Wallmaster";
++        case ACTOR_EN_FZ: return "Freezard";
++        case ACTOR_EN_EIYER:
++        case ACTOR_EN_WEIYER: return "Stinger";
++        case ACTOR_EN_SB: return "Shell Blade";
++        case ACTOR_EN_TP: return "Tailpasaran";
++        case ACTOR_EN_BW: return "Torch Slug";
++        case ACTOR_EN_BILI: return "Biri";
++        case ACTOR_EN_VALI: return "Bari";
++        case ACTOR_EN_ANUBICE: return "Anubis";
++        case ACTOR_EN_CROW: return "Guay";
++        case ACTOR_EN_BB: return "Bubble";
++        case ACTOR_EN_BUBBLE: return "Shabom";
++        case ACTOR_EN_TORCH2: return "Dark Link";
++        case ACTOR_EN_BIGOKUTA: return "Big Octo";
++        case ACTOR_EN_DEKUNUTS: return "Mad Scrub";
++        case ACTOR_EN_HINTNUTS:
++        case ACTOR_EN_SHOPNUTS: return "Deku Scrub";
++        case ACTOR_EN_SKB: return "Stalchild";
++        case ACTOR_EN_NY: return "Spike";
++        case ACTOR_EN_FD: return "Flare Dancer";
++        case ACTOR_EN_GOMA: return "Gohma Larva";
++        case ACTOR_EN_BA: return "Parasitic Tentacle";
++        case ACTOR_EN_SKJ: return "Skull Kid";
++        case ACTOR_EN_YUKABYUN: return "Flying Floor Tile";
++        case ACTOR_EN_TUBO_TRAP: return "Flying Pot";
++        default: return nullptr;
++    }
 +}
 +
 +void DrawEnemyBars(ImDrawList* dl, ImGuiViewport* vp, float scale) {
@@ -888,8 +951,7 @@ index 00000000..3e72e387
 +    // Senza le barre moderne resta il comportamento di prima: solo il bersaglio agganciato.
 +    const bool targetOnly = HudHearts() && (CVarGetInteger(CVAR_ENHANCEMENT("EnemyHealthBar"), 0) ||
 +                                            CVarGetInteger(HPC("HPLockMode.Enabled"), 0));
-+    const bool posture = PostureOn();
-+    if (!barsOn && !targetOnly && !posture) {
++    if (!barsOn && !targetOnly) {
 +        return;
 +    }
 +    Player* player = GET_PLAYER(play);
@@ -897,6 +959,8 @@ index 00000000..3e72e387
 +    const double now = ImGui::GetTime();
 +    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
 +    const bool cb = Colorblind();
++    const bool english = HPStr_Language() == HP_LANG_ENGLISH;
++    ImFont* font = HudFont();
 +
 +    for (Actor* a = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; a != nullptr; a = a->next) {
 +        if (a->update == nullptr) {
@@ -922,14 +986,13 @@ index 00000000..3e72e387
 +
 +        const bool isTarget = a == target;
 +        const bool recent = now - b.hitTime < 6.0;
-+        const bool showH = b.maxH > 0 && ((h > 0 && ((isTarget && (barsOn || targetOnly)) || (barsOn && recent))) ||
-+                                          (h == 0 && now - b.hitTime < 0.8 && (barsOn || isTarget)));
-+        auto pit = posture ? sPosture.find(a) : sPosture.end();
-+        const bool broken = pit != sPosture.end() && play->gameplayFrames < pit->second.brokenUntil;
-+        const bool showP = pit != sPosture.end() && h > 0 && (broken || pit->second.value > 0.5f);
-+        const bool want = (showH || showP) && a->xyzDistToPlayerSq < 900.0f * 900.0f;
++        // I mini-boss hanno gia' la barra grande in basso.
++        const bool showH = a != sBoss.actor && b.maxH > 0 &&
++                           ((h > 0 && ((isTarget && (barsOn || targetOnly)) || (barsOn && recent))) ||
++                            (h == 0 && now - b.hitTime < 0.8 && (barsOn || isTarget)));
++        const bool want = showH && a->xyzDistToPlayerSq < 900.0f * 900.0f;
 +        b.alpha = want ? std::min(1.0f, b.alpha + dt * 6.0f) : std::max(0.0f, b.alpha - dt * 4.0f);
-+        if (b.alpha < 0.02f) {
++        if (b.alpha < 0.02f || b.maxH <= 0) {
 +            continue;
 +        }
 +        Vec3f top = a->focus.pos;
@@ -939,51 +1002,181 @@ index 00000000..3e72e387
 +            continue;
 +        }
 +        const float al = b.alpha;
-+        auto A = [&](int v) { return static_cast<int>(v * al); };
-+        const float w = (isTarget ? 108.0f : 90.0f) * scale;
++        const float w = (isTarget ? 112.0f : 92.0f) * scale;
++        const float hh = (isTarget ? 9.0f : 8.0f) * scale;
 +        const float x0 = c.x - w * 0.5f;
-+        float y = c.y - 10.0f * scale;
++        const float y = c.y - 10.0f * scale;
++        const ImU32 t = cb ? IM_COL32(110, 180, 255, 255) : IM_COL32(236, 70, 64, 255);
++        const ImU32 d = cb ? IM_COL32(40, 110, 200, 255) : IM_COL32(170, 30, 42, 255);
++        const ImU32 rim = isTarget ? IM_COL32(255, 226, 150, 255) : kCream;
++        OotBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + hh), frac, b.lag, t, d, al, scale, rim);
++        if (isTarget) {
++            // piccoli rombi ai lati: questo e' il bersaglio agganciato
++            const float r = 4.0f * scale, my = y + hh * 0.5f;
++            for (float sx : { x0 - r - 3.5f * scale, x0 + w + r + 3.5f * scale }) {
++                const ImVec2 q0(sx, my - r), q1(sx + r, my), q2(sx, my + r), q3(sx - r, my);
++                dl->AddQuadFilled(q0, q1, q2, q3, WithAlpha(rim, al));
++                dl->AddQuad(q0, q1, q2, q3, IM_COL32(0, 0, 0, static_cast<int>(220 * al)), std::max(1.0f, scale));
++            }
++        }
++        if (const char* name = EnemyName(a)) {
++            const std::string label = english ? std::string(name) : HPTr(name);
++            const float fs = kHudBase * (isTarget ? 0.95f : 0.82f) * std::max(scale / 0.75f, 0.8f);
++            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, label.c_str());
++            const ImVec2 tp(c.x - ts.x * 0.5f, y - ts.y - 3.0f * scale);
++            dl->AddText(font, fs, ImVec2(tp.x + 1.5f, tp.y + 1.5f), IM_COL32(0, 0, 0, static_cast<int>(200 * al)), label.c_str());
++            dl->AddText(font, fs, tp, WithAlpha(isTarget ? IM_COL32(255, 240, 200, 255) : kCream, al), label.c_str());
++        }
++    }
++}
 +
-+        if (showH || (!showP && b.maxH > 0)) {
-+            const float hh = 6.0f * scale;
-+            const float pad = 1.5f * scale;
-+            const ImVec2 o0(x0 - pad, y - pad), o1(x0 + w + pad, y + hh + pad);
-+            dl->AddRectFilled(ImVec2(o0.x + 1, o0.y + 2), ImVec2(o1.x + 1, o1.y + 2), IM_COL32(0, 0, 0, A(90)), 2.0f * scale);
-+            dl->AddRectFilled(o0, o1, IM_COL32(14, 12, 12, A(200)), 2.0f * scale);
-+            if (b.lag > frac) {
-+                dl->AddRectFilled(ImVec2(x0 + w * frac, y), ImVec2(x0 + w * b.lag, y + hh), IM_COL32(245, 205, 95, A(235)));
-+            }
-+            if (frac > 0.0f) {
-+                const ImU32 t = cb ? IM_COL32(120, 190, 255, A(250)) : IM_COL32(236, 72, 60, A(250));
-+                const ImU32 d = cb ? IM_COL32(25, 85, 175, A(250)) : IM_COL32(140, 16, 26, A(250));
-+                dl->AddRectFilledMultiColor(ImVec2(x0, y), ImVec2(x0 + w * frac, y + hh), t, t, d, d);
-+                dl->AddLine(ImVec2(x0, y + 0.5f), ImVec2(x0 + w * frac, y + 0.5f), IM_COL32(255, 255, 255, A(70)), 1.0f);
-+            }
-+            const ImU32 rim = isTarget ? IM_COL32(240, 214, 150, A(220)) : IM_COL32(200, 190, 175, A(120));
-+            dl->AddRect(o0, o1, rim, 2.0f * scale, 0, 1.0f);
-+            if (isTarget) {
-+                // piccoli rombi ai lati: questo e' il bersaglio agganciato
-+                const float r = 3.5f * scale, my = y + hh * 0.5f;
-+                for (float sx : { o0.x - r - 2.0f * scale, o1.x + r + 2.0f * scale }) {
-+                    dl->AddQuadFilled(ImVec2(sx, my - r), ImVec2(sx + r, my), ImVec2(sx, my + r), ImVec2(sx - r, my), rim);
-+                }
-+            }
-+            y += hh + 4.0f * scale;
++// Barra della postura in stile Sekiro, in basso al centro: si vede quando agganci un nemico (la sua
++// postura) o durante un boss con la postura carica. Si riempie dal centro verso i lati, dal giallo
++// all'arancio al rosso; quando e' quasi piena il gioiello centrale si accende, quando si rompe lampeggia.
++struct PostureHud {
++    Actor* actor = nullptr;
++    float shown = 0.0f;
++    float alpha = 0.0f;
++    double brokeAt = -10.0;
++    bool wasBroken = false;
++} sPostureHud;
++
++void DrawPostureBar(ImDrawList* dl, ImGuiViewport* vp, float scale) {
++    PlayState* play = gPlayState;
++    if (play == nullptr || play->pauseCtx.state != 0 || !PostureOn()) {
++        sPostureHud.alpha = 0.0f;
++        return;
++    }
++    Player* player = GET_PLAYER(play);
++    const double now = ImGui::GetTime();
++    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
++    Actor* a = player != nullptr ? player->focusActor : nullptr;
++    if (a != nullptr && !(IsHostileAlive(a) && ActorStillExists(play, a))) {
++        a = nullptr;
++    }
++    float value = 0.0f;
++    bool broken = false;
++    if (a == nullptr && sBoss.actor != nullptr && ActorStillExists(play, sBoss.actor)) {
++        auto it = sPosture.find(sBoss.actor);
++        if (it != sPosture.end() && (it->second.value > 0.5f || PostureBroken(play, sBoss.actor))) {
++            a = sBoss.actor;
 +        }
-+        if (showP) {
-+            const float f = broken ? 1.0f : std::clamp(pit->second.value / 100.0f, 0.0f, 1.0f);
-+            const float ph = 4.0f * scale;
-+            dl->AddRectFilled(ImVec2(x0 - 1, y - 1), ImVec2(x0 + w + 1, y + ph + 1), IM_COL32(0, 0, 0, A(170)), 2.0f);
-+            const float half = w * 0.5f * f;
-+            if (broken) {
-+                const float blink = 0.6f + 0.4f * std::sin(static_cast<float>(now) * 14.0f);
-+                dl->AddRectFilled(ImVec2(x0, y), ImVec2(x0 + w, y + ph), BrokenColor(A(static_cast<int>(255 * blink))));
-+            } else {
-+                dl->AddRectFilled(ImVec2(c.x - half, y), ImVec2(c.x + half, y + ph), PostureColor(f, A(240)));
-+            }
-+            dl->AddLine(ImVec2(c.x, y - 2.0f * scale), ImVec2(c.x, y + ph + 2.0f * scale), IM_COL32(255, 240, 200, A(220)),
-+                        1.5f * scale);
++    }
++    if (a != nullptr) {
++        auto it = sPosture.find(a);
++        if (it != sPosture.end()) {
++            value = std::clamp(it->second.value / 100.0f, 0.0f, 1.0f);
 +        }
++        broken = PostureBroken(play, a);
++    }
++    const bool talking = play->msgCtx.msgMode != MSGMODE_NONE;
++    const bool want = a != nullptr && !talking;
++    if (a != sPostureHud.actor && a != nullptr) {
++        sPostureHud.actor = a;
++        sPostureHud.shown = value;
++        sPostureHud.wasBroken = broken;
++    }
++    sPostureHud.alpha = want ? std::min(1.0f, sPostureHud.alpha + dt * 5.0f) : std::max(0.0f, sPostureHud.alpha - dt * 3.0f);
++    if (sPostureHud.alpha < 0.02f) {
++        return;
++    }
++    if (broken && !sPostureHud.wasBroken) {
++        sPostureHud.brokeAt = now;
++    }
++    sPostureHud.wasBroken = broken;
++    // sale velocemente, scende piano (come in Sekiro)
++    const float target = broken ? 1.0f : value;
++    sPostureHud.shown = target > sPostureHud.shown ? std::min(target, sPostureHud.shown + dt * 3.0f)
++                                                   : std::max(target, sPostureHud.shown - dt * 0.8f);
++    const float f = sPostureHud.shown;
++    const float al = sPostureHud.alpha;
++    auto A = [&](int v) { return static_cast<int>(std::clamp(v * al, 0.0f, 255.0f)); };
++
++    const float W = std::min(vp->Size.x * 0.34f, 440.0f * scale);
++    const float h = 7.0f * scale;
++    const float cx = vp->Pos.x + vp->Size.x * 0.5f;
++    const float cy = vp->Pos.y + vp->Size.y - 26.0f * scale;
++    const float x0 = cx - W * 0.5f, x1 = cx + W * 0.5f;
++    const float y0 = cy - h * 0.5f, y1 = cy + h * 0.5f;
++    const float o = std::max(1.0f, 1.3f * scale);
++
++    // Piastra: rettangolo con le punte affusolate (esagono allungato), bordo nero + filo crema.
++    const float tip = 14.0f * scale;
++    auto Plate = [&](float grow, ImU32 col) {
++        ImVec2 pts[6] = { ImVec2(x0 - grow, y0 - grow), ImVec2(x1 + grow, y0 - grow), ImVec2(x1 + tip + grow * 1.6f, cy),
++                          ImVec2(x1 + grow, y1 + grow), ImVec2(x0 - grow, y1 + grow), ImVec2(x0 - tip - grow * 1.6f, cy) };
++        dl->AddConvexPolyFilled(pts, 6, col);
++    };
++    Plate(o + 2.5f * scale, IM_COL32(0, 0, 0, A(70)));
++    Plate(o + 1.5f * scale, IM_COL32(0, 0, 0, A(235)));
++    Plate(1.5f * scale, WithAlpha(kCream, al * 0.95f));
++    Plate(0.0f, IM_COL32(16, 13, 12, A(240)));
++
++    // Riempimento dal centro.
++    const float half = (W * 0.5f) * f;
++    if (f > 0.001f) {
++        ImU32 inner, outer;
++        if (broken) {
++            const float blink = 0.55f + 0.45f * std::sin(static_cast<float>(now) * 16.0f);
++            inner = BrokenColor(A(static_cast<int>(255 * blink)));
++            outer = inner;
++        } else {
++            inner = PostureColor(f * 0.6f, A(250));
++            outer = PostureColor(std::min(1.0f, f * 1.1f), A(250));
++        }
++        const float mid = y0 + h * 0.55f;
++        dl->AddRectFilledMultiColor(ImVec2(cx - half, y0), ImVec2(cx, y1), outer, inner, inner, outer);
++        dl->AddRectFilledMultiColor(ImVec2(cx, y0), ImVec2(cx + half, y1), inner, outer, outer, inner);
++        dl->AddRectFilled(ImVec2(cx - half, mid), ImVec2(cx + half, y1), IM_COL32(90, 20, 0, A(70)));
++        dl->AddLine(ImVec2(cx - half, y0 + scale), ImVec2(cx + half, y0 + scale), IM_COL32(255, 250, 220, A(110)),
++                    std::max(1.0f, scale));
++        // bordi del riempimento luminosi, con un alone quando e' quasi piena
++        const float glow = f > 0.7f ? (f - 0.7f) / 0.3f * (0.7f + 0.3f * std::sin(static_cast<float>(now) * 9.0f)) : 0.0f;
++        for (float ex : { cx - half, cx + half }) {
++            dl->AddRectFilled(ImVec2(ex - 1.2f * scale, y0 - 1.0f * scale), ImVec2(ex + 1.2f * scale, y1 + 1.0f * scale),
++                              IM_COL32(255, 248, 225, A(230)));
++            if (glow > 0.0f) {
++                dl->AddCircleFilled(ImVec2(ex, cy), 8.0f * scale, IM_COL32(255, 120, 40, A(static_cast<int>(90 * glow))), 20);
++            }
++        }
++    }
++
++    // Punte decorative alle estremita' (piccoli rombi crema con il bordo nero).
++    for (float sx : { x0 - tip - 6.0f * scale, x1 + tip + 6.0f * scale }) {
++        const float r = 4.5f * scale;
++        const ImVec2 q0(sx, cy - r), q1(sx + r, cy), q2(sx, cy + r), q3(sx - r, cy);
++        dl->AddQuadFilled(ImVec2(sx, cy - r - o), ImVec2(sx + r + o, cy), ImVec2(sx, cy + r + o), ImVec2(sx - r - o, cy),
++                          IM_COL32(0, 0, 0, A(235)));
++        dl->AddQuadFilled(q0, q1, q2, q3, WithAlpha(kCream, al));
++    }
++
++    // Gioiello centrale: rombo verticale con il bordo crema; si accende quando la postura e' alta.
++    {
++        const float rw = 9.0f * scale, rh = 13.0f * scale;
++        const ImVec2 g0(cx, cy - rh), g1(cx + rw, cy), g2(cx, cy + rh), g3(cx - rw, cy);
++        dl->AddQuadFilled(ImVec2(cx, cy - rh - o * 1.8f), ImVec2(cx + rw + o * 1.8f, cy), ImVec2(cx, cy + rh + o * 1.8f),
++                          ImVec2(cx - rw - o * 1.8f, cy), IM_COL32(0, 0, 0, A(240)));
++        dl->AddQuadFilled(g0, g1, g2, g3, WithAlpha(kCream, al));
++        const float k = 0.62f;
++        const ImVec2 i0(cx, cy - rh * k), i1(cx + rw * k, cy), i2(cx, cy + rh * k), i3(cx - rw * k, cy);
++        ImU32 gem = IM_COL32(30, 22, 20, A(255));
++        if (broken) {
++            gem = BrokenColor(A(255));
++        } else if (f > 0.5f) {
++            gem = PostureColor(f, A(static_cast<int>(120 + 135 * (f - 0.5f) * 2.0f)));
++        }
++        dl->AddQuadFilled(i0, i1, i2, i3, gem);
++        dl->AddLine(ImVec2(cx - rw * 0.25f, cy - rh * 0.35f), ImVec2(cx, cy - rh * 0.55f), IM_COL32(255, 255, 255, A(120)),
++                    std::max(1.0f, scale));
++    }
++
++    // Postura rotta: lampo bianco-arancio che si allarga dal centro.
++    const double since = now - sPostureHud.brokeAt;
++    if (since >= 0.0 && since < 0.45) {
++        const float t = static_cast<float>(since / 0.45);
++        const float ww = W * (0.5f + 0.7f * t);
++        dl->AddRectFilled(ImVec2(cx - ww * 0.5f, cy - h * (1.0f + 2.0f * t)), ImVec2(cx + ww * 0.5f, cy + h * (1.0f + 2.0f * t)),
++                          IM_COL32(255, 200, 120, A(static_cast<int>(170 * (1.0f - t)))), h);
 +    }
 +}
 +
@@ -1019,8 +1212,42 @@ index 00000000..3e72e387
 +    });
 +}
 +
-+// Anello della stamina accanto a Link (verde, giallo quando e' bassa, rosso lampeggiante se svuotata).
++
++// Stamina nell'HUD: sotto i cuori e sopra la magia. Oro, arancio quando e' bassa, rossa
++// lampeggiante quando e' svuotata; trema se provi a rotolare senza stamina.
++// Stamina: la barra vera e' nell'HUD (DrawStaminaBar); qui il testo "guardia rotta" sopra Link e,
++// con i cuori originali, la barra sotto i cuori del gioco (la magia originale scende un po').
 +float sStaminaAlpha = 0.0f;
++
++void DrawStaminaBar(ImDrawList* dl, float x0, float y, float w, float h, float scale, float alpha) {
++    PlayState* play = gPlayState;
++    if (play == nullptr || alpha < 0.01f) {
++        return;
++    }
++    const double now = ImGui::GetTime();
++    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
++    const float frac = std::clamp(sStamina / 100.0f, 0.0f, 1.0f);
++    // parte chiara che segue con un po' di ritardo quello che hai appena speso
++    sStaminaHudLag = frac >= sStaminaHudLag ? frac : std::max(frac, sStaminaHudLag - dt * 0.6f);
++    if (now - sStaminaDenied < 0.4) {
++        x0 += std::sin(static_cast<float>(now) * 60.0f) * 3.0f * scale;
++    }
++    ImU32 top, bot;
++    float al = alpha;
++    if (sExhausted) {
++        al *= 0.6f + 0.4f * std::sin(static_cast<float>(now) * 12.0f);
++        top = Colorblind() ? IM_COL32(255, 255, 255, 255) : IM_COL32(240, 80, 60, 255);
++        bot = Colorblind() ? IM_COL32(190, 190, 190, 255) : IM_COL32(176, 40, 34, 255);
++    } else if (frac < 0.35f) {
++        top = IM_COL32(255, 160, 60, 255);
++        bot = IM_COL32(214, 104, 26, 255);
++    } else {
++        top = IM_COL32(252, 214, 84, 255);
++        bot = IM_COL32(214, 156, 36, 255);
++    }
++    OotBar(dl, ImVec2(x0, y), ImVec2(x0 + w, y + h), frac, sStaminaHudLag, WithAlpha(top, al / std::max(alpha, 0.01f)),
++           WithAlpha(bot, al / std::max(alpha, 0.01f)), alpha, scale);
++}
 +
 +void DrawStamina(ImDrawList* dl, ImGuiViewport* vp, float scale) {
 +    PlayState* play = gPlayState;
@@ -1032,57 +1259,32 @@ index 00000000..3e72e387
 +    if (player == nullptr) {
 +        return;
 +    }
-+    const double now = ImGui::GetTime();
-+    const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
-+    const bool want = sStamina < 99.5f || sExhausted || now - sStaminaDenied < 0.5;
-+    sStaminaAlpha = want ? std::min(1.0f, sStaminaAlpha + dt * 6.0f) : std::max(0.0f, sStaminaAlpha - dt * 2.0f);
-+
-+    Vec3f head = player->actor.world.pos;
-+    head.y += 50.0f;
-+    ImVec2 p;
-+    if (!WorldToScreen(play, head, vp, &p)) {
++    if (play->gameplayFrames < sGuardBrokenUntil) {
++        Vec3f head = player->actor.world.pos;
++        head.y += 50.0f;
++        ImVec2 p;
++        if (WorldToScreen(play, head, vp, &p)) {
++            const char* txt = HPStr_Language() == HP_LANG_ENGLISH ? "GUARD BROKEN" : "GUARDIA ROTTA";
++            ImFont* font = HudFont();
++            const float fs = kHudBase * 1.3f * std::max(scale / 0.75f, 0.8f);
++            const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt);
++            const ImVec2 tp(p.x - ts.x * 0.5f, p.y - 40.0f * scale - ts.y);
++            dl->AddText(font, fs, ImVec2(tp.x + 2, tp.y + 2), IM_COL32(0, 0, 0, 200), txt);
++            dl->AddText(font, fs, tp, Colorblind() ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 90, 70, 255), txt);
++        }
++    }
++    if (HudHearts()) {
++        return; // la barra la disegna l'HUD moderno
++    }
++    // Cuori originali: stessa posizione del gioco (unita' N64, ancorate al bordo sinistro).
++    if (gSaveContext.gameMode != GAMEMODE_NORMAL || play->interfaceCtx.healthAlpha < 3) {
 +        return;
 +    }
-+    const bool broken = play->gameplayFrames < sGuardBrokenUntil;
-+    if (broken) {
-+        const char* txt = HPStr_Language() == HP_LANG_ENGLISH ? "GUARD BROKEN" : "GUARDIA ROTTA";
-+        ImFont* font = HudFont();
-+        const float fs = kHudBase * 1.3f * std::max(scale / 0.75f, 0.8f);
-+        const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt);
-+        const ImVec2 tp(p.x - ts.x * 0.5f, p.y - 40.0f * scale - ts.y);
-+        dl->AddText(font, fs, ImVec2(tp.x + 2, tp.y + 2), IM_COL32(0, 0, 0, 200), txt);
-+        dl->AddText(font, fs, tp, Colorblind() ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 90, 70, 255), txt);
-+    }
-+    if (sStaminaAlpha < 0.02f) {
-+        return;
-+    }
-+    float shake = 0.0f;
-+    if (now - sStaminaDenied < 0.4) {
-+        shake = std::sin(static_cast<float>(now) * 60.0f) * 3.0f * scale;
-+    }
-+    const ImVec2 c(p.x + 46.0f * scale + shake, p.y - 6.0f * scale);
-+    const float r = 14.0f * scale;
-+    const float th = 5.0f * scale;
-+    const float al = sStaminaAlpha;
-+    const float frac = std::clamp(sStamina / 100.0f, 0.0f, 1.0f);
-+    const float pi = 3.14159265f;
-+    dl->AddCircle(c, r, IM_COL32(0, 0, 0, static_cast<int>(150 * al)), 48, th + 3.0f * scale);
-+    dl->AddCircle(c, r, IM_COL32(255, 255, 255, static_cast<int>(35 * al)), 48, th);
-+    ImU32 col;
-+    if (sExhausted) {
-+        const float blink = 0.55f + 0.45f * std::sin(static_cast<float>(now) * 12.0f);
-+        col = Colorblind() ? IM_COL32(255, 255, 255, static_cast<int>(255 * al * blink))
-+                           : IM_COL32(255, 70, 50, static_cast<int>(255 * al * blink));
-+    } else if (frac < 0.35f) {
-+        col = IM_COL32(255, 205, 60, static_cast<int>(255 * al));
-+    } else {
-+        col = IM_COL32(125, 230, 95, static_cast<int>(255 * al));
-+    }
-+    if (frac > 0.005f) {
-+        const float a0 = -pi * 0.5f;
-+        dl->PathArcTo(c, r, a0, a0 + 2.0f * pi * frac, 48);
-+        dl->PathStroke(col, ImDrawFlags_None, th);
-+    }
++    const float u = vp->Size.y / 240.0f;
++    const bool twoRows = (gSaveContext.healthCapacity - 1) / 16 >= 10;
++    const float n64y = (twoRows ? 42.0f : 34.0f) + 3.0f;
++    DrawStaminaBar(dl, vp->Pos.x + 20.0f * u, vp->Pos.y + n64y * u, 64.0f * u, 6.0f * u, u * 0.5f,
++                   std::clamp(play->interfaceCtx.healthAlpha / 255.0f, 0.0f, 1.0f));
 +}
 +
 +// ---------------------------------------------------------------------------------------------
@@ -1159,6 +1361,46 @@ index 00000000..3e72e387
 +ImU32 WithAlpha(ImU32 c, float a) {
 +    const int base = (c >> IM_COL32_A_SHIFT) & 0xFF;
 +    return (c & ~IM_COL32_A_MASK) | (static_cast<ImU32>(std::clamp(base * a, 0.0f, 255.0f)) << IM_COL32_A_SHIFT);
++}
++
++ImU32 Darker(ImU32 c, float k) {
++    return IM_COL32(static_cast<int>(((c >> IM_COL32_R_SHIFT) & 0xFF) * k), static_cast<int>(((c >> IM_COL32_G_SHIFT) & 0xFF) * k),
++                    static_cast<int>(((c >> IM_COL32_B_SHIFT) & 0xFF) * k), (c >> IM_COL32_A_SHIFT) & 0xFF);
++}
++
++// Barra nello stile dell'HUD di Ocarina (come la barra della magia): bordo nero, cornice color
++// crema, fondo scuro e riempimento piatto in due toni con una riga di luce. Estremi arrotondati.
++// lag = parte gialla del danno appena subito (>= frac).
++void OotBar(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, float lag, ImU32 top, ImU32 bottom, float alpha, float scale,
++            ImU32 rim) {
++    const float h = p1.y - p0.y;
++    const float r = h * 0.5f;
++    const float o = std::max(1.0f, 1.3f * scale);
++    auto A = [&](int v) { return static_cast<int>(v * alpha); };
++    dl->AddRectFilled(ImVec2(p0.x - o + 1.5f * scale, p0.y - o + 2.0f * scale), ImVec2(p1.x + o + 1.5f * scale, p1.y + o + 2.0f * scale),
++                      IM_COL32(0, 0, 0, A(80)), r + o);
++    dl->AddRectFilled(ImVec2(p0.x - o, p0.y - o), ImVec2(p1.x + o, p1.y + o), IM_COL32(0, 0, 0, A(230)), r + o);
++    dl->AddRectFilled(p0, p1, WithAlpha(rim, alpha), r);
++    const float b = std::max(1.5f * scale, h * 0.2f);
++    const ImVec2 i0(p0.x + b, p0.y + b), i1(p1.x - b, p1.y - b);
++    const float ir = std::max(0.0f, r - b);
++    dl->AddRectFilled(i0, i1, IM_COL32(18, 16, 24, A(235)), ir);
++    const float iw = i1.x - i0.x;
++    frac = std::clamp(frac, 0.0f, 1.0f);
++    lag = std::clamp(lag, frac, 1.0f);
++    if (lag > frac + 0.002f) {
++        dl->AddRectFilled(ImVec2(i0.x + iw * frac, i0.y), ImVec2(i0.x + iw * lag, i1.y), IM_COL32(250, 226, 140, A(230)), ir);
++    }
++    if (frac > 0.0f) {
++        const float fx = i0.x + std::max(iw * frac, std::min(iw, ir * 2.0f));
++        const float mid = i0.y + (i1.y - i0.y) * 0.55f;
++        dl->AddRectFilled(i0, ImVec2(fx, i1.y), WithAlpha(bottom, alpha), ir);
++        dl->AddRectFilled(i0, ImVec2(fx, mid), WithAlpha(top, alpha), ir, ImDrawFlags_RoundCornersTop);
++        if (i1.y - i0.y > 3.0f * scale && fx - i0.x > ir * 2.0f) {
++            dl->AddLine(ImVec2(i0.x + ir, i0.y + scale), ImVec2(fx - ir, i0.y + scale), IM_COL32(255, 255, 255, A(95)),
++                        std::max(1.0f, scale));
++        }
++    }
 +}
 +
 +// Contorno del cuore (curva classica), centrato in c, raggio circa s.
@@ -1272,19 +1514,10 @@ index 00000000..3e72e387
 +}
 +
 +void Capsule(ImDrawList* dl, ImVec2 p0, ImVec2 p1, float frac, ImU32 col, float alpha, float scale) {
-+    const float r = (p1.y - p0.y) * 0.5f;
-+    dl->AddRectFilled(ImVec2(p0.x + 2 * scale, p0.y + 2 * scale), ImVec2(p1.x + 2 * scale, p1.y + 2 * scale),
-+                      IM_COL32(0, 0, 0, static_cast<int>(100 * alpha)), r);
-+    dl->AddRectFilled(p0, p1, WithAlpha(kCream, alpha), r);
-+    const float b = 2.5f * scale;
-+    dl->AddRectFilled(ImVec2(p0.x + b, p0.y + b), ImVec2(p1.x - b, p1.y - b), IM_COL32(24, 26, 34, static_cast<int>(210 * alpha)),
-+                      r - b);
-+    if (frac > 0.0f) {
-+        const float w = (p1.x - p0.x - 2 * b) * frac;
-+        dl->AddRectFilled(ImVec2(p0.x + b, p0.y + b), ImVec2(p0.x + b + std::max(w, (r - b) * 2.0f), p1.y - b),
-+                          WithAlpha(col, alpha), r - b);
-+    }
++    OotBar(dl, p0, p1, frac, frac, col, Darker(col, 0.74f), alpha, scale);
 +}
++
++
 +
 +void DrawMagic(ImDrawList* dl, ImGuiViewport* vp, float scale, float alpha, float y) {
 +    if (!gSaveContext.isMagicAcquired || gSaveContext.magicCapacity <= 0) {
@@ -1616,6 +1849,10 @@ index 00000000..3e72e387
 +        DrawHearts(dl, vp, scale, ha);
 +    }
 +    y = HudHearts() ? HeartsBottom(vp, scale) + 8.0f * scale : vp->Pos.y + 80.0f * scale;
++    if (HudHearts() && StaminaOn() && play->pauseCtx.state == 0) {
++        DrawStaminaBar(dl, vp->Pos.x + 30.0f * scale, y, 120.0f * scale, 9.0f * scale, scale, std::max(ha, 0.0f));
++        y += 9.0f * scale + 9.0f * scale;
++    }
 +    if (HudMagic() && ma > 0.01f) {
 +        DrawMagic(dl, vp, scale, ma, y);
 +    }
@@ -1754,6 +1991,7 @@ index 00000000..3e72e387
 +                    DrawLowHealthVignette(dl, vp, std::clamp(play->interfaceCtx.healthAlpha / 255.0f, 0.0f, 1.0f));
 +                }
 +                DrawEnemyBars(dl, vp, sc);
++                DrawPostureBar(dl, vp, sc);
 +                DrawStamina(dl, vp, sc);
 +                DrawPerilous(dl, vp, sc);
 +                if (CVarGetInteger(HPC("HPMap.ShowLink"), 0)) {
@@ -1786,7 +2024,7 @@ index 00000000..3e72e387
 +            return;
 +        }
 +        const float w = vp->Size.x * 0.62f;
-+        const float h = 9.0f * scale;
++        const float h = 11.0f * scale;
 +        const float x0 = vp->Pos.x + (vp->Size.x - w) * 0.5f;
 +        const float y0 = vp->Pos.y + vp->Size.y - 54.0f * scale - h;
 +        const float frac = std::clamp(static_cast<float>(sBoss.health) / sBoss.maxHealth, 0.0f, 1.0f);
@@ -1800,45 +2038,19 @@ index 00000000..3e72e387
 +        const float pad = 2.0f * scale;
 +        const ImVec2 o0(x0 - pad, y0 - pad), o1(x0 + w + pad, y0 + h + pad);
 +
-+        // ombra morbida + fondo
-+        dl->AddRectFilled(ImVec2(o0.x - 4 * scale, o0.y - 3 * scale), ImVec2(o1.x + 4 * scale, o1.y + 4 * scale),
-+                          IM_COL32(0, 0, 0, A(70)), 4.0f * scale);
-+        dl->AddRectFilled(o0, o1, IM_COL32(16, 12, 10, A(225)));
-+        // danno recente (giallo) e vita
-+        if (lag > frac) {
-+            dl->AddRectFilled(ImVec2(x0 + w * frac, y0), ImVec2(x0 + w * lag, y0 + h), IM_COL32(236, 196, 92, A(240)));
-+        }
-+        if (frac > 0.0f) {
-+            const bool cb = Colorblind();
-+            const ImU32 t = cb ? IM_COL32(90, 160, 240, a) : IM_COL32(196, 38, 32, a);
-+            const ImU32 d = cb ? IM_COL32(25, 70, 150, a) : IM_COL32(110, 10, 14, a);
-+            dl->AddRectFilledMultiColor(ImVec2(x0, y0), ImVec2(x0 + w * frac, y0 + h), t, t, d, d);
-+            dl->AddLine(ImVec2(x0, y0 + 1.0f), ImVec2(x0 + w * frac, y0 + 1.0f), IM_COL32(255, 200, 180, A(60)), 1.0f);
-+        }
-+        // cornice sottile color bronzo con terminali a rombo
-+        const ImU32 rim = IM_COL32(176, 150, 108, A(230));
-+        dl->AddRect(o0, o1, rim, 0.0f, 0, 1.0f);
-+        const float r = 4.0f * scale, my = y0 + h * 0.5f;
-+        for (float sx : { o0.x - r * 0.6f, o1.x + r * 0.6f }) {
++        // Stile HUD di Ocarina: bordo nero, cornice crema, riempimento piatto in due toni.
++        const bool cb = Colorblind();
++        const ImU32 t = cb ? IM_COL32(100, 170, 250, 255) : IM_COL32(222, 56, 50, 255);
++        const ImU32 d = cb ? IM_COL32(36, 96, 190, 255) : IM_COL32(150, 22, 30, 255);
++        OotBar(dl, o0, o1, frac, lag, t, d, fade, scale);
++        // terminali a rombo
++        const float r = 5.0f * scale, my = (o0.y + o1.y) * 0.5f;
++        const float ob = std::max(1.0f, 1.3f * scale);
++        for (float sx : { o0.x - r * 0.9f, o1.x + r * 0.9f }) {
++            dl->AddQuadFilled(ImVec2(sx, my - r - ob), ImVec2(sx + r + ob, my), ImVec2(sx, my + r + ob), ImVec2(sx - r - ob, my),
++                              IM_COL32(0, 0, 0, A(235)));
 +            dl->AddQuadFilled(ImVec2(sx, my - r), ImVec2(sx + r, my), ImVec2(sx, my + r), ImVec2(sx - r, my),
-+                              IM_COL32(16, 12, 10, A(230)));
-+            dl->AddQuad(ImVec2(sx, my - r), ImVec2(sx + r, my), ImVec2(sx, my + r), ImVec2(sx - r, my), rim, 1.0f);
-+        }
-+
-+        if (PostureOn()) {
-+            auto it = sPosture.find(sBoss.actor);
-+            if (it != sPosture.end()) {
-+                const bool broken = gPlayState != nullptr && PostureBroken(gPlayState, sBoss.actor);
-+                const float pf = broken ? 1.0f : std::clamp(it->second.value / 100.0f, 0.0f, 1.0f);
-+                const float py = o1.y + 5.0f * scale;
-+                const float ph = 3.0f * scale;
-+                const float pw = w * 0.5f;
-+                const float pcx = x0 + w * 0.5f;
-+                dl->AddRectFilled(ImVec2(pcx - pw * 0.5f - 1, py - 1), ImVec2(pcx + pw * 0.5f + 1, py + ph + 1),
-+                                  IM_COL32(10, 10, 10, A(200)));
-+                dl->AddRectFilled(ImVec2(pcx - pw * 0.5f * pf, py), ImVec2(pcx + pw * 0.5f * pf, py + ph),
-+                                  broken ? BrokenColor(a) : IM_COL32(235, 190, 60, a));
-+            }
++                              WithAlpha(kCream, fade));
 +        }
 +        if (!sBoss.mini && sBoss.introFrames < 60 && sBoss.name != nullptr) {
 +            // Barre da cinema all'inizio dello scontro.
@@ -2066,6 +2278,10 @@ index 00000000..3e72e387
 +    return 1;
 +}
 +
++extern "C" s32 HPCombat_VanillaStaminaGap(void) {
++    return (StaminaOn() && !HudHearts()) ? 10 : 0;
++}
++
 +extern "C" s32 HPCombat_ModernEnemyBars(void) {
 +    return EnemyBarsOn() ? 1 : 0;
 +}
@@ -2158,10 +2374,10 @@ index 00000000..3e72e387
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..c507fbd1
+index 00000000..f458831d
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,56 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -2196,6 +2412,8 @@ index 00000000..c507fbd1
 +s32 HPCombat_TryLockRoll(PlayState* play, Player* player);
 +// 1 se le barre vita moderne dei nemici sono attive (la barra originale di SoH viene nascosta).
 +s32 HPCombat_ModernEnemyBars(void);
++// Spazio (unita' N64) di cui scende la barra della magia originale per far posto alla stamina.
++s32 HPCombat_VanillaStaminaGap(void);
 +// Minimappa: posizione di Link e dell'ingresso (coordinate dell'HUD N64, origine al centro, y in alto).
 +s32 HPMap_ModernMarker(void);
 +void HPMap_ReportLink(PlayState* play, f32 x, f32 y, s16 yaw, s16 mapWidth, s32 mirrored);
@@ -2453,7 +2671,7 @@ index 00000000..978e53a1
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..5730ea28
+index 00000000..ade42c6d
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 @@ -0,0 +1,138 @@
@@ -2481,7 +2699,7 @@ index 00000000..5730ea28
 +    CVAR_ENHANCEMENT("HPPosture.Enabled"), CVAR_ENHANCEMENT("HPNaviInfo.Enabled"),
 +    CVAR_ENHANCEMENT("HPBossBar.Enabled"), CVAR_ENHANCEMENT("HPReticle.Enabled"), CVAR_ENHANCEMENT("HPMap.ShowLink"), CVAR_ENHANCEMENT("HPHitStop.Enabled"),
 +    CVAR_ENHANCEMENT("HPStamina.Enabled"), CVAR_ENHANCEMENT("HPLockRoll.Enabled"), CVAR_ENHANCEMENT("HPEnemyBars.Enabled"),
-+    CVAR_ENHANCEMENT("HPEnemyAI.Enabled"),
++    CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), CVAR_ENHANCEMENT("HPFx.ModernImpacts"),
 +};
 +constexpr int kToggleCount = sizeof(kToggles) / sizeof(kToggles[0]);
 +constexpr const char* kSuspended = CVAR_ENHANCEMENT("HPExtra.Suspended");
@@ -2547,7 +2765,7 @@ index 00000000..5730ea28
 +    { CVAR_ENHANCEMENT("Autosave"), 1 },             { CVAR_ENHANCEMENT("AutosaveNotification"), 1 },
 +    // Aggiunti dopo (in fondo per non spostare i valori salvati):
 +    { CVAR_ENHANCEMENT("HPStamina.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPLockRoll.Enabled"), 1 },
-+    { CVAR_ENHANCEMENT("HPEnemyBars.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPEnemyBars.Enabled"), 1 },  { CVAR_ENHANCEMENT("HPFx.ModernImpacts"), 1 },
 +};
 +constexpr int kModernCount = sizeof(kModern) / sizeof(kModern[0]);
 +constexpr const char* kModernActive = CVAR_ENHANCEMENT("HPModern.Active");
@@ -2618,10 +2836,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..97d7b715
+index 00000000..54d77602
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1100 @@
+@@ -0,0 +1,1265 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -2637,7 +2855,7 @@ index 00000000..97d7b715
 +#include <string.h>
 +
 +#define HPFX_TEX_DIM 32
-+#define HPFX_MAX_PARTICLES 192
++#define HPFX_MAX_PARTICLES 320
 +
 +typedef enum {
 +    HPFX_TEX_GLOW,
@@ -2646,6 +2864,8 @@ index 00000000..97d7b715
 +    HPFX_TEX_DUST,
 +    HPFX_TEX_LEAF,
 +    HPFX_TEX_TRAIL,
++    HPFX_TEX_STAR,
++    HPFX_TEX_SLASH,
 +    HPFX_TEX_MAX,
 +} HPFxTexture;
 +
@@ -2784,9 +3004,29 @@ index 00000000..97d7b715
 +    *i = expf(-(t / 0.18f) * (t / 0.18f));
 +}
 +
++// Four-point flare: a bright core with thin rays (the "impact star" of modern action games).
++static void HPFx_TexelStar(f32 x, f32 y, f32* i, f32* a) {
++    f32 d = sqrtf(x * x + y * y);
++    f32 rays = expf(-fabsf(x) * 14.0f) * HPFx_Clamp01(1.0f - fabsf(y)) +
++               expf(-fabsf(y) * 14.0f) * HPFx_Clamp01(1.0f - fabsf(x));
++    f32 core = powf(HPFx_Clamp01(1.0f - d * 2.2f), 1.5f);
++    *a = HPFx_Clamp01(rays * 0.9f + core + 0.25f * powf(HPFx_Clamp01(1.0f - d), 3.0f));
++    *i = HPFx_Clamp01(core * 1.4f + rays * 0.5f);
++}
++
++// Slash streak: long, thin, sharp at both ends, white in the middle.
++static void HPFx_TexelSlash(f32 x, f32 y, f32* i, f32* a) {
++    f32 len = HPFx_Clamp01(1.0f - x * x);
++    f32 width = 0.22f * len + 0.01f;
++    f32 across = HPFx_Clamp01(1.0f - fabsf(y) / width);
++    *a = powf(across, 0.8f) * len;
++    *i = powf(across, 2.0f) * len;
++}
++
 +static void HPFx_GenerateTextures(void) {
 +    static void (*const sGenerators[HPFX_TEX_MAX])(f32, f32, f32*, f32*) = {
-+        HPFx_TexelGlow, HPFx_TexelSpark, HPFx_TexelRing, HPFx_TexelDust, HPFx_TexelLeaf, HPFx_TexelTrail,
++        HPFx_TexelGlow, HPFx_TexelSpark, HPFx_TexelRing,  HPFx_TexelDust,
++        HPFx_TexelLeaf, HPFx_TexelTrail, HPFx_TexelStar, HPFx_TexelSlash,
 +    };
 +    s32 t;
 +    s32 px;
@@ -3163,6 +3403,149 @@ index 00000000..97d7b715
 +
 +// ---------------------------------------------------------------------------------------------
 +// Sword trail
++
++// ---------------------------------------------------------------------------------------------
++// Modern impacts: replace the low-resolution hit mark and the enemy death flame (they look blocky
++// once the game is upscaled) with soft procedural particles. Off unless "Modern Hit Effects" is on.
++
++s32 HPFx_ModernImpacts(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPFx.ModernImpacts"), 0) != 0;
++}
++
++static Color_RGBA8 HPFx_Rgba(u8 r, u8 g, u8 b, u8 a) {
++    Color_RGBA8 c = { r, g, b, a };
++    return c;
++}
++
++void HPFx_SpawnModernHitMark(PlayState* play, s32 type, s16 scale, Vec3f* pos) {
++    HPFxParticle* p;
++    Color_RGBA8 core;
++    Color_RGBA8 edge;
++    f32 s;
++    s32 sparks;
++    s32 i;
++
++    if ((play == NULL) || (pos == NULL)) {
++        return;
++    }
++    s = CLAMP(scale / 300.0f, 0.4f, 2.5f);
++
++    if (type == 1) { // dust: a soft puff instead of the brown sprite
++        for (i = 0; i < 3; i++) {
++            p = HPFx_Spawn(pos, HPFX_TEX_DUST, 14 + (s16)(Rand_ZeroOne() * 6.0f), 10.0f * s, 30.0f * s,
++                           HPFx_Rgba(205, 190, 165, 170), HPFx_Rgba(110, 95, 75, 0));
++            HPFx_RandomDir(&p->vel, 0.8f, 2.0f, 0.3f);
++            p->drag = 0.9f;
++            p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++            p->rotVel = (s16)Rand_CenteredFloat(0x300);
++            p->flags |= HPFX_FLAG_FADE_IN;
++        }
++        return;
++    }
++
++    switch (type) {
++        case 2: // flesh hit
++            core = HPFx_Rgba(255, 244, 225, 255);
++            edge = HPFx_Rgba(255, 70, 35, 0);
++            sparks = 9;
++            break;
++        case 3: // metal / armor
++            core = HPFx_Rgba(255, 255, 240, 255);
++            edge = HPFx_Rgba(255, 190, 70, 0);
++            sparks = 14;
++            break;
++        default: // generic white hit
++            core = HPFx_Rgba(255, 255, 250, 255);
++            edge = HPFx_Rgba(255, 205, 120, 0);
++            sparks = 6;
++            break;
++    }
++
++    // Short flash, impact star and one slash streak at a random angle.
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 4, 16.0f * s, 46.0f * s, HPFx_Alpha(core, 210), edge);
++    p = HPFx_Spawn(pos, HPFX_TEX_STAR, 5, 46.0f * s, 20.0f * s, core, edge);
++    p->rot = (s16)(Rand_ZeroOne() * 0x4000 - 0x2000);
++    if (type != 3) {
++        p = HPFx_Spawn(pos, HPFX_TEX_SLASH, 4, 62.0f * s, 74.0f * s, HPFx_Alpha(core, 235), edge);
++        p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++    }
++
++    // Sparks: fast, stretched along their path, falling a little.
++    for (i = 0; i < sparks; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_SPARK, 6 + (s16)(Rand_ZeroOne() * 6.0f), 3.2f * s, 1.2f * s, core, edge);
++        HPFx_RandomDir(&p->vel, 5.0f * s, (type == 3 ? 13.0f : 10.0f) * s, 0.2f);
++        p->gravity = (type == 3) ? 0.8f : 0.5f;
++        p->drag = 0.86f;
++        p->flags |= HPFX_FLAG_STRETCH;
++    }
++
++    // A few small embers that linger (red on flesh hits).
++    if (type == 2) {
++        for (i = 0; i < 3; i++) {
++            p = HPFx_Spawn(pos, HPFX_TEX_GLOW, 10 + (s16)(Rand_ZeroOne() * 6.0f), 5.0f * s, 2.0f * s,
++                           HPFx_Rgba(255, 150, 110, 230), HPFx_Rgba(220, 30, 20, 0));
++            HPFx_RandomDir(&p->vel, 1.5f, 3.5f, 0.3f);
++            p->gravity = 0.25f;
++            p->drag = 0.9f;
++        }
++    }
++}
++
++void HPFx_SpawnModernDeath(PlayState* play, Vec3f* pos, Vec3f* velocity, s16 scale, u8 primR, u8 primG, u8 primB,
++                           u8 envR, u8 envG, u8 envB, s16 playSound) {
++    HPFxParticle* p;
++    Color_RGBA8 edge;
++    Color_RGBA8 smoke;
++    f32 s;
++    s32 i;
++
++    if ((play == NULL) || (pos == NULL)) {
++        return;
++    }
++    s = CLAMP(scale / 100.0f, 0.2f, 3.0f);
++    edge = HPFx_Rgba(envR, envG, envB, 0);
++    smoke = HPFx_Rgba((u8)(40 + envR * 0.25f), (u8)(40 + envG * 0.25f), (u8)(48 + envB * 0.25f), 150);
++
++    // Bright colored burst (the color the game asked for, usually blue or red), then dark smoke
++    // and rising embers.
++    p = HPFx_Spawn(pos, HPFX_TEX_GLOW, 7, 18.0f * s, 55.0f * s, HPFx_Rgba(primR, primG, primB, 170), edge);
++    if (velocity != NULL) {
++        p->vel = *velocity;
++    }
++    for (i = 0; i < 2; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_DUST, 20 + (s16)(Rand_ZeroOne() * 10.0f), 18.0f * s, 46.0f * s, smoke,
++                       HPFx_Rgba(10, 10, 14, 0));
++        HPFx_RandomDir(&p->vel, 0.4f * s, 1.4f * s, 0.2f);
++        p->vel.y = 0.8f + Rand_ZeroOne() * 1.0f;
++        if (velocity != NULL) {
++            p->vel.x += velocity->x;
++            p->vel.y += velocity->y;
++            p->vel.z += velocity->z;
++        }
++        p->drag = 0.94f;
++        p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++        p->rotVel = (s16)Rand_CenteredFloat(0x300);
++        p->flags |= HPFX_FLAG_FADE_IN;
++    }
++    for (i = 0; i < 2; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_SPARK, 14 + (s16)(Rand_ZeroOne() * 10.0f), 2.6f * MAX(s, 0.6f), 1.0f,
++                       HPFx_Rgba(255, 245, 230, 255), edge);
++        HPFx_RandomDir(&p->vel, 1.0f, 3.0f, 0.4f);
++        p->vel.y = 1.5f + Rand_ZeroOne() * 2.5f;
++        p->gravity = -0.05f;
++        p->drag = 0.95f;
++        p->flags |= HPFX_FLAG_STRETCH | HPFX_FLAG_WANDER;
++    }
++
++    if (playSound) {
++        Vec3f proj;
++        f32 w;
++
++        SkinMatrix_Vec3fMtxFMultXYZW(&play->viewProjectionMtxF, pos, &proj, &w);
++        Audio_PlaySfxGeneral(NA_SE_EN_EXTINCT, &proj, 4, &gSfxDefaultFreqAndVolScale, &gSfxDefaultFreqAndVolScale,
++                             &gSfxDefaultReverb);
++    }
++}
 +
 +void HPFx_SetupSwordTrail(GraphicsContext* gfxCtx) {
 +    const HPFxPalette* pal = HPFx_Palette();
@@ -3724,10 +4107,10 @@ index 00000000..97d7b715
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..7b6b4841
+index 00000000..8efd486b
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,60 @@
 +#ifndef HARKINIANPAD_HPFX_H
 +#define HARKINIANPAD_HPFX_H
 +
@@ -3768,6 +4151,12 @@ index 00000000..7b6b4841
 +void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, Vec3f* hitPos);
 +s32 HPFx_IsChargedSpinActive(void);
 +void HPFx_ImpactShake(PlayState* play, s32 y, s32 countdown);
++
++// Modern hit marks and enemy death bursts (replace the vanilla sprites when "Modern Hit Effects" is on).
++s32 HPFx_ModernImpacts(void);
++void HPFx_SpawnModernHitMark(PlayState* play, s32 type, s16 scale, Vec3f* pos);
++void HPFx_SpawnModernDeath(PlayState* play, Vec3f* pos, Vec3f* velocity, s16 scale, u8 primR, u8 primG, u8 primB,
++                           u8 envR, u8 envG, u8 envB, s16 playSound);
 +
 +// Epona: more carrots and a longer sprint ("Epona Boost" settings). Return vanilla values when off.
 +s32 HPFx_EponaMaxBoosts(void);
@@ -4085,10 +4474,10 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..29b1e830
+index 00000000..2c27b82c
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,250 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -4143,7 +4532,7 @@ index 00000000..29b1e830
 +        { "Tougher Enemies: %.2fx", { "Nemici più resistenti: %.2fx", "Moltiplicatore della vita dei nemici (vale per i nemici che compaiono dopo il cambio)." } },
 +        { "Shorter Invincibility After Hit", { "Meno invincibilità dopo un colpo", "Dopo un colpo subito sei invincibile per meno tempo." } },
 +        { "Invincibility After Hit: %d frames", { "Invincibilità dopo un colpo: %d frame", "1 frame = 1/20 di secondo. Il gioco originale ne dà 20." } },
-+        { "Posture System (Sekiro-style)", { "Sistema di postura (stile Sekiro)", "Nemici e boss hanno una barra di postura. Parate perfette e colpi di spada\nla riempiono. Quando è piena il nemico resta stordito e il tuo colpo successivo\nè un Colpo mortale con grosso danno extra. Funziona meglio con la Parata perfetta.\nLa barra del boss mostra anche la postura." } },
++        { "Posture System (Sekiro-style)", { "Sistema di postura (stile Sekiro)", "Nemici e boss hanno una barra di postura. Parate perfette e colpi di spada\nla riempiono. Quando è piena il nemico resta stordito e il tuo colpo successivo\nè un Colpo mortale con grosso danno extra. Funziona meglio con la Parata perfetta.\nBarra della postura stile Sekiro in basso allo schermo: mostra la postura\ndel nemico agganciato (o del boss)." } },
 +        { "Posture Gain From Parry: %.2fx", { "Postura per parata: %.2fx", "Più alto = servono meno parate per rompere la postura." } },
 +        { "Stun Time: %d seconds", { "Durata stordimento: %d secondi", nullptr } },
 +        { "Deathblow Damage: %d", { "Danno colpo mortale: %d", "Danno extra del primo colpo mentre il nemico è stordito." } },
@@ -4174,7 +4563,7 @@ index 00000000..29b1e830
 +        { "Bloom Intensity: %.2f", { "Intensità del bagliore: %.2f", nullptr } },
 +        { "Bloom Threshold: %.2f", { "Soglia del bagliore: %.2f", "Più basso = più cose brillano." } },
 +        { "Show Link on Minimap", { "Link sulla minimappa", "Mostra in tempo reale dove si trova Link sulla minimappa, anche nei dungeon\nsenza bussola (forzieri e boss restano nascosti).\nIl triangolo diventa un indicatore moderno con il cono di visuale,\npiù piccolo sulle mappe piccole." } },
-+        { "Stamina (Blocking and Rolls)", { "Stamina (parate e capriole)", "Parare non è più gratis: ogni colpo parato e ogni capriola con l'aggancio\nconsumano stamina (anello accanto a Link). I nemici grossi e gli attacchi pesanti ne tolgono\nmolta di più. La parata perfetta ne restituisce un po'.\nCon troppa poca stamina la guardia SI ROMPE: Link finisce a terra, lo scudo resta giù\nper 2,5 secondi e la stamina resta vuota per un attimo.\nSi ricarica da sola (più piano con lo scudo alzato)." } },
++        { "Stamina (Blocking and Rolls)", { "Stamina (parate e capriole)", "Parare non è più gratis: ogni colpo parato e ogni capriola con l'aggancio\nconsumano stamina (barra dorata sotto i cuori). I nemici grossi e gli attacchi pesanti ne tolgono\nmolta di più. La parata perfetta ne restituisce un po'.\nCon troppa poca stamina la guardia SI ROMPE: Link finisce a terra, lo scudo resta giù\nper 2,5 secondi e la stamina resta vuota per un attimo.\nSi ricarica da sola (più piano con lo scudo alzato)." } },
 +        { "Stamina Drain", { "Consumo di stamina", "Quanta stamina costano parate e capriole." } },
 +        { "Light", { "Leggero", nullptr } },
 +        { "Normal", { "Normale", nullptr } },
@@ -4182,8 +4571,59 @@ index 00000000..29b1e830
 +        { "Roll While Locked On", { "Capriola con l'aggancio", "Con l'aggancio attivo, A + sinistra/destra/indietro fa una capriola in quella direzione\n(al posto del salto laterale e del salto all'indietro), con l'invincibilità della capriola.\nMeglio insieme a \"Invincibilità nella capriola\"." } },
 +        { "Section: Enemies", { "Sezione: Nemici", nullptr } },
 +        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Ganon)\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
-+        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita sottili sopra i nemici, con una parte gialla che mostra\nil danno appena fatto. Visibili per il bersaglio agganciato e per i nemici\ncolpiti negli ultimi secondi. Sostituiscono la barra di SoH." } },
++        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita con il nome sopra i nemici, nello stile dell'HUD del gioco,\ncon una parte gialla che mostra il danno appena fatto. Visibili per il bersaglio\nagganciato e per i nemici colpiti negli ultimi secondi. Sostituiscono la barra di SoH." } },
 +        { "Mini-Boss Bars", { "Barra anche per i mini-boss", "Anche Link Oscuro, Nocca di Ferro, Mano Morta e Grande Octorok hanno la barra in basso." } },
++        { "Stalfos", { "Stalfos", nullptr } },
++        { "Lizalfos", { "Lizalfos", nullptr } },
++        { "Dinolfos", { "Dinolfos", nullptr } },
++        { "White Wolfos", { "Wolfos bianco", nullptr } },
++        { "Wolfos", { "Wolfos", nullptr } },
++        { "Moblin", { "Moblin", nullptr } },
++        { "Octorok", { "Octorok", nullptr } },
++        { "Deku Baba", { "Deku Baba", nullptr } },
++        { "Withered Deku Baba", { "Deku Baba appassita", nullptr } },
++        { "Blue Tektite", { "Tektite blu", nullptr } },
++        { "Red Tektite", { "Tektite rosso", nullptr } },
++        { "Keese", { "Keese", nullptr } },
++        { "Skulltula", { "Skulltula", nullptr } },
++        { "Skullwalltula", { "Skulltula da muro", nullptr } },
++        { "Gold Skulltula", { "Skulltula d'oro", nullptr } },
++        { "ReDead", { "ReDead", nullptr } },
++        { "Gibdo", { "Gibdo", nullptr } },
++        { "Like Like", { "Like Like", nullptr } },
++        { "Beamos", { "Beamos", nullptr } },
++        { "Armos", { "Armos", nullptr } },
++        { "Dodongo", { "Dodongo", nullptr } },
++        { "Baby Dodongo", { "Dodongo piccolo", nullptr } },
++        { "Leever", { "Leever", nullptr } },
++        { "Peahat", { "Peahat", nullptr } },
++        { "Poe", { "Spettro", nullptr } },
++        { "Poe Sister", { "Sorella Spettro", nullptr } },
++        { "Gerudo Thief", { "Ladra Gerudo", nullptr } },
++        { "Floormaster", { "Mano del pavimento", nullptr } },
++        { "Wallmaster", { "Mano del soffitto", nullptr } },
++        { "Freezard", { "Freezard", nullptr } },
++        { "Stinger", { "Stinger", nullptr } },
++        { "Shell Blade", { "Conchiglia lama", nullptr } },
++        { "Tailpasaran", { "Tailpasaran", nullptr } },
++        { "Torch Slug", { "Lumaca di fuoco", nullptr } },
++        { "Biri", { "Biri", nullptr } },
++        { "Bari", { "Bari", nullptr } },
++        { "Anubis", { "Anubis", nullptr } },
++        { "Guay", { "Guay", nullptr } },
++        { "Bubble", { "Bubble", nullptr } },
++        { "Shabom", { "Shabom", nullptr } },
++        { "Mad Scrub", { "Deku furioso", nullptr } },
++        { "Deku Scrub", { "Deku", nullptr } },
++        { "Stalchild", { "Stalchild", nullptr } },
++        { "Spike", { "Riccio di ferro", nullptr } },
++        { "Flare Dancer", { "Danzatore di fuoco", nullptr } },
++        { "Gohma Larva", { "Larva di Gohma", nullptr } },
++        { "Parasitic Tentacle", { "Tentacolo parassita", nullptr } },
++        { "Skull Kid", { "Skull Kid", nullptr } },
++        { "Flying Floor Tile", { "Mattonella volante", nullptr } },
++        { "Flying Pot", { "Vaso volante", nullptr } },
++        { "Modern Hit Effects", { "Effetti dei colpi moderni", "Sostituisce lo sprite a bassa risoluzione dei colpi (la stella rossa quando colpisci\nun nemico) e la fiamma della morte dei nemici con effetti lisci: lampo, stella\nd'impatto, scia del fendente e scintille; un'esplosione colorata con fumo e braci\nquando un nemico muore. Restano nitidi a qualsiasi risoluzione." } },
 +        { "King Dodongo", { "Re Dodongo", nullptr } },
 +        { "Dark Link", { "Link Oscuro", nullptr } },
 +        { "Iron Knuckle", { "Nocca di Ferro", nullptr } },
@@ -4585,10 +5025,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..77274928
+index 00000000..e73503e2
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,594 @@
+@@ -0,0 +1,602 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -4800,7 +5240,7 @@ index 00000000..77274928
 +    AddWidget(path, "Stamina (Blocking and Rolls)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPStamina.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Blocking is no longer free: every blocked hit and every lock-on roll\n"
-+                                           "uses stamina (ring next to Link). Big enemies and heavy attacks drain\n"
++                                           "uses stamina (gold bar under the hearts). Big enemies and heavy attacks drain\n"
 +                                           "much more. A perfect parry gives some back.\n"
 +                                           "With too little stamina the guard BREAKS: Link is knocked to the ground,\n"
 +                                           "the shield stays down for 2.5 seconds and stamina stays empty for a moment.\n"
@@ -4859,6 +5299,12 @@ index 00000000..77274928
 +                                           "sparks and a flash when hits land, flash, shock wave, sparks and smoke on\n"
 +                                           "bomb explosions, brighter Navi with a soft glowing trail, dust when\n"
 +                                           "sprinting and jumping. Texture packs are not affected."));
++    AddWidget(path, "Modern Hit Effects", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPFx.ModernImpacts"))
++        .Options(CheckboxOptions().Tooltip("Replaces the low-resolution hit sprite (the red star when you hit an\n"
++                                           "enemy) and the enemy death flame with smooth effects: flash, impact\n"
++                                           "star, slash streak and sparks; a colored burst with smoke and embers\n"
++                                           "when an enemy dies. They stay sharp at any resolution."));
 +    AddWidget(path, "Terrain Effects", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPTerrain.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Footsteps, landings and splashes react to the ground:\n"
@@ -4964,7 +5410,8 @@ index 00000000..77274928
 +        .Options(CheckboxOptions().Tooltip("Enemies and bosses have a posture bar. Perfect parries and sword hits\n"
 +                                           "fill it. When it is full the enemy is stunned and your next hit is a\n"
 +                                           "Deathblow with big bonus damage. Works best with Perfect Parry.\n"
-+                                           "The boss bar shows the posture too."));
++                                           "Sekiro-style posture bar at the bottom of the screen: it shows the\n"
++                                           "posture of the locked-on enemy (or of the boss)."));
 +    AddWidget(path, "Posture Gain From Parry: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPPosture.ParryGain"))
@@ -5049,9 +5496,10 @@ index 00000000..77274928
 +    AddWidget(path, "Section: Enemies", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Modern Enemy Health Bars", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPEnemyBars.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Thin health bars above enemies, with a yellow part that shows the\n"
-+                                           "damage you just did. Shown for the locked-on target and for\n"
-+                                           "enemies you hit in the last few seconds. Replaces SoH's bar."));
++        .Options(CheckboxOptions().Tooltip("Health bars with the enemy's name above enemies, in the style of the\n"
++                                           "game's HUD, with a yellow part that shows the damage you just did.\n"
++                                           "Shown for the locked-on target and for enemies you hit in the last\n"
++                                           "few seconds. Replaces SoH's bar."));
 +    path = { "Extra", "Graphics", SECTION_COLUMN_2 };
 +    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Native Retina Resolution", WIDGET_CVAR_CHECKBOX)
@@ -5544,6 +5992,44 @@ index ee3882f8..7a9c77c8 100644
  }
  
  /**
+diff --git a/soh/src/code/z_effect_soft_sprite_old_init.c b/soh/src/code/z_effect_soft_sprite_old_init.c
+index abe9e678..5bbf59e5 100644
+--- a/soh/src/code/z_effect_soft_sprite_old_init.c
++++ b/soh/src/code/z_effect_soft_sprite_old_init.c
+@@ -35,6 +35,7 @@
+ #include "overlays/effects/ovl_Effect_Ss_Dead_Ds/z_eff_ss_dead_ds.h"
+ #include "overlays/effects/ovl_Effect_Ss_Dead_Sound/z_eff_ss_dead_sound.h"
+ #include "overlays/effects/ovl_Effect_Ss_Ice_Smoke/z_eff_ss_ice_smoke.h"
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
+ 
+ static Vec3f sZeroVec = { 0.0f, 0.0f, 0.0f };
+ 
+@@ -708,6 +709,12 @@ void EffectSsStone1_Spawn(PlayState* play, Vec3f* pos, s32 arg2) {
+ void EffectSsHitMark_Spawn(PlayState* play, s32 type, s16 scale, Vec3f* pos) {
+     EffectSsHitMarkInitParams initParams;
+ 
++    // HarkinianPad: modern hit effect instead of the low-resolution sprite.
++    if (HPFx_ModernImpacts()) {
++        HPFx_SpawnModernHitMark(play, type, scale, pos);
++        return;
++    }
++
+     initParams.type = type;
+     initParams.scale = scale;
+     Math_Vec3f_Copy(&initParams.pos, pos);
+@@ -1054,6 +1061,12 @@ void EffectSsDeadDb_Spawn(PlayState* play, Vec3f* pos, Vec3f* velocity, Vec3f* a
+                           s32 arg14, s16 playSound) {
+     EffectSsDeadDbInitParams initParams;
+ 
++    // HarkinianPad: soft burst, smoke and embers instead of the blocky death flame.
++    if (HPFx_ModernImpacts()) {
++        HPFx_SpawnModernDeath(play, pos, velocity, scale, primR, primG, primB, envR, envG, envB, playSound);
++        return;
++    }
++
+     Math_Vec3f_Copy(&initParams.pos, pos);
+     Math_Vec3f_Copy(&initParams.velocity, velocity);
+     Math_Vec3f_Copy(&initParams.accel, accel);
 diff --git a/soh/src/code/z_map_exp.c b/soh/src/code/z_map_exp.c
 index 88c2343c..369de726 100644
 --- a/soh/src/code/z_map_exp.c
@@ -5619,7 +6105,7 @@ index 88c2343c..369de726 100644
                  }
  
 diff --git a/soh/src/code/z_parameter.c b/soh/src/code/z_parameter.c
-index c4661b4d..fee7ff51 100644
+index c4661b4d..74055f29 100644
 --- a/soh/src/code/z_parameter.c
 +++ b/soh/src/code/z_parameter.c
 @@ -9,6 +9,7 @@
@@ -5649,7 +6135,16 @@ index c4661b4d..fee7ff51 100644
  extern MessageTableEntry* sNesMessageEntryTablePtr;
  extern MessageTableEntry* sGerMessageEntryTablePtr;
  extern MessageTableEntry* sFraMessageEntryTablePtr;
-@@ -4216,7 +4223,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -3556,6 +3563,8 @@ void Interface_DrawMagicBar(PlayState* play) {
+             PosX_MidEnd = PosX_MidEnd_original;
+             rMagicFillX = rMagicFillX_original;
+         }
++        // HarkinianPad: la barra della stamina va tra i cuori e la magia.
++        magicBarY += HPCombat_VanillaStaminaGap();
+ 
+         Gfx_SetupDL_39Overlay(play->state.gfxCtx);
+ 
+@@ -4216,7 +4225,7 @@ void Interface_DrawItemButtons(PlayState* play) {
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, bButtonColor.r, bButtonColor.g, bButtonColor.b,
@@ -5658,7 +6153,7 @@ index c4661b4d..fee7ff51 100644
      gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 255);
  
      OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, gButtonBackgroundTex, BBtn_Size, BBtn_Size, PosX_BtnB, PosY_BtnB,
-@@ -4225,7 +4232,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4225,7 +4234,7 @@ void Interface_DrawItemButtons(PlayState* play) {
      // C-Left Button Color & Texture
      gDPPipeSync(OVERLAY_DISP++);
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -5667,7 +6162,7 @@ index c4661b4d..fee7ff51 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Left_BTN_Pos[0] << 2, C_Left_BTN_Pos[1] << 2,
                              (C_Left_BTN_Pos[0] + CLeftDrawSize) << 2,
                              (C_Left_BTN_Pos[1] + CLeftDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4233,7 +4240,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4233,7 +4242,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Down Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cDownButtonColor.r, cDownButtonColor.g, cDownButtonColor.b,
@@ -5676,7 +6171,7 @@ index c4661b4d..fee7ff51 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Down_BTN_Pos[0] << 2, C_Down_BTN_Pos[1] << 2,
                              (C_Down_BTN_Pos[0] + CDownDrawSize) << 2,
                              (C_Down_BTN_Pos[1] + CDownDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4241,7 +4248,7 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4241,7 +4250,7 @@ void Interface_DrawItemButtons(PlayState* play) {
  
      // C-Right Button Color & Texture
      gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cRightButtonColor.r, cRightButtonColor.g, cRightButtonColor.b,
@@ -5685,7 +6180,7 @@ index c4661b4d..fee7ff51 100644
      gSPWideTextureRectangle(OVERLAY_DISP++, C_Right_BTN_Pos[0] << 2, C_Right_BTN_Pos[1] << 2,
                              (C_Right_BTN_Pos[0] + CRightDrawSize) << 2,
                              (C_Right_BTN_Pos[1] + CRightDrawSize) << 2, G_TX_RENDERTILE, 0, 0,
-@@ -4475,13 +4482,13 @@ void Interface_DrawItemButtons(PlayState* play) {
+@@ -4475,13 +4484,13 @@ void Interface_DrawItemButtons(PlayState* play) {
  
              if (temp == 1) {
                  gDPSetPrimColor(OVERLAY_DISP++, 0, 0, cLeftButtonColor.r, cLeftButtonColor.g, cLeftButtonColor.b,
@@ -5702,7 +6197,7 @@ index c4661b4d..fee7ff51 100644
              }
  
              OVERLAY_DISP = Gfx_TextureIA8(OVERLAY_DISP, ((u8*)gButtonBackgroundTex), 32, 32, ItemIconPos[temp - 1][0],
-@@ -5318,7 +5325,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5318,7 +5327,7 @@ void Interface_Draw(PlayState* play) {
      if (pauseCtx->debugState == 0) {
          Interface_InitVertices(play);
          func_8008A994(interfaceCtx);
@@ -5711,7 +6206,7 @@ index c4661b4d..fee7ff51 100644
              HealthMeter_Draw(play);
          }
  
-@@ -5430,7 +5437,8 @@ void Interface_Draw(PlayState* play) {
+@@ -5430,7 +5439,8 @@ void Interface_Draw(PlayState* play) {
                      case SCENE_GANONS_TOWER_COLLAPSE_INTERIOR:
                      case SCENE_INSIDE_GANONS_CASTLE_COLLAPSE:
                      case SCENE_TREASURE_BOX_SHOP:
@@ -5721,7 +6216,7 @@ index c4661b4d..fee7ff51 100644
                              s16 X_Margins_SKC;
                              s16 Y_Margins_SKC;
                              if (CVarGetInteger(CVAR_COSMETIC("HUD.SmallKey.UseMargins"), 0) != 0) {
-@@ -5561,7 +5569,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5561,7 +5571,7 @@ void Interface_Draw(PlayState* play) {
              Interface_DrawLineupTick(play);
          }
  
@@ -5730,7 +6225,7 @@ index c4661b4d..fee7ff51 100644
              Interface_DrawMagicBar(play);
          }
  
-@@ -5579,7 +5587,8 @@ void Interface_Draw(PlayState* play) {
+@@ -5579,7 +5589,8 @@ void Interface_Draw(PlayState* play) {
              }
  
              // Render enemy health bar after Z-target to leverage set variables
@@ -5740,7 +6235,7 @@ index c4661b4d..fee7ff51 100644
                  Interface_DrawEnemyHealthBar(&play->actorCtx.targetCtx, play);
              }
          }
-@@ -5592,7 +5601,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5592,7 +5603,7 @@ void Interface_Draw(PlayState* play) {
  
          gDPPipeSync(OVERLAY_DISP++);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -5749,7 +6244,7 @@ index c4661b4d..fee7ff51 100644
          gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATERGBA_PRIM, G_CC_MODULATERGBA_PRIM);
  
          if (!(interfaceCtx->unk_1FA)) {
-@@ -5612,7 +5621,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5612,7 +5623,7 @@ void Interface_Draw(PlayState* play) {
                      gDPPipeSync(OVERLAY_DISP++);
                      gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE,
                                        0, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
@@ -5758,7 +6253,7 @@ index c4661b4d..fee7ff51 100644
                  }
              }
          } else {
-@@ -5696,13 +5705,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5696,13 +5707,13 @@ void Interface_Draw(PlayState* play) {
          // C-Left Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[1] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -5774,7 +6269,7 @@ index c4661b4d..fee7ff51 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5710,13 +5719,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5710,13 +5721,13 @@ void Interface_Draw(PlayState* play) {
          // C-Down Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[2] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -5790,7 +6285,7 @@ index c4661b4d..fee7ff51 100644
          }
  
          gDPPipeSync(OVERLAY_DISP++);
-@@ -5724,13 +5733,13 @@ void Interface_Draw(PlayState* play) {
+@@ -5724,13 +5735,13 @@ void Interface_Draw(PlayState* play) {
          // C-Right Button Icon & Ammo Count
          if (gSaveContext.equips.buttonItems[3] < 0xF0) {
              gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -5806,7 +6301,7 @@ index c4661b4d..fee7ff51 100644
          }
  
          if (CVarGetInteger(CVAR_ENHANCEMENT("DpadEquips"), 0) != 0) {
-@@ -5905,7 +5914,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5905,7 +5916,7 @@ void Interface_Draw(PlayState* play) {
          gSPClearGeometryMode(OVERLAY_DISP++, G_CULL_BOTH);
          gDPSetCombineMode(OVERLAY_DISP++, G_CC_MODULATEIA_PRIM, G_CC_MODULATEIA_PRIM);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, aButtonColor.r, aButtonColor.g, aButtonColor.b,
@@ -5815,7 +6310,7 @@ index c4661b4d..fee7ff51 100644
          if (fullUi) {
              Interface_DrawActionButton(play, PosX_BtnA, PosY_BtnA);
          }
-@@ -5914,7 +5923,7 @@ void Interface_Draw(PlayState* play) {
+@@ -5914,7 +5925,7 @@ void Interface_Draw(PlayState* play) {
          gDPSetCombineLERP(OVERLAY_DISP++, PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0,
                            PRIMITIVE, ENVIRONMENT, TEXEL0, ENVIRONMENT, TEXEL0, 0, PRIMITIVE, 0);
          gDPSetPrimColor(OVERLAY_DISP++, 0, 0, 255, 255, 255,
@@ -5824,7 +6319,7 @@ index c4661b4d..fee7ff51 100644
          gDPSetEnvColor(OVERLAY_DISP++, 0, 0, 0, 0);
          Matrix_Translate(-138.0f + rAIconX, rAIconY, WREG(46 + languageOffset) / 10.0f, MTXMODE_NEW);
          Matrix_Scale(nativeHudButtonScale, nativeHudButtonScale, nativeHudButtonScale, MTXMODE_APPLY);
-@@ -6017,7 +6026,7 @@ void Interface_Draw(PlayState* play) {
+@@ -6017,7 +6028,7 @@ void Interface_Draw(PlayState* play) {
                              CarrotsPosX = -9999;
                          }
                      }
