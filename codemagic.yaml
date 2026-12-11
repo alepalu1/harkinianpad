@@ -9,7 +9,8 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 120
     environment:
-      xcode: latest
+      # Stessa versione dei Mac di GitHub su cui la build funzionava (Xcode 26 e' piu' severo).
+      xcode: 16.4
       vars:
         IPA_NAME: ShipOfHarkinian.ipa
         EXTRAS_PATCH: extras/harkinianpad-extras.patch
@@ -72,11 +73,21 @@ workflows:
           set -euo pipefail
           PREFIX_MAP="-ffile-prefix-map=$CM_BUILD_DIR=."
           rm -rf build-ios-soh/soh/Release-iphoneos/HarkinianPad.app
+          set +e
           cmake --build build-ios-soh --target soh --config Release -- \
             -destination generic/platform=iOS \
             "OTHER_CFLAGS=\$(inherited) $PREFIX_MAP" \
             "OTHER_CPLUSPLUSFLAGS=\$(inherited) $PREFIX_MAP" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO 2>&1 | tee "$CM_BUILD_DIR/build.log"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            echo ""
+            echo "################ RIASSUNTO ERRORI (guarda qui) ################"
+            grep -nE "error:|fatal error:|Undefined symbols|ld: |BUILD FAILED|\*\* BUILD" "$CM_BUILD_DIR/build.log" | head -40 || true
+            echo "################ FINE RIASSUNTO ################"
+            exit "$STATUS"
+          fi
       - name: Rimuovi la patch e ricontrolla i sorgenti originali
         script: |
           set -euo pipefail
