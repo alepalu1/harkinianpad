@@ -669,6 +669,22 @@ index 21300c8..1fedf67 100644
  } // namespace Fast
  
  bool Metal_IsSupported() {
+diff --git a/src/fast/backends/gfx_sdl2.cpp b/src/fast/backends/gfx_sdl2.cpp
+index c14088c..f5538a6 100644
+--- a/src/fast/backends/gfx_sdl2.cpp
++++ b/src/fast/backends/gfx_sdl2.cpp
+@@ -409,6 +409,11 @@ void GfxWindowBackendSDL2::Init(const char* gameName, const char* gfxApiName, bo
+ 
+ #ifdef __IOS__
+     Uint32 flags = SDL_WINDOW_BORDERLESS | SDL_WINDOW_SHOWN;
++    // HarkinianPad: without ALLOW_HIGHDPI UIKit gives a 1x drawable on Retina screens, so the game and the
++    // UI were drawn at half the real pixels and then stretched (blurry/pixelated). Same path as macOS.
++    if (Ship::Context::GetRawInstance()->GetConsoleVariables()->GetInteger("gEnhancements.HPGfx.NativeRes", 1)) {
++        flags |= SDL_WINDOW_ALLOW_HIGHDPI;
++    }
+ #else
+     Uint32 flags = SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+ #endif
 diff --git a/src/fast/backends/hp_gfx_shaders.h b/src/fast/backends/hp_gfx_shaders.h
 new file mode 100644
 index 0000000..0cdf7cb

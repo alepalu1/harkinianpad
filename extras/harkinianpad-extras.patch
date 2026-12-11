@@ -34,7 +34,7 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..2879876e
+index 00000000..5b74e98a
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 @@ -0,0 +1,2422 @@
@@ -1582,7 +1582,7 @@ index 00000000..2879876e
 +
 +
 +
-+constexpr float kMagicUnit = 2.2f; // pixel per unita' N64 della barra magia (alta 16 unita')
++constexpr float kMagicUnit = 1.6f; // pixel per unita' N64 della barra magia (alta 16 unita')
 +
 +float MagicHeight(float scale) {
 +    return 16.0f * kMagicUnit * scale;
@@ -1945,7 +1945,7 @@ index 00000000..2879876e
 +    }
 +    y = HudHearts() ? HeartsBottom(vp, scale) + 8.0f * scale : vp->Pos.y + 80.0f * scale;
 +    if (HudHearts() && StaminaOn() && play->pauseCtx.state == 0) {
-+        const float sh = 8.0f * scale; // riempimento; la cornice sporge 3/7 sopra e 6/7 sotto
++        const float sh = 6.0f * scale; // riempimento; la cornice sporge 3/7 sopra e 6/7 sotto
 +        DrawStaminaBar(dl, vp->Pos.x + 30.0f * scale, y + sh * 3.0f / 7.0f, 120.0f * scale, sh, scale, std::max(ha, 0.0f));
 +        y += sh * 16.0f / 7.0f + 4.0f * scale;
 +    }

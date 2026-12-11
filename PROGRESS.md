@@ -222,3 +222,13 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
 - Shader: il dithering finale ora si aggiunge in spazio gamma (su schermo sRGB faceva grana nelle scene
   scure); riflesso del sole sull'acqua meno puntiforme (sfarfallava pixel per pixel). La compilazione
   vera delle shader la fa Codemagic con `xcrun metal` prima della build dell'app.
+
+## Immagine sgranata su iPad: causa vera
+
+- Lo screenshot dall'iPad era tutto morbido, anche il testo dell'HUD: il frame intero era a meta'
+  risoluzione e poi ingrandito. Su iOS la finestra SDL veniva creata senza `SDL_WINDOW_ALLOW_HIGHDPI`,
+  quindi UIKit dava un drawable 1x e SDL riportava i "punti" anche come pixel (la correzione Retina
+  precedente leggeva quel valore e non cambiava niente).
+- Ora su iOS la finestra chiede l'alta risoluzione (opzione `gEnhancements.HPGfx.NativeRes`, attiva di
+  default): gioco e interfaccia disegnati ai pixel veri dello schermo, come su Mac Retina.
+- Barra magia piu' piccola (1.6 px per unita' invece di 2.2) e stamina piu' sottile.
