@@ -281,3 +281,7 @@ Codice: soh/soh/Enhancements/HarkinianPad/HPCombat.cpp/.h
     e 4 frame di rallentatore per i nemici (Link resta normale). Sostituisce la scossa quasi invisibile di prima.
 - Slider Extra > Combattimento > "Impatto delle parate" (`HPParry.Impact`): va da 0 a 2x, di default 1x, e 0 spegne
   l'effetto. La vibrazione del controller usa il sistema rumble del gioco, quindi rispetta le impostazioni di SoH.
+- Aggiornamento: tolta la vibrazione del controller (l'utente la trovava fastidiosa). Aggiunti i suoni metallici.
+  - Parata perfetta: `NA_SE_IT_SHIELD_REFLECT_SW` (x1.12) insieme a un clang `NA_SE_IT_SWORD_STRIKE_HARD` (x1.18).
+  - Parata normale contro un nemico: un "tock" più sordo, `NA_SE_IT_SWORD_STRIKE` a frequenza 0.88 e volume 0.75,
+    sopra il suono originale dello scudo.

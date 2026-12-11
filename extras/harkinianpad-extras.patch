@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..c10d0404
+index 00000000..1f642ff7
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2426 @@
+@@ -0,0 +1,2434 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -2202,6 +2202,11 @@ index 00000000..c10d0404
 +            if (static_cast<u32>(play->gameplayFrames - sBlockFxFrame) > 6) {
 +                sBlockFxFrame = play->gameplayFrames;
 +                HPFx_ParryImpact(play, 0);
++                // Un "tock" metallico piu' sordo e basso della parata perfetta, sopra il suono originale.
++                static f32 sBlockFreq = 0.88f;
++                static f32 sBlockVol = 0.75f;
++                Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE, &gSfxDefaultPos, 4, &sBlockFreq, &sBlockVol,
++                                     &gSfxDefaultReverb);
 +            }
 +        }
 +        return 0;
@@ -2221,10 +2226,13 @@ index 00000000..c10d0404
 +    if (CVarGetFloat(HPC("HPParry.Impact"), 1.0f) > 0.0f) {
 +        StartSlowMo(4, false);
 +    }
-+    // Un solo suono secco e riconoscibile: il "ting" dello scudo, un po' piu' acuto del normale.
++    // Suono "satisfying": il "ting" acuto dello scudo piu' un clang metallico pieno che risuona.
 +    static f32 sParryFreq = 1.12f;
++    static f32 sClangFreq = 1.18f;
 +    Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REFLECT_SW, &player->actor.projectedPos, 4, &sParryFreq,
 +                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++    Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE_HARD, &gSfxDefaultPos, 4, &sClangFreq, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultReverb);
 +    sParryFxTime = ImGui::GetTime();
 +    sParryFxPos = hit;
 +
@@ -3100,10 +3108,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..453274a9
+index 00000000..29e14499
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1418 @@
+@@ -0,0 +1,1416 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -4171,7 +4179,7 @@ index 00000000..453274a9
 +}
 +
 +// Parate: una parata normale da' un colpetto secco alla camera; quella perfetta una scossa piu' forte
-+// con un piccolo "pugno" di zoom e vibrazione piena del controller. Tutto breve (max 1/2 secondo)
++// con un piccolo "pugno" di zoom (niente vibrazione del controller). Tutto breve (max 1/2 secondo)
 +// e regolabile da Extra > Combattimento > "Impatto delle parate" (0 = spento).
 +void HPFx_ParryImpact(PlayState* play, s32 perfect) {
 +    f32 k = CLAMP(CVarGetFloat(CVAR_ENHANCEMENT("HPParry.Impact"), 1.0f), 0.0f, 2.0f);
@@ -4185,8 +4193,6 @@ index 00000000..453274a9
 +    Quake_SetQuakeValues(idx, (s16)((perfect ? 6.0f : 2.0f) * k), (s16)((perfect ? 3.0f : 1.0f) * k),
 +                         (s16)((perfect ? 6.0f : 0.0f) * k), 0);
 +    Quake_SetCountdown(idx, perfect ? 10 : 5);
-+    Rumble_Request(0.0f, (u8)CLAMP((perfect ? 255.0f : 130.0f) * k, 0.0f, 255.0f), perfect ? 12 : 5,
-+                   perfect ? 110 : 200);
 +}
 +
 +// Stordimento leggero: il nemico colpito dalla spada si ferma per una frazione di secondo
@@ -4524,7 +4530,7 @@ index 00000000..453274a9
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..6349cb70
+index 00000000..8a8bee4a
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 @@ -0,0 +1,62 @@
@@ -4568,7 +4574,7 @@ index 00000000..6349cb70
 +void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, Vec3f* hitPos);
 +s32 HPFx_IsChargedSpinActive(void);
 +void HPFx_ImpactShake(PlayState* play, s32 y, s32 countdown);
-+// Screen shake, short zoom punch and controller rumble for a block (perfect = 1 for a perfect parry).
++// Screen shake and short zoom punch for a block (perfect = 1 for a perfect parry).
 +void HPFx_ParryImpact(PlayState* play, s32 perfect);
 +
 +// Modern hit marks and enemy death bursts (replace the vanilla sprites when "Modern Hit Effects" is on).
@@ -6006,7 +6012,7 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..cf12bbc7
+index 00000000..91ae951c
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 @@ -0,0 +1,264 @@
@@ -6090,7 +6096,7 @@ index 00000000..cf12bbc7
 +        { "Rematches won: ", { "Rivincite vinte: ", nullptr } },
 +        { "Rematch: ", { "Rivincita: ", nullptr } },
 +        { "Solid A/B/C Buttons", { "Bottoni A/B/C pieni", "I bottoni A, B e C originali sono semitrasparenti. Con questa opzione sono pieni,\nquindi la scena dietro non si vede più. Spariscono comunque insieme all'HUD." } },
-+        { "Parry Impact: %.2fx", { "Impatto delle parate: %.2fx", "Vibrazione dello schermo e del controller quando pari. La parata perfetta ha anche un breve\n\"pugno\" di zoom e un attimo di rallentatore per i nemici. 0 la spegne." } },
++        { "Parry Impact: %.2fx", { "Impatto delle parate: %.2fx", "Scossa dello schermo quando pari. La parata perfetta ha anche un breve\n\"pugno\" di zoom e un attimo di rallentatore per i nemici. 0 la spegne." } },
 +        { "Screen: ", { "Schermo: ", nullptr } },
 +        { "Game image: ", { "Immagine del gioco: ", nullptr } },
 +        { " (half resolution: blurry)", { " (metà risoluzione: sfocata)", nullptr } },
@@ -6604,7 +6610,7 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..952f801b
+index 00000000..1d54ea23
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
 @@ -0,0 +1,682 @@
@@ -6848,7 +6854,7 @@ index 00000000..952f801b
 +    AddWidget(path, "Parry Impact: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
 +        .CVar(CVAR_ENHANCEMENT("HPParry.Impact"))
 +        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
-+            "Screen shake and controller rumble when you block. A perfect parry also gets a short\n"
++            "Screen shake when you block. A perfect parry also gets a short\n"
 +            "zoom punch and a split second of slow motion for the enemies. 0 turns it off."));
 +    AddWidget(path, "Stamina (Blocking and Rolls)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPStamina.Enabled"))
