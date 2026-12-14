@@ -132,11 +132,18 @@ int main(int argc, char** argv) {
         e += "struct V { float4 position [[position]]; float4 color; };\n";
         e += "fragment float4 fragmentShader(V in [[stage_in]]) {\n    float4 texel = in.color;\n";
         e += src.substr(ea + eopen.size(), eb - ea - eopen.size()) + "\n    return texel;\n}\n";
-        if (!Fast::HPInjectEdgeAA(e) || e.find("hpA2CIn") == std::string::npos) {
+        if (!Fast::HPInjectEdgeAA(e) || e.find("constant bool hpA2C = false;") == std::string::npos ||
+            e.find("function_constant") != std::string::npos) {
             fprintf(stderr, "edge anti-aliasing injection failed\n");
             return 1;
         }
         if (!Write(dir + "/hp_alpha_edge.metal", e)) return 2;
+        // The multisampled (alpha to coverage) build of the same shader.
+        if (!Fast::HPEdgeAAVariant(e) || e.find("constant bool hpA2C = true;") == std::string::npos) {
+            fprintf(stderr, "edge anti-aliasing variant failed\n");
+            return 1;
+        }
+        if (!Write(dir + "/hp_alpha_edge_msaa.metal", e)) return 2;
     }
     // Negative test: an unknown layout must be left untouched.
     std::string bad = "fragment FragOut fragmentShader() { }";

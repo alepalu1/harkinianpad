@@ -362,3 +362,17 @@ Modifiche in `z_en_horse.c`:
 - **Salto a comando:** di passo o al trotto il salto basso, al galoppo quello alto. Usa le stesse animazioni,
   suoni e atterraggi dei salti delle staccionate e rispetta `ENHORSE_CANT_JUMP`. In aria si può correggere un po'
   la direzione.
+
+## Fix crash degli shader (bordi lisci)
+
+- **Causa:** la variante dei bordi lisci usava una function constant di Metal. Lo shader normale veniva creato
+  senza specializzarla, e Metal rifiuta di costruire una pipeline con una funzione non specializzata. La pipeline
+  restava nulla e il gioco crashava al primo disegno di erba, foglie o recinti.
+- **Fix:** niente più function constant. Lo switch ora è `constant bool hpA2C = false;`, e la variante MSAA è una
+  seconda compilazione con `true` (`HPEdgeAAVariant`).
+- **Reti di sicurezza aggiunte:**
+  - se la pipeline con alpha to coverage fallisce, si riprova senza;
+  - se una qualsiasi modifica HarkinianPad allo shader non compila sul dispositivo, si usa lo shader originale
+    (`hpPristine`) invece di crashare.
+- Il test shader compila anche `hp_alpha_edge_msaa.metal` e verifica che non ci siano function constant.
+- Verificata la sintassi di `CreateAndLoadNewShader` con mock delle classi Metal.
