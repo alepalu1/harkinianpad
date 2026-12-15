@@ -636,3 +636,5 @@ Modifiche in `z_en_horse.c`:
   `LEGGIMI.txt` (`extras/LEGGIMI-Mac.txt`); firma ad-hoc verificata (`codesign --strict`), controllo librerie
   (solo dentro l'app o di sistema), arm64, nessuna ROM. Target macOS 13.0 per SDL/SDL_net/gioco.
 - Controllo sintassi del percorso macOS da Linux: `$P/macchk/run.sh <file>` (stub Apple + metal-cpp vero). 77 file modificati: 0 errori.
+- Build locale sul Mac dell'utente: `scripts/build-mac-local.sh [--install]` (Homebrew + strumenti Xcode; SDL in
+  `~/Library/Caches/harkinianpad-build`, build in `build-mac/`, uscita `dist/HarkinianPad-Mac.dmg`; rilanciabile).

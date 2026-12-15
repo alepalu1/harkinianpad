@@ -43,3 +43,7 @@ xcuserdata/
 # Private task evidence
 /work/
 __pycache__/
+
+# --- build Mac locale ---
+/dist/
+*.dmg
