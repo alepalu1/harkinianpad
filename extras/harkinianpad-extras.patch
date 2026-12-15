@@ -275,10 +275,10 @@ index 00000000..7770a219
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..f44fc1e6
+index 00000000..d903d446
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,3732 @@
+@@ -0,0 +1,3740 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -3801,6 +3801,11 @@ index 00000000..f44fc1e6
 +    if (play == nullptr || at == nullptr || ac == nullptr) {
 +        return 0;
 +    }
++    // Called for every attack/hurtbox pair: leave right away for anything that is not Link's (cheap check first).
++    Player* linkP = GET_PLAYER(play);
++    if (linkP == nullptr || at->actor != &linkP->actor) {
++        return 0;
++    }
 +    if (at == &sJumpCyl.base) {
 +        // Jump attack zone: only actors, each one once per jump attack, never one the blade already hit.
 +        if (ac->actor == nullptr) {
@@ -3817,25 +3822,22 @@ index 00000000..f44fc1e6
 +        sJumpHit[sJumpHitCount++] = ac->actor;
 +        return 0;
 +    }
-+    if (HPCombat_JumpAssistOn() && ac->actor != nullptr && gPlayState != nullptr) {
-+        Player* jp = GET_PLAYER(play);
-+        if (jp != nullptr && at->actor == &jp->actor && JumpSlashing(jp)) {
-+            // The blade itself: record what it hit so the zone does not hit it a second time.
-+            bool seen = false;
-+            for (int i = 0; i < sJumpHitCount; i++) {
-+                seen = seen || sJumpHit[i] == ac->actor;
-+            }
-+            if (!seen && sJumpHitCount < 8) {
-+                sJumpHit[sJumpHitCount++] = ac->actor;
-+            }
-+            return 0;
++    if (ac->actor != nullptr && JumpSlashing(linkP) && HPCombat_JumpAssistOn()) {
++        // The blade itself: record what it hit so the zone does not hit it a second time.
++        bool seen = false;
++        for (int i = 0; i < sJumpHitCount; i++) {
++            seen = seen || sJumpHit[i] == ac->actor;
 +        }
++        if (!seen && sJumpHitCount < 8) {
++            sJumpHit[sJumpHitCount++] = ac->actor;
++        }
++        return 0;
 +    }
 +    if (!SpinReworkOn()) {
 +        return 0;
 +    }
-+    Player* player = GET_PLAYER(play);
-+    if (player == nullptr || at->actor != &player->actor || !(player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING)) {
++    Player* player = linkP;
++    if (!(player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING)) {
 +        return 0;
 +    }
 +    const bool circle = at == &sSpinCyl.base;
@@ -3975,9 +3977,15 @@ index 00000000..f44fc1e6
 +        case ACTOR_EN_DHA:
 +        case ACTOR_EN_BA:
 +        case ACTOR_BOSS_SST:
++        case ACTOR_BOSS_MO: // i tentacoli di Morpha afferrano Link
 +            return 0;
 +        default:
 +            break;
++    }
++    // Solo cio' che lo scudo vero potrebbe parare (stessi tipi di danno del suo collisore).
++    if (player->currentShield == PLAYER_SHIELD_NONE ||
++        !(hit->toucher.dmgFlags & player->shieldQuad.info.bumper.dmgFlags)) {
++        return 0;
 +    }
 +    // Il colpo deve arrivare da davanti a Link.
 +    const s16 toAttacker = Math_Vec3f_Yaw(&player->actor.world.pos, &a->world.pos);
@@ -3989,7 +3997,7 @@ index 00000000..f44fc1e6
 +    // per cilindri e quadrilateri le informazioni del colpo stanno subito dopo l'intestazione del collisore.
 +    Collider* weapon = reinterpret_cast<Collider*>(reinterpret_cast<u8*>(hit) - offsetof(ColliderQuad, info));
 +    static_assert(offsetof(ColliderQuad, info) == offsetof(ColliderCylinder, info), "collider layout");
-+    const bool weaponOk = weapon->actor == a && (weapon->atFlags & AT_HIT) &&
++    const bool weaponOk = weapon->actor == a && (weapon->atFlags & AT_HIT) && (weapon->atFlags & AT_TYPE_ENEMY) &&
 +                          (weapon->shape == COLSHAPE_QUAD || weapon->shape == COLSHAPE_CYLINDER);
 +    if (!weaponOk && a->id == ACTOR_EN_GELDB) {
 +        return 0; // senza rimbalzo la Gerudo catturerebbe Link
@@ -12455,7 +12463,7 @@ index fee03b75..03d3e61a 100644
              func_808FFDB0(this, play);
          }
 diff --git a/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c b/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
-index 8f7b9666..308cb46c 100644
+index 8f7b9666..09be32ad 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
 @@ -5,6 +5,7 @@
@@ -12502,21 +12510,20 @@ index 8f7b9666..308cb46c 100644
          this->work[GND_ACTION_STATE] = THROW_SLOW;
          this->work[GND_THROW_FRAME] = 1000;
          lightTime = 32;
-@@ -592,6 +596,13 @@ void BossGanondrof_SetupThrow(BossGanondrof* this, PlayState* play) {
+@@ -592,6 +596,12 @@ void BossGanondrof_SetupThrow(BossGanondrof* this, PlayState* play) {
          this->work[GND_ACTION_STATE] = THROW_NORMAL;
          this->work[GND_THROW_FRAME] = 25;
          lightTime = 25;
 +        // HarkinianPad: the normal throw also changes rhythm (held back, or snapped out quickly).
 +        HPAI_TempoStart(&this->actor);
-+        if (HPAI_TempoMode(&this->actor) == 1) {
-+            lightTime = 60;
-+        } else if (HPAI_TempoMode(&this->actor) == 2) {
-+            lightTime = 19;
++        // The light on the spear lasts exactly as long as the wind-up at the chosen rhythm and wind-up speed.
++        if (HPAI_On()) {
++            lightTime = (s16)(25.0f / HPAI_TempoSpeed(&this->actor, 0.0f, 25.0f, 1.0f)) + 1;
 +        }
      }
  
      horseTemp = (EnfHG*)this->actor.child;
-@@ -603,6 +614,9 @@ void BossGanondrof_SetupThrow(BossGanondrof* this, PlayState* play) {
+@@ -603,6 +613,9 @@ void BossGanondrof_SetupThrow(BossGanondrof* this, PlayState* play) {
  }
  
  void BossGanondrof_Throw(BossGanondrof* this, PlayState* play) {
@@ -12526,7 +12533,7 @@ index 8f7b9666..308cb46c 100644
      SkelAnime_Update(&this->skelAnime);
      osSyncPrintf("this->fwork[GND_END_FRAME] = %d\n", (s16)this->fwork[GND_END_FRAME]);
      osSyncPrintf("this->work[GND_SHOT_FRAME] = %d\n", this->work[GND_THROW_FRAME]);
-@@ -754,6 +768,8 @@ void BossGanondrof_SetupCharge(BossGanondrof* this, PlayState* play) {
+@@ -754,6 +767,8 @@ void BossGanondrof_SetupCharge(BossGanondrof* this, PlayState* play) {
      this->actionFunc = BossGanondrof_Charge;
      this->timers[0] = 20;
      this->work[GND_ACTION_STATE] = CHARGE_WINDUP;

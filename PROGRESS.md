@@ -620,3 +620,12 @@ Modifiche in `z_en_horse.c`:
   tornava al centro di colpo), appare e sparisce in dissolvenza, diventa rosso gradualmente sui nemici,
   niente pulsazione. Mirino del lock-on senza pulsazione a scatti, alone più discreto, freccia che fluttua
   piano.
+
+## Seconda revisione (scudo permissivo, ritmo, filtro colpi)
+- Scudo permissivo: para solo i tipi di colpo che lo scudo vero può parare (stessi tipi di danno del suo
+  collisore), mai senza scudo equipaggiato, solo armi nemiche; escluso anche Morpha (i tentacoli afferrano).
+- Ganondorf spettrale: la luce sulla lancia dura esattamente quanto la carica, anche con la nuova velocità
+  di carica dei nemici (prima poteva spegnersi prima del lancio). Con l'IA spenta resta come nell'originale.
+- Filtro dei colpi (spin e attacco in salto): esce subito per tutto ciò che non è di Link, così non pesa
+  sulle collisioni di ogni frame.
+- Controlli: build Linux, compilazione iOS, cppcheck, clang-tidy (bugprone + analyzer): solo avvisi già noti.
