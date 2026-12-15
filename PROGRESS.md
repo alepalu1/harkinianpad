@@ -515,3 +515,23 @@ Modifiche in `z_en_horse.c`:
 - Strumenti usati: build Linux completa, controllo di compilazione iOS dei file toccati, cppcheck,
   clang-tidy (bugprone + analyzer su tutti i file HarkinianPad: solo falsi allarmi rimasti), avvio di prova
   del programma, simulazione numerica della fluidità.
+
+## Rifinitura: foglie, atmosfera, telecamera in acqua, scudi e combattimento più vario
+- **Foglie dell'erba**: molte meno (una ogni tanto camminando, 2-3 atterrando), più piccole, ognuna di
+  un verde diverso (a volte secca). Non sono più figurine piatte: girano in 3D, ondeggiano come vere
+  foglie (scendono piano quando sono di piatto, più in fretta di taglio) e si posano a terra per un attimo.
+- **Atmosfera**: circa metà delle particelle (lucciole, foglie, polvere) e più piccole; le foglie che
+  cadono dagli alberi sono le stesse foglie 3D e si posano sul terreno vero sotto di loro.
+- **Telecamera nuoto fluida** (`HPCamera.Swim`, spenta di base): quando Link si tuffa la telecamera lo
+  segue sott'acqua invece di restare bloccata in superficie; l'onda entrando in acqua è più corta e
+  morbida; sott'acqua niente tremolio, solo una deriva lenta.
+- **Impatto sugli scudi** (`HPGuard.Enabled`, spento di base): quando un nemico para (scudo, armatura,
+  spada) lampo grande, stella e scintille verso Link, onda d'urto sul piano dello scudo, clang metallico
+  profondo, fermo di 3-4 aggiornamenti, scossa della telecamera e icona a scudo "Bloccato". I nemici in
+  guardia fanno brillare lo scudo (più forte quando la alzano) così si capisce prima di colpire.
+- **Combattimento più vario** (con "IA aggressiva"):
+  - nei gruppi un nemico non agganciato ogni tanto attacca di lato o alle spalle (uno alla volta, poi
+    pausa), invece di aspettare il turno: Stalfos, Lucertoli, Lupos, Gerudo;
+  - ritmo degli attacchi scelto a caso (Stalfos, Lucertolo): normale, ritardato (carica lenta e colpo
+    improvviso) o rapido;
+  - Stalfos e Gerudo possono contrattaccare subito dopo aver parato la spada di Link.

@@ -275,10 +275,10 @@ index 00000000..7770a219
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..7d4a60ea
+index 00000000..9c71fa8d
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,3201 @@
+@@ -0,0 +1,3265 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -2762,6 +2762,69 @@ index 00000000..7d4a60ea
 +    dl->AddText(font, fs, tp, IM_COL32(255, 236, 170, static_cast<int>(255 * a)), txt);
 +}
 +
++// --- Colpo parato dal nemico (scudo, armatura) ----------------------------------------------------
++double sGuardFxTime = -10.0;
++Vec3f sGuardFxPos = {};
++
++extern "C" void HPCombat_OnGuard(Vec3f* hitPos) {
++    if (hitPos == nullptr) {
++        return;
++    }
++    sGuardFxTime = ImGui::GetTime();
++    sGuardFxPos = *hitPos;
++}
++
++// Uno scudo stilizzato che compare di scatto sul punto del colpo, con una scheggia di luce che lo
++// attraversa, e la scritta "Bloccato". Dura mezzo secondo.
++void DrawGuardFx(ImDrawList* dl, ImGuiViewport* vp, float scale, PlayState* play) {
++    const float t = static_cast<float>(ImGui::GetTime() - sGuardFxTime);
++    if (t < 0.0f || t > 0.6f) {
++        return;
++    }
++    ImVec2 c(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
++    if (!WorldToScreen(play, sGuardFxPos, vp, &c)) {
++        return;
++    }
++    const float pop = t < 0.07f ? 1.45f - 0.45f * (t / 0.07f) : 1.0f;
++    const float a = t < 0.3f ? 1.0f : std::max(0.0f, 1.0f - (t - 0.3f) / 0.3f);
++    const float s = 17.0f * scale * pop;
++    // Scudo a "goccia rovesciata": bordo dritto in alto, punta in basso.
++    ImVec2 pts[7] = {
++        ImVec2(c.x - s * 0.82f, c.y - s * 0.78f), ImVec2(c.x, c.y - s * 0.98f),        ImVec2(c.x + s * 0.82f, c.y - s * 0.78f),
++        ImVec2(c.x + s * 0.80f, c.y + s * 0.05f), ImVec2(c.x + s * 0.38f, c.y + s * 0.62f), ImVec2(c.x, c.y + s * 1.0f),
++        ImVec2(c.x - s * 0.38f, c.y + s * 0.62f),
++    };
++    ImVec2 poly[8];
++    for (int i = 0; i < 7; i++) {
++        poly[i] = pts[i];
++    }
++    poly[7] = ImVec2(c.x - s * 0.80f, c.y + s * 0.05f);
++    dl->AddConvexPolyFilled(poly, 8, IM_COL32(40, 60, 95, static_cast<int>(150 * a)));
++    dl->AddPolyline(poly, 8, IM_COL32(215, 232, 255, static_cast<int>(240 * a)), ImDrawFlags_Closed,
++                    std::max(1.2f, 2.2f * scale));
++    // Croce interna e scheggia di luce diagonale.
++    dl->AddLine(ImVec2(c.x, c.y - s * 0.7f), ImVec2(c.x, c.y + s * 0.7f), IM_COL32(170, 200, 245, static_cast<int>(170 * a)),
++                std::max(1.0f, 1.4f * scale));
++    dl->AddLine(ImVec2(c.x - s * 0.6f, c.y - s * 0.2f), ImVec2(c.x + s * 0.6f, c.y - s * 0.2f),
++                IM_COL32(170, 200, 245, static_cast<int>(170 * a)), std::max(1.0f, 1.4f * scale));
++    if (t < 0.22f) {
++        const float k = t / 0.22f;
++        const float g = s * (0.6f + 1.4f * k);
++        const int ga = static_cast<int>(255 * (1.0f - k));
++        dl->AddLine(ImVec2(c.x - g, c.y + g * 0.55f), ImVec2(c.x + g, c.y - g * 0.55f), IM_COL32(255, 255, 255, ga),
++                    std::max(1.0f, 2.6f * scale * (1.0f - k)));
++        dl->AddCircle(c, s * (1.1f + 1.2f * k), IM_COL32(200, 225, 255, static_cast<int>(200 * (1.0f - k))), 40,
++                      std::max(1.0f, 2.0f * scale * (1.0f - k)));
++    }
++    const char* txt = HPStr_Language() == HP_LANG_ENGLISH ? "Blocked" : "Bloccato";
++    ImFont* font = HudFont();
++    const float fs = kHudBase * 0.95f * std::max(scale / 0.75f, 0.8f);
++    const ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0.0f, txt);
++    const ImVec2 tp(c.x - ts.x * 0.5f, c.y - s * 1.15f - ts.y - 10.0f * scale * t);
++    dl->AddText(font, fs, ImVec2(tp.x + 1.5f, tp.y + 1.5f), IM_COL32(0, 0, 0, static_cast<int>(170 * a)), txt);
++    dl->AddText(font, fs, tp, IM_COL32(200, 222, 255, static_cast<int>(255 * a)), txt);
++}
++
 +// Segno del colpo mortale: un punto rosso che pulsa al centro del nemico esposto (postura rotta o
 +// appena parato). Entra con un piccolo scatto e ha un alone che respira.
 +void DrawExecMarks(ImDrawList* dl, ImGuiViewport* vp, float scale, PlayState* play) {
@@ -3039,6 +3102,7 @@ index 00000000..7d4a60ea
 +            DrawModernHud(dl, vp, sc);
 +            if (play->pauseCtx.state == 0) {
 +                DrawParryFx(dl, vp, sc, play);
++                DrawGuardFx(dl, vp, sc, play);
 +                DrawExecMarks(dl, vp, sc, play);
 +                DrawExecutionFx(dl, vp, sc, play);
 +                HPNaviGuide_Draw(dl, vp, sc, HudFont());
@@ -3482,10 +3546,10 @@ index 00000000..7d4a60ea
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..31719b9a
+index 00000000..ded08f0f
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,70 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -3502,6 +3566,8 @@ index 00000000..31719b9a
 +s32 HPCombat_BlockDamage(void);
 +// Chiamata da HPFx_OnPlayerHit: applica il bonus di danno della riposta.
 +void HPCombat_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac);
++// Chiamata da HPFx quando un nemico para un colpo di Link (scudo/armatura): segnale "Bloccato".
++void HPCombat_OnGuard(Vec3f* hitPos);
 +// Chiamata da z_player.c quando la capriola schiva un colpo (invincibilita').
 +void HPCombat_OnDodge(PlayState* play);
 +// 1 se l'aggancio moderno e' attivo (toggle Z + stick destro per cambiare bersaglio).
@@ -3715,10 +3781,10 @@ index 00000000..0193b2c2
 +                    size_t textBytes, size_t shownBytes, float alpha, float ease, double time);
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
 new file mode 100644
-index 00000000..8678d65c
+index 00000000..1538aa8e
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
-@@ -0,0 +1,185 @@
+@@ -0,0 +1,260 @@
 +#include "HPEnemyAI.h"
 +
 +#include <algorithm>
@@ -3744,6 +3810,22 @@ index 00000000..8678d65c
 +    u32 until = 0;    // fine
 +};
 +std::unordered_map<Actor*, Perilous> sPerilous;
++
++// Un nemico alla volta puo' attaccare anche se Link ne ha agganciato un altro.
++struct Flank {
++    Actor* actor = nullptr;
++    s16 id = -1;
++    u32 until = 0;
++    u32 next = 0;
++};
++Flank sFlank;
++
++// Ritmo dell'attacco in corso per ogni nemico: 0 normale, 1 caricato (lento poi scatto), 2 rapido.
++struct Tempo {
++    s16 id = -1;
++    u8 mode = 0;
++};
++std::unordered_map<Actor*, Tempo> sTempo;
 +
 +// Vita iniziale vista per ogni boss (per le fasi).
 +struct BossLife {
@@ -3844,6 +3926,65 @@ index 00000000..8678d65c
 +    return (player->stateFlags1 & PLAYER_STATE1_DAMAGED) != 0;
 +}
 +
++extern "C" s32 HPAI_OtherIsTargeted(PlayState* play, Actor* actor) {
++    const s32 vanilla = Actor_OtherIsTargeted(play, actor);
++
++    if (!vanilla || !HPAI_On() || play == nullptr || actor == nullptr) {
++        return vanilla;
++    }
++    const u32 f = play->gameplayFrames;
++    if (sFlank.actor == actor && sFlank.id == actor->id && f <= sFlank.until) {
++        return 0; // e' il suo turno di aggirare Link
++    }
++    if (f <= sFlank.until || f < sFlank.next) {
++        return vanilla; // un altro sta gia' attaccando ai fianchi, o pausa tra un turno e l'altro
++    }
++    if (actor->xzDistToPlayer > 280.0f || Rand_ZeroOne() > 0.03f) {
++        return vanilla;
++    }
++    sFlank.actor = actor;
++    sFlank.id = actor->id;
++    sFlank.until = f + 50 + static_cast<u32>(Rand_ZeroOne() * 30.0f);       // 2.5-4 secondi
++    sFlank.next = sFlank.until + 60 + static_cast<u32>(Rand_ZeroOne() * 80.0f); // poi 3-7 secondi di pausa
++    return 0;
++}
++
++extern "C" void HPAI_TempoStart(Actor* actor) {
++    if (actor == nullptr) {
++        return;
++    }
++    Tempo& t = sTempo[actor];
++    t.id = actor->id;
++    const f32 r = Rand_ZeroOne();
++    t.mode = !HPAI_On() ? 0 : (r < 0.45f ? 0 : (r < 0.75f ? 1 : 2));
++}
++
++extern "C" f32 HPAI_TempoSpeed(Actor* actor, f32 curFrame, f32 windupEnd, f32 base) {
++    if (!HPAI_On() || actor == nullptr) {
++        return base;
++    }
++    auto it = sTempo.find(actor);
++    if (it == sTempo.end() || it->second.id != actor->id) {
++        return base;
++    }
++    switch (it->second.mode) {
++        case 1: // caricato: alza l'arma lentamente (si "trattiene"), poi il colpo parte di scatto
++            return (curFrame < windupEnd) ? base * 0.42f : base * 1.3f;
++        case 2: // rapido: carica in fretta
++            return (curFrame < windupEnd) ? base * 1.35f : base;
++        default:
++            return base;
++    }
++}
++
++extern "C" s32 HPAI_GuardCounter(Actor* actor, f32 p) {
++    if (!HPAI_On() || actor == nullptr || actor->xzDistToPlayer > 110.0f ||
++        !Actor_IsFacingPlayer(actor, 0x2800)) {
++        return 0;
++    }
++    return Rand_ZeroOne() < p;
++}
++
 +extern "C" f32 HPAI_Weight(Actor* actor) {
 +    if (actor == nullptr) {
 +        return 1.0f;
@@ -3906,10 +4047,10 @@ index 00000000..8678d65c
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
 new file mode 100644
-index 00000000..978e53a1
+index 00000000..4fc4a736
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,49 @@
 +#pragma once
 +// HarkinianPad: IA aggressiva dei nemici e dei boss (stile soulslike).
 +// Non sono moltiplicatori di velocita': ogni nemico ha decisioni nuove nel suo codice (combo, finte,
@@ -3938,6 +4079,17 @@ index 00000000..978e53a1
 +s32 HPAI_IsPerilous(PlayState* play, Actor* actor);
 +// 1 se Link e' scoperto (a terra, guardia rotta, si sta rialzando): i nemici ne approfittano.
 +s32 HPAI_PlayerOpen(PlayState* play);
++// Come Actor_OtherIsTargeted, ma con l'IA attiva ogni tanto un nemico NON agganciato ha qualche secondo
++// per attaccare ai fianchi o alle spalle (uno alla volta): niente piu' "uno attacca, gli altri guardano".
++s32 HPAI_OtherIsTargeted(PlayState* play, Actor* actor);
++// Ritmo degli attacchi: a ogni attacco si sceglie a caso un tempo (normale, caricato e poi scattante,
++// o rapido). HPAI_TempoSpeed da' la velocita' dell'animazione per il frame corrente:
++// curFrame < windupEnd = caricamento, dopo = colpo. base = velocita' originale.
++void HPAI_TempoStart(Actor* actor);
++f32 HPAI_TempoSpeed(Actor* actor, f32 curFrame, f32 windupEnd, f32 base);
++// Contrattacco dopo una parata del nemico (scudo colpito da Link): vero con probabilita' p se l'IA e'
++// attiva e Link e' vicino e davanti.
++s32 HPAI_GuardCounter(Actor* actor, f32 p);
 +// Quanto "pesa" un nemico (stamina tolta parando i suoi colpi). 1.0 = nemico normale.
 +f32 HPAI_Weight(Actor* actor);
 +
@@ -4120,10 +4272,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..dee652cc
+index 00000000..a97d00e4
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1973 @@
+@@ -0,0 +1,2251 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -4165,6 +4317,7 @@ index 00000000..dee652cc
 +#define HPFX_FLAG_SPLAT (1 << 7)   // blood drop: becomes a stain when it reaches floorY
 +#define HPFX_FLAG_WALL (1 << 8)    // decal on a wall: faces the direction "yaw", turned by "rot" in its plane
 +#define HPFX_FLAG_LINGER (1 << 9)  // stays opaque most of its life, fades only at the end (stains, marks)
++#define HPFX_FLAG_TUMBLE (1 << 10) // real 3D leaf: pitches, spins and flutters, then settles flat on floorY
 +
 +typedef struct {
 +    Vec3f pos;
@@ -4521,8 +4674,33 @@ index 00000000..dee652cc
 +    out->z = cosf(pitch) * sinf(yaw) * speed;
 +}
 +
++// One leaf with its own shade (fresh green, darker green, or a dry yellow-brown one now and then) that tumbles
++// in 3D and settles on the ground at floorY.
++static HPFxParticle* HPFx_SpawnLeaf(Vec3f* pos, f32 floorY, s16 life, f32 size) {
++    static const Color_RGBA8 sLeafCols[][2] = {
++        { { 128, 196, 74, 255 }, { 66, 122, 38, 255 } },  { { 104, 170, 60, 255 }, { 52, 104, 30, 255 } },
++        { { 150, 200, 90, 255 }, { 84, 136, 46, 255 } },  { { 92, 150, 58, 255 }, { 44, 88, 28, 255 } },
++        { { 196, 176, 86, 255 }, { 128, 100, 44, 255 } }, { { 176, 130, 70, 255 }, { 110, 72, 36, 255 } },
++    };
++    f32 r = Rand_ZeroOne();
++    s32 c = (r < 0.86f) ? (s32)(Rand_ZeroOne() * 4.0f) : (4 + (s32)(Rand_ZeroOne() * 2.0f));
++    HPFxParticle* p;
++
++    c = CLAMP(c, 0, 5);
++    p = HPFx_Spawn(pos, HPFX_TEX_LEAF, life, size, size, sLeafCols[c][0], sLeafCols[c][1]);
++    p->flags |= HPFX_FLAG_TUMBLE;
++    p->floorY = floorY;
++    p->gravity = 0.06f;
++    p->drag = 0.95f;
++    p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++    p->rotVel = (s16)Rand_CenteredFloat(0x0900);
++    p->yaw = (s16)(Rand_ZeroOne() * 0xFFFF);
++    return p;
++}
++
 +static void HPFx_UpdateCombat(PlayState* play);
 +static void HPFx_UpdateAtmosphere(PlayState* play);
++static void HPFx_UpdateGuardHints(PlayState* play);
 +
 +void HPFx_Clear(void) {
 +    memset(sHPFxParticles, 0, sizeof(sHPFxParticles));
@@ -4556,6 +4734,29 @@ index 00000000..dee652cc
 +        p->pos.y += p->vel.y;
 +        p->pos.z += p->vel.z;
 +        p->rot += p->rotVel;
++        if (p->flags & HPFX_FLAG_TUMBLE) {
++            // Falling leaf: it glides sideways while it rocks, so the fall speed is capped and changes with the
++            // tilt (fast when it is edge-on, slow when it lies flat against the air).
++            f32 rock = Math_SinS((s16)(p->life * 0x0900 + p->epoch * 0x2F3));
++
++            p->yaw += (s16)(0x180 + (p->epoch & 7) * 0x40);
++            p->vel.x += Math_CosS(p->yaw) * rock * 0.035f;
++            p->vel.z += Math_SinS(p->yaw) * rock * 0.035f;
++            if (p->vel.y < -0.55f - fabsf(rock) * 0.35f) {
++                p->vel.y = -0.55f - fabsf(rock) * 0.35f;
++            }
++            if ((p->vel.y < 0.0f) && (p->pos.y <= p->floorY + 0.8f)) {
++                // Lands and lies on the ground for a moment before fading out.
++                p->flags = HPFX_FLAG_FLAT | HPFX_FLAG_LINGER | (p->flags & HPFX_FLAG_AMBIENT);
++                p->pos.y = p->floorY + 0.8f;
++                p->vel.x = p->vel.y = p->vel.z = 0.0f;
++                p->gravity = 0.0f;
++                p->rotVel = 0;
++                p->sizeStart = p->sizeEnd;
++                p->life = p->maxLife = 45 + (s16)(Rand_ZeroOne() * 40.0f);
++                p->epoch = sHPFxEpoch++;
++            }
++        }
 +        if ((p->flags & HPFX_FLAG_SPLAT) && (p->vel.y < 0.0f) && (p->pos.y <= p->floorY)) {
 +            // The drop hits the floor and leaves a stain that slowly spreads, then fades.
 +            f32 size = p->sizeStart;
@@ -4577,6 +4778,7 @@ index 00000000..dee652cc
 +
 +    HPFx_UpdateCombat(play);
 +    HPFx_UpdateAtmosphere(play);
++    HPFx_UpdateGuardHints(play);
 +}
 +
 +void HPFx_Draw(PlayState* play) {
@@ -4634,6 +4836,14 @@ index 00000000..dee652cc
 +            SkinMatrix_SetRotateZYX(&mfRot, 0, p->rot, 0);
 +            SkinMatrix_MtxFMtxFMult(&mfTrans, &mfRot, &mfTemp);
 +            SkinMatrix_SetScale(&mfScale, sx, 1.0f, sy);
++            SkinMatrix_MtxFMtxFMult(&mfTemp, &mfScale, &mfResult);
++        } else if (p->flags & HPFX_FLAG_TUMBLE) {
++            // Not a billboard: a small card turning in 3D, so it shows its face, then its edge, as it falls.
++            s16 pitch = (s16)(Math_SinS((s16)(p->life * 0x0900 + p->epoch * 0x2F3)) * 0x2C00 + 0x1000);
++
++            SkinMatrix_SetRotateYXZ(&mfRot, pitch, p->yaw, p->rot);
++            SkinMatrix_MtxFMtxFMult(&mfTrans, &mfRot, &mfTemp);
++            SkinMatrix_SetScale(&mfScale, sx, sy * 0.8f, 1.0f);
 +            SkinMatrix_MtxFMtxFMult(&mfTemp, &mfScale, &mfResult);
 +        } else if (p->flags & HPFX_FLAG_WALL) {
 +            SkinMatrix_SetRotateYXZ(&mfRot, 0, p->yaw, p->rot); // roll in the wall plane, then face the wall normal
@@ -5161,23 +5371,21 @@ index 00000000..dee652cc
 +            break;
 +        }
 +        case HPFX_TERRAIN_GRASS: {
-+            Color_RGBA8 leaf = { 120, 190, 70, 255 };
-+            Color_RGBA8 leafEdge = { 70, 130, 40, 255 };
-+
-+            n = HPFx_Count(landing ? 8.0f : 2.0f);
++            // A single blade or leaf now and then while walking (not every step), a few more on a landing.
++            if (landing) {
++                n = 2 + (s32)(Rand_ZeroOne() * 2.0f);
++            } else {
++                n = (Rand_ZeroOne() < 0.28f) ? 1 : 0;
++            }
 +            for (i = 0; i < n; i++) {
-+                Vec3f spawnPos = { pos->x + Rand_CenteredFloat(14.0f), pos->y + 4.0f, pos->z + Rand_CenteredFloat(14.0f) };
++                Vec3f spawnPos = { pos->x + Rand_CenteredFloat(12.0f), pos->y + 3.0f, pos->z + Rand_CenteredFloat(12.0f) };
 +
-+                p = HPFx_Spawn(&spawnPos, HPFX_TEX_LEAF, 16 + (s16)(Rand_ZeroOne() * 8.0f), 3.2f * pal->size,
-+                               2.4f * pal->size, leaf, leafEdge);
-+                p->vel.x = Rand_CenteredFloat(2.2f * big);
-+                p->vel.y = 1.2f + Rand_ZeroOne() * 1.6f * big;
-+                p->vel.z = Rand_CenteredFloat(2.2f * big);
-+                p->gravity = 0.18f;
-+                p->drag = 0.94f;
-+                p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
-+                p->rotVel = (s16)Rand_CenteredFloat(0x1400);
-+                p->flags |= HPFX_FLAG_SWAY;
++                p = HPFx_SpawnLeaf(&spawnPos, pos->y, 50 + (s16)(Rand_ZeroOne() * 20.0f),
++                                   (1.7f + Rand_ZeroOne() * 0.7f) * pal->size);
++                p->vel.x = Rand_CenteredFloat(1.6f * big);
++                p->vel.y = 1.4f + Rand_ZeroOne() * 1.0f * big;
++                p->vel.z = Rand_CenteredFloat(1.6f * big);
++                p->gravity = 0.10f;
 +            }
 +            break;
 +        }
@@ -5465,6 +5673,215 @@ index 00000000..dee652cc
 +    return (i < 0x20) && ((tbl->table[i] & 0xF) != 0);
 +}
 +
++// ---------------------------------------------------------------------------------------------
++// Guard ("Shield Clash"): makes it obvious when an enemy blocks Link's weapon with a shield, armor or
++// its own weapon. Big flash and sparks at the contact point, a shield-shaped shock wave facing Link, a
++// deep metal clang, a short freeze and a camera jolt. Guarding enemies also show a glint on the
++// shield so you can see they are covered before you swing.
++
++static s32 HPFx_GuardEnabled(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPGuard.Enabled"), 0);
++}
++
++static s32 HPFx_ColliderCenter(Collider* c, Vec3f* out) {
++    switch (c->shape) {
++        case COLSHAPE_CYLINDER: {
++            ColliderCylinder* cyl = (ColliderCylinder*)c;
++
++            out->x = cyl->dim.pos.x;
++            out->y = cyl->dim.pos.y + cyl->dim.yShift + cyl->dim.height * 0.5f;
++            out->z = cyl->dim.pos.z;
++            return true;
++        }
++        case COLSHAPE_QUAD: {
++            ColliderQuad* q = (ColliderQuad*)c;
++
++            out->x = (q->dim.quad[0].x + q->dim.quad[1].x + q->dim.quad[2].x + q->dim.quad[3].x) * 0.25f;
++            out->y = (q->dim.quad[0].y + q->dim.quad[1].y + q->dim.quad[2].y + q->dim.quad[3].y) * 0.25f;
++            out->z = (q->dim.quad[0].z + q->dim.quad[1].z + q->dim.quad[2].z + q->dim.quad[3].z) * 0.25f;
++            return true;
++        }
++        case COLSHAPE_JNTSPH: {
++            ColliderJntSph* js = (ColliderJntSph*)c;
++
++            if ((js->count <= 0) || (js->elements == NULL)) {
++                return false;
++            }
++            out->x = js->elements[0].dim.worldSphere.center.x;
++            out->y = js->elements[0].dim.worldSphere.center.y;
++            out->z = js->elements[0].dim.worldSphere.center.z;
++            return true;
++        }
++        case COLSHAPE_TRIS: {
++            ColliderTris* t = (ColliderTris*)c;
++
++            if ((t->count <= 0) || (t->elements == NULL)) {
++                return false;
++            }
++            out->x = (t->elements[0].dim.vtx[0].x + t->elements[0].dim.vtx[1].x + t->elements[0].dim.vtx[2].x) / 3.0f;
++            out->y = (t->elements[0].dim.vtx[0].y + t->elements[0].dim.vtx[1].y + t->elements[0].dim.vtx[2].y) / 3.0f;
++            out->z = (t->elements[0].dim.vtx[0].z + t->elements[0].dim.vtx[1].z + t->elements[0].dim.vtx[2].z) / 3.0f;
++            return true;
++        }
++        default:
++            return false;
++    }
++}
++
++static void HPFx_GuardGlint(Vec3f* pos, f32 k) {
++    const HPFxPalette* pal = HPFx_Palette();
++    Color_RGBA8 core = { 245, 250, 255, (u8)(200 * k + 40) };
++    Color_RGBA8 edge = { 130, 180, 255, 255 };
++    HPFxParticle* p;
++
++    p = HPFx_Spawn(pos, HPFX_TEX_STAR, 9, (10.0f + 8.0f * k) * pal->size, 2.0f, core, edge);
++    p->rot = (s16)(Rand_ZeroOne() * 0x2000);
++    p->rotVel = 0x500;
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 7, (9.0f + 6.0f * k) * pal->size, 3.0f, HPFx_Alpha(core, (u8)(90 + 80 * k)), edge);
++}
++
++static void HPFx_UpdateGuardHints(PlayState* play) {
++    static struct {
++        Actor* actor;
++        s16 id;
++        u32 lastSeen;
++        u32 next;
++    } sHints[8];
++    Player* player = GET_PLAYER(play);
++    u32 frame = play->gameplayFrames;
++    s32 i;
++    s32 j;
++
++    if (!HPFx_GuardEnabled() || (player == NULL) || (play->csCtx.state != CS_STATE_IDLE)) {
++        return;
++    }
++    for (i = 0; i < play->colChkCtx.colACCount; i++) {
++        Collider* c = play->colChkCtx.colAC[i];
++        Actor* a;
++        Vec3f center;
++        s32 slot = -1;
++        s32 fresh;
++
++        if ((c == NULL) || !(c->acFlags & AC_ON) || !(c->acFlags & AC_HARD) || ((a = c->actor) == NULL) ||
++            ((a->category != ACTORCAT_ENEMY) && (a->category != ACTORCAT_BOSS)) || (a->xzDistToPlayer > 380.0f)) {
++            continue;
++        }
++        for (j = 0; j < ARRAY_COUNT(sHints); j++) {
++            if ((sHints[j].actor == a) && (sHints[j].id == a->id)) {
++                slot = j;
++                break;
++            }
++        }
++        if (slot < 0) {
++            for (j = 0; j < ARRAY_COUNT(sHints); j++) {
++                if ((u32)(frame - sHints[j].lastSeen) > 30) {
++                    slot = j;
++                    break;
++                }
++            }
++            if (slot < 0) {
++                continue;
++            }
++            sHints[slot].actor = a;
++            sHints[slot].id = a->id;
++            sHints[slot].lastSeen = frame - 100;
++        }
++        if (sHints[slot].lastSeen == frame) {
++            continue; // already handled this frame (an actor with more than one hard collider)
++        }
++        fresh = (u32)(frame - sHints[slot].lastSeen) > 4; // the guard just went up
++        sHints[slot].lastSeen = frame;
++        if (!fresh && ((s32)(frame - sHints[slot].next) < 0)) {
++            continue;
++        }
++        sHints[slot].next = frame + 30 + (u32)(Rand_ZeroOne() * 16.0f);
++        if (HPFx_ColliderCenter(c, &center)) {
++            center.x += Rand_CenteredFloat(6.0f);
++            center.y += Rand_CenteredFloat(6.0f);
++            center.z += Rand_CenteredFloat(6.0f);
++            HPFx_GuardGlint(&center, fresh ? 1.0f : 0.45f);
++        }
++    }
++}
++
++static void HPFx_GuardClash(PlayState* play, Player* player, Actor* enemy, Vec3f* hitPos, s32 heavy) {
++    static Actor* sLastActor = NULL;
++    static u32 sLastFrame = 0;
++    static f32 sFreqDeep = 0.78f;
++    static f32 sFreqHigh = 1.12f;
++    static f32 sVolLow = 0.7f;
++    const HPFxPalette* pal = HPFx_Palette();
++    Color_RGBA8 white = { 240, 248, 255, 255 };
++    Color_RGBA8 blue = { 120, 175, 255, 255 };
++    Color_RGBA8 spark = { 255, 244, 205, 255 };
++    Color_RGBA8 sparkEdge = { 255, 150, 40, 255 };
++    HPFxParticle* p;
++    Vec3f d;
++    f32 len;
++    s16 freeze;
++    s32 n;
++    s32 i;
++
++    if ((enemy == sLastActor) && ((u32)(play->gameplayFrames - sLastFrame) < 8)) {
++        return; // one clash per swing (shields with several collision spheres are hit more than once)
++    }
++    sLastActor = enemy;
++    sLastFrame = play->gameplayFrames;
++
++    d.x = player->actor.world.pos.x - hitPos->x;
++    d.y = 0.0f;
++    d.z = player->actor.world.pos.z - hitPos->z;
++    len = sqrtf(d.x * d.x + d.z * d.z);
++    if (len < 0.01f) {
++        d.x = Math_SinS(enemy->shape.rot.y);
++        d.z = Math_CosS(enemy->shape.rot.y);
++    } else {
++        d.x /= len;
++        d.z /= len;
++    }
++
++    // Flash and star at the contact point.
++    HPFx_Spawn(hitPos, HPFX_TEX_GLOW, 7, 34.0f * pal->size, 8.0f, white, blue);
++    p = HPFx_Spawn(hitPos, HPFX_TEX_STAR, 10, 26.0f * pal->size, 4.0f, white, blue);
++    p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
++    p->rotVel = 0x700;
++    // Shock wave on the shield plane, facing Link: reads as "this was blocked".
++    p = HPFx_Spawn(hitPos, HPFX_TEX_RING, 11, 6.0f * pal->size, 46.0f * pal->size, HPFx_Alpha(white, 220), blue);
++    p->flags |= HPFX_FLAG_WALL;
++    p->yaw = Math_Atan2S(d.z, d.x);
++    // Sparks thrown back toward Link.
++    n = HPFx_Count(heavy ? 22.0f : 15.0f);
++    for (i = 0; i < n; i++) {
++        f32 sp = 3.0f + Rand_ZeroOne() * 6.0f;
++
++        p = HPFx_Spawn(hitPos, HPFX_TEX_SPARK, 9 + (s16)(Rand_ZeroOne() * 8.0f), 4.5f * pal->size, 1.0f, spark,
++                       sparkEdge);
++        p->vel.x = d.x * sp + Rand_CenteredFloat(5.0f);
++        p->vel.y = 1.0f + Rand_ZeroOne() * 5.0f;
++        p->vel.z = d.z * sp + Rand_CenteredFloat(5.0f);
++        p->gravity = 0.4f;
++        p->drag = 0.9f;
++        p->flags |= HPFX_FLAG_STRETCH;
++    }
++
++    // Deep metal clang over the game's own hit sound.
++    Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REFLECT_SW, &enemy->projectedPos, 4, &sFreqDeep, &sVolLow,
++                         &gSfxDefaultReverb);
++    Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE_HARD, &enemy->projectedPos, 4, &sFreqHigh, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultReverb);
++
++    // Short freeze of both (3 updates, 4 with heavy weapons) and a small camera jolt.
++    freeze = heavy ? 5 : 4;
++    if (player->actor.freezeTimer < freeze) {
++        player->actor.freezeTimer = freeze;
++    }
++    if (enemy->freezeTimer < freeze) {
++        enemy->freezeTimer = freeze;
++    }
++    HPFx_Shake(play, heavy ? 4 : 3, 5, HPFx_ShakeStrength());
++    HPCombat_OnGuard(hitPos);
++}
++
 +void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo,
 +                      Vec3f* hitPos) {
 +    static u32 sLastStopFrame = 0;
@@ -5485,6 +5902,13 @@ index 00000000..dee652cc
 +    }
 +
 +    flags = atInfo->toucher.dmgFlags;
++    // Nemico che para con scudo, armatura o arma.
++    if (HPFx_GuardEnabled() && (ac->actor != NULL) && (ac->acFlags & AC_HARD) &&
++        ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
++        (flags & (DMG_SWORD | DMG_DEKU_STICK | DMG_HAMMER))) {
++        HPFx_GuardClash(play, player, ac->actor, hitPos,
++                        (flags & (DMG_HAMMER | DMG_SLASH_GIANT | DMG_JUMP_SLASH | DMG_SPIN_ATTACK)) != 0);
++    }
 +    // Sangue (o polvere d'ossa, linfa, scintille...) sui colpi che fanno danno a un nemico.
 +    if (HPFx_BloodEnabled() && (ac->actor != NULL) &&
 +        ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
@@ -5648,7 +6072,7 @@ index 00000000..dee652cc
 +#define HPFX_ATMO_FIREFLY_NIGHT (1 << 1) // only at night
 +#define HPFX_ATMO_LEAF (1 << 2)
 +#define HPFX_ATMO_DUST (1 << 3)
-+#define HPFX_AMBIENT_MAX 40
++#define HPFX_AMBIENT_MAX 22
 +
 +static u8 HPFx_AtmosphereForScene(s16 sceneNum) {
 +    switch (sceneNum) {
@@ -5701,6 +6125,7 @@ index 00000000..dee652cc
 +    s32 ambient = 0;
 +    s32 i;
 +    f32 intensity;
++    f32 ambientFloor;
 +
 +    if ((player == NULL) || !CVarGetInteger(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"), 0)) {
 +        return;
@@ -5725,18 +6150,16 @@ index 00000000..dee652cc
 +    }
 +
 +    if ((atmo & HPFX_ATMO_FIREFLY) || ((atmo & HPFX_ATMO_FIREFLY_NIGHT) && IS_NIGHT)) {
-+        if (Rand_ZeroOne() < 0.22f * intensity) {
++        if (Rand_ZeroOne() < 0.11f * intensity) {
 +            Color_RGBA8 prim = { 225, 255, 120, (u8)(IS_NIGHT ? 235 : 150) };
 +            Color_RGBA8 env = { 150, 230, 60, 255 };
 +
-+            HPFx_SpawnAmbient(player, HPFX_TEX_GLOW, 60 + (s16)(Rand_ZeroOne() * 60.0f), (2.6f + Rand_ZeroOne()) * pal->size,
++            HPFx_SpawnAmbient(player, HPFX_TEX_GLOW, 60 + (s16)(Rand_ZeroOne() * 60.0f), (1.8f + Rand_ZeroOne() * 0.9f) * pal->size,
 +                              prim, env, HPFX_FLAG_BLINK | HPFX_FLAG_WANDER);
 +        }
 +    }
 +    if (atmo & HPFX_ATMO_LEAF) {
-+        if (Rand_ZeroOne() < 0.10f * intensity) {
-+            Color_RGBA8 prim = { 130 + (u8)(Rand_ZeroOne() * 50.0f), 185, 70, 255 };
-+            Color_RGBA8 env = { 80, 130, 40, 255 };
++        if (Rand_ZeroOne() < 0.035f * intensity) {
 +            Vec3f pos;
 +            HPFxParticle* p;
 +            f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
@@ -5745,22 +6168,29 @@ index 00000000..dee652cc
 +            pos.x = player->actor.world.pos.x + cosf(yaw) * r;
 +            pos.y = player->actor.floorHeight + 130.0f + Rand_ZeroOne() * 60.0f;
 +            pos.z = player->actor.world.pos.z + sinf(yaw) * r;
-+            p = HPFx_Spawn(&pos, HPFX_TEX_LEAF, 90 + (s16)(Rand_ZeroOne() * 40.0f), 3.2f * pal->size, 3.2f * pal->size,
-+                           prim, env);
-+            p->flags |= HPFX_FLAG_SWAY | HPFX_FLAG_AMBIENT | HPFX_FLAG_FADE_IN;
-+            p->gravity = 0.04f;
-+            p->drag = 0.97f;
-+            p->vel.x = 0.4f + Rand_ZeroOne() * 0.4f;
-+            p->rot = (s16)(Rand_ZeroOne() * 0xFFFF);
-+            p->rotVel = (s16)Rand_CenteredFloat(0x500);
++            {
++                // Ground under the leaf itself (slopes, ledges); no ground or a drop of more than 300: skip it.
++                CollisionPoly* poly;
++                Vec3f q = { pos.x, pos.y, pos.z };
++                f32 floorY = BgCheck_EntityRaycastFloor1(&play->colCtx, &poly, &q);
++
++                if ((floorY <= BGCHECK_Y_MIN) || (floorY < player->actor.floorHeight - 300.0f) || (floorY > pos.y - 20.0f)) {
++                    return;
++                }
++                ambientFloor = floorY;
++            }
++            p = HPFx_SpawnLeaf(&pos, ambientFloor, 260 + (s16)(Rand_ZeroOne() * 80.0f),
++                               (2.2f + Rand_ZeroOne() * 0.8f) * pal->size);
++            p->flags |= HPFX_FLAG_AMBIENT | HPFX_FLAG_FADE_IN;
++            p->vel.x = 0.25f + Rand_ZeroOne() * 0.3f; // light breeze
 +        }
 +    }
 +    if (atmo & HPFX_ATMO_DUST) {
-+        if (Rand_ZeroOne() < 0.20f * intensity) {
++        if (Rand_ZeroOne() < 0.09f * intensity) {
 +            Color_RGBA8 prim = pal->dust;
 +
-+            prim.a = 80;
-+            HPFx_SpawnAmbient(player, HPFX_TEX_DUST, 70 + (s16)(Rand_ZeroOne() * 50.0f), (1.4f + Rand_ZeroOne() * 1.2f) * pal->size,
++            prim.a = 55;
++            HPFx_SpawnAmbient(player, HPFX_TEX_DUST, 70 + (s16)(Rand_ZeroOne() * 50.0f), (0.9f + Rand_ZeroOne() * 0.8f) * pal->size,
 +                              prim, pal->dust, HPFX_FLAG_WANDER);
 +        }
 +    }
@@ -8514,10 +8944,10 @@ index 00000000..c9bf030c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..3f0fae82
+index 00000000..7117944e
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,277 @@
+@@ -0,0 +1,279 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -8547,6 +8977,8 @@ index 00000000..3f0fae82
 +        { "Trail Color by Weapon", { "Colore scia per arma", "Ogni arma lascia una scia del suo colore: Spada Kokiri verde, Spada Suprema blu,\nSpada di Biggoron oro, Bastone Deku arancio brace, Martello Megaton argento." } },
 +        { "Blood", { "Sangue", "I nemici sanguinano quando i tuoi colpi fanno danno: le gocce volano nella direzione\ndel colpo e lasciano macchie a terra che svaniscono dopo qualche secondo. Molto di più\ncon riposte e colpi mortali.\nNon tutti sanguinano rosso: scheletri e mummie fanno polvere d'ossa, i fantasmi\nectoplasma viola, piante e meduse linfa verde, nemici corazzati e di pietra solo\nscintille, nemici di fuoco braci, Freezard schegge di ghiaccio." } },
 +        { "Blood Amount: %.2fx", { "Quantità di sangue: %.2fx", "Quante gocce fa ogni colpo." } },
++        { "Smooth Swim Camera", { "Telecamera nuoto fluida", "Quando Link si tuffa la telecamera lo segue sott'acqua invece di restare\nferma in superficie. L'effetto onda quando entri in acqua è più breve e morbido\ne sott'acqua la telecamera non trema più." } },
++        { "Shield Clash", { "Impatto sugli scudi", "Si capisce subito quando un nemico para la tua arma (scudo, armatura, spada):\ngrande lampo e scintille, onda d'urto sullo scudo, clang metallico profondo,\nbreve fermo immagine, scossa della telecamera e icona \"Bloccato\".\nI nemici in guardia fanno brillare lo scudo, così vedi che sono coperti prima\ndi colpire: aggirali o aspetta un'apertura." } },
 +        { "Blood Stains", { "Macchie di sangue", "Le gocce lasciano macchie a terra (e una pozza dopo un colpo mortale)." } },
 +        { "Cinematic Executions", { "Esecuzioni cinematiche", "Riposte e colpi mortali in stile Sekiro: Link affonda la spada (la grande stoccata\nfinale per il colpo mortale), la telecamera stacca di lato per un istante e gira piano,\nil nemico barcolla all'indietro, poi Link estrae la lama e fa un passo indietro.\nNon sui boss e non dove la telecamera non ha spazio." } },
 +        { "Animation Strength: %.2fx", { "Intensità animazioni: %.2fx", "Quanto sono forti i movimenti extra." } },
@@ -8634,7 +9066,7 @@ index 00000000..3f0fae82
 +        { "Heavy", { "Pesante", nullptr } },
 +        { "Roll While Locked On", { "Capriola con l'aggancio", "Con l'aggancio attivo, A + sinistra/destra/indietro fa una capriola in quella direzione\n(al posto del salto laterale e del salto all'indietro), con l'invincibilità della capriola.\nMeglio insieme a \"Invincibilità nella capriola\"." } },
 +        { "Section: Enemies", { "Sezione: Nemici", nullptr } },
-+        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Volvagia, Ganon)\n- tutti i boss e quasi tutti i nemici comuni attaccano prima e più spesso\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
++        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Volvagia, Ganon)\n- tutti i boss e quasi tutti i nemici comuni attaccano prima e più spesso\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi\n- i gruppi non aspettano più il loro turno: ogni tanto un nemico che non hai agganciato\n  ti attacca di lato o alle spalle (uno alla volta)\n- ritmo degli attacchi variabile (Stalfos, Lucertolo): normale, ritardato (carica lenta e\n  poi colpo improvviso) o rapido, così non puoi parare a memoria\n- Stalfos e Gerudo possono contrattaccare subito dopo aver parato la tua spada.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
 +        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita sottili sopra i nemici (stile Dark Souls), con una parte gialla\nche mostra il danno appena fatto. Visibili per il bersaglio agganciato e per i\nnemici colpiti negli ultimi secondi. Solo i boss mostrano il nome.\nSostituiscono la barra di SoH." } },
 +        { "Mini-Boss Bars", { "Barra anche per i mini-boss", "Anche Link Oscuro, Nocca di Ferro, Mano Morta e Grande Octorok hanno la barra in basso." } },
 +        { "Stalfos", { "Stalfos", nullptr } },
@@ -9125,10 +9557,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..8c95ee9c
+index 00000000..d05ace7b
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,795 @@
+@@ -0,0 +1,812 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -9383,6 +9815,13 @@ index 00000000..8c95ee9c
 +        .CVar(CVAR_ENHANCEMENT("HPHeavy.Shake"))
 +        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
 +            "0 turns the camera shake off."));
++    AddWidget(path, "Shield Clash", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPGuard.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Makes it obvious when an enemy blocks your weapon (shield, armor, sword):\n"
++                                           "big flash and sparks, a shock wave on the shield, a deep metal clang,\n"
++                                           "a short freeze, a camera jolt and a \"Blocked\" shield icon.\n"
++                                           "Enemies that are guarding show a glint on the shield, so you can see\n"
++                                           "they are covered before you swing: go around them or wait for an opening."));
 +    AddWidget(path, "Perfect Parry (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPParry.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Raise the shield just before a hit lands to parry perfectly:\n"
@@ -9551,6 +9990,11 @@ index 00000000..8c95ee9c
 +        })
 +        .CVar(CVAR_ENHANCEMENT("HPAtmosphere.Intensity"))
 +        .Options(FloatSliderOptions().Min(0.25f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx"));
++    AddWidget(path, "Smooth Swim Camera", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPCamera.Swim"))
++        .Options(CheckboxOptions().Tooltip("When Link dives the camera follows him under water instead of\n"
++                                           "staying stuck at the surface. The wobble when entering the water\n"
++                                           "is shorter and softer and the camera no longer shakes under water."));
 +    path = { "Extra", "Challenge", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Difficulty", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Apply Souls Preset", WIDGET_BUTTON)
@@ -9572,7 +10016,12 @@ index 00000000..8c95ee9c
 +            "- they rush in when you are knocked down or your guard is broken\n"
 +            "- some heavy attacks are UNBLOCKABLE: a red symbol appears above the enemy,\n"
 +            "  you must roll away (a block knocks you down)\n"
-+            "- bosses get more aggressive at 66% and 33% health, with feints and new patterns.\n"
++            "- bosses get more aggressive at 66% and 33% health, with feints and new patterns\n"
++            "- groups no longer wait their turn: now and then an enemy you are not locked on\n"
++            "  comes at you from the side or from behind (one at a time)\n"
++            "- mixed attack rhythm (Stalfos, Lizalfos): normal, delayed (slow wind-up, then a\n"
++            "  sudden strike) or quick, so you cannot parry on autopilot\n"
++            "- Stalfos and Gerudo can strike back right after blocking your sword.\n"
 +            "Made to be played with Stamina, Perfect Parry and Roll While Locked On."));
 +    AddWidget(path, "Souls: Damage Taken", WIDGET_CVAR_COMBOBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
@@ -10182,6 +10631,80 @@ index 77c5abce..a016d8ca 100644
  
      if (actor->colorFilterTimer != 0) {
          if (actor->colorFilterParams & 0x2000) {
+diff --git a/soh/src/code/z_camera.c b/soh/src/code/z_camera.c
+index 3343be05..08561f02 100644
+--- a/soh/src/code/z_camera.c
++++ b/soh/src/code/z_camera.c
+@@ -7268,6 +7268,12 @@ void Camera_PrintSettings(Camera* camera) {
+     }
+ }
+ 
++// HarkinianPad: smoother swimming camera. The camera follows Link under water when he dives instead of
++// freezing at the surface, and the screen wobble and shake under water are softer.
++static s32 HP_SwimCamOn(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPCamera.Swim"), 0);
++}
++
+ s32 Camera_UpdateWater(Camera* camera) {
+     f32 waterY;
+     s16 newQuakeId;
+@@ -7283,7 +7289,7 @@ s32 Camera_UpdateWater(Camera* camera) {
+     }
+ 
+     if (camera->unk_14C & 0x200) {
+-        if (player->stateFlags2 & PLAYER_STATE2_DIVING) {
++        if ((player->stateFlags2 & PLAYER_STATE2_DIVING) && !HP_SwimCamOn()) {
+             Camera_ChangeSettingFlags(camera, CAM_SET_PIVOT_WATER_SURFACE, 6);
+             camera->unk_14C |= (s16)0x8000;
+         } else if (camera->unk_14C & (s16)0x8000) {
+@@ -7345,7 +7351,7 @@ s32 Camera_UpdateWater(Camera* camera) {
+             camera->unk_14C |= 0x100;
+             osSyncPrintf("kankyo changed water, sound on\n");
+             Environment_EnableUnderwaterLights(camera->play, waterLightsIndex);
+-            camera->waterDistortionTimer = 80;
++            camera->waterDistortionTimer = HP_SwimCamOn() ? 45 : 80;
+         }
+ 
+         Audio_SetExtraFilter(0x20);
+@@ -7358,8 +7364,12 @@ s32 Camera_UpdateWater(Camera* camera) {
+ 
+         if ((*quakeId == -1) || (Quake_GetCountdown(*quakeId) == 0xA)) {
+             if (*quakeId = newQuakeId = Quake_Add(camera, 5U), newQuakeId != 0) {
+-                Quake_SetSpeed(*quakeId, 550);
+-                Quake_SetQuakeValues(*quakeId, 1, 1, 180, 0);
++                Quake_SetSpeed(*quakeId, HP_SwimCamOn() ? 300 : 550);
++                if (HP_SwimCamOn()) {
++                    Quake_SetQuakeValues(*quakeId, 1, 0, 70, 0); // slow, gentle drift instead of a shake
++                } else {
++                    Quake_SetQuakeValues(*quakeId, 1, 1, 180, 0);
++                }
+                 Quake_SetCountdown(*quakeId, 1000);
+             }
+         }
+@@ -7463,6 +7473,13 @@ void Camera_UpdateDistortion(Camera* camera) {
+             speed = 0.2f;
+             scaleFactor = camera->waterDistortionTimer / 80.0f;
+             speedFactor = 1.0f;
++            if (HP_SwimCamOn()) {
++                // Entering the water: a short, soft ripple that fades out smoothly.
++                f32 t = camera->waterDistortionTimer / 45.0f;
++
++                scaleFactor = t * t * 0.35f;
++                speed = 0.12f;
++            }
+         } else if (camera->distortionFlags & DISTORTION_UNDERWATER_WEAK) {
+             depthPhaseStep = 359.2f;
+             screenPlanePhaseStep = -18.5f;
+@@ -7477,6 +7494,9 @@ void Camera_UpdateDistortion(Camera* camera) {
+                  0.45f) +
+                 (camera->speedRatio * 0.45f);
+             speedFactor = scaleFactor;
++            if (HP_SwimCamOn()) {
++                scaleFactor *= 0.55f;
++            }
+         } else if (camera->distortionFlags & DISTORTION_HOT_ROOM) {
+             // Gives the hot-room a small mirage-like appearance
+             depthPhaseStep = 0.0f;
 diff --git a/soh/src/code/z_collision_check.c b/soh/src/code/z_collision_check.c
 index be81fcca..99b8e55a 100644
 --- a/soh/src/code/z_collision_check.c
@@ -11856,7 +12379,7 @@ index 9c037ad6..5387bd67 100644
      this->speedXZ = 0.0f;
      this->actor.speedXZ = 0.0f;
 diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
-index b0bbb0eb..fcae1e9a 100644
+index b0bbb0eb..fc20e39e 100644
 --- a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
 +++ b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
 @@ -5,6 +5,7 @@
@@ -11867,6 +12390,15 @@ index b0bbb0eb..fcae1e9a 100644
  #include "objects/object_geldb/object_geldb.h"
  #include "soh/Enhancements/randomizer/randomizer_entrance.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
+@@ -330,7 +331,7 @@ s32 EnGeldB_ReactToPlayer(PlayState* play, EnGeldB* this, s16 arg2) {
+         } else {
+             s16 angleToFacingLink = player->actor.shape.rot.y - thisx->shape.rot.y;
+ 
+-            if ((thisx->xzDistToPlayer <= 45.0f) && !Actor_OtherIsTargeted(play, thisx) &&
++            if ((thisx->xzDistToPlayer <= 45.0f) && !HPAI_OtherIsTargeted(play, thisx) &&
+                 ((play->gameplayFrames & 7) || (ABS(angleToFacingLink) < 0x38E0))) {
+                 EnGeldB_SetupSlash(this);
+                 return true;
 @@ -417,7 +418,7 @@ void EnGeldB_Flee(EnGeldB* this, PlayState* play) {
  void EnGeldB_SetupReady(EnGeldB* this) {
      Animation_MorphToLoop(&this->skelAnime, &gGerudoRedNeutralAnim, -4.0f);
@@ -11876,7 +12408,7 @@ index b0bbb0eb..fcae1e9a 100644
      this->actor.speedXZ = 0.0f;
      this->actor.world.rot.y = this->actor.shape.rot.y;
      EnGeldB_SetupAction(this, EnGeldB_Ready);
-@@ -453,10 +454,18 @@ void EnGeldB_Ready(EnGeldB* this, PlayState* play) {
+@@ -453,11 +454,19 @@ void EnGeldB_Ready(EnGeldB* this, PlayState* play) {
          if ((this->actor.xzDistToPlayer < 100.0f) && (player->meleeWeaponState != 0) && (ABS(angleToLink) >= 0x1F40)) {
              this->actor.shape.rot.y = this->actor.world.rot.y = this->actor.yawTowardsPlayer;
              EnGeldB_SetupCircle(this);
@@ -11892,10 +12424,56 @@ index b0bbb0eb..fcae1e9a 100644
              if (Actor_IsFacingPlayer(&this->actor, 30 * 0x10000 / 360)) {
                  if ((210.0f > this->actor.xzDistToPlayer) && (this->actor.xzDistToPlayer > 150.0f) &&
 -                    (Rand_ZeroOne() < 0.3f)) {
+-                    if (Actor_OtherIsTargeted(play, &this->actor) || (Rand_ZeroOne() > 0.5f) ||
 +                    (Rand_ZeroOne() < (HPAI_On() ? 0.5f : 0.3f))) {
-                     if (Actor_OtherIsTargeted(play, &this->actor) || (Rand_ZeroOne() > 0.5f) ||
++                    if (HPAI_OtherIsTargeted(play, &this->actor) || (Rand_ZeroOne() > 0.5f) ||
                          (ABS(angleToLink) < 0x38E0)) {
                          EnGeldB_SetupRollForward(this);
+                     } else {
+@@ -524,10 +533,10 @@ void EnGeldB_Advance(EnGeldB* this, PlayState* play) {
+                 EnGeldB_SetupReady(this);
+             }
+         } else if (this->actor.xzDistToPlayer < 90.0f) {
+-            if (!Actor_OtherIsTargeted(play, &this->actor) &&
++            if (!HPAI_OtherIsTargeted(play, &this->actor) &&
+                 (Rand_ZeroOne() > 0.03f || (this->actor.xzDistToPlayer <= 45.0f && facingAngletoLink < 0x38E0))) {
+                 EnGeldB_SetupSlash(this);
+-            } else if (Actor_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
++            } else if (HPAI_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
+                 EnGeldB_SetupRollBack(this);
+             } else {
+                 EnGeldB_SetupCircle(this);
+@@ -587,7 +596,7 @@ void EnGeldB_RollForward(EnGeldB* this, PlayState* play) {
+             if (ABS(facingAngleToLink) < 0x38E0) {
+                 this->lookTimer = 20;
+             }
+-        } else if (!Actor_OtherIsTargeted(play, &this->actor) &&
++        } else if (!HPAI_OtherIsTargeted(play, &this->actor) &&
+                    (Rand_ZeroOne() > 0.5f || (ABS(facingAngleToLink) < 0x3FFC))) {
+             EnGeldB_SetupSlash(this);
+         } else {
+@@ -726,10 +735,10 @@ void EnGeldB_Circle(EnGeldB* this, PlayState* play) {
+             Audio_PlayActorSound2(&this->actor, NA_SE_EN_GERUDOFT_BREATH);
+         }
+         if ((Math_CosS(angleBehindLink - this->actor.shape.rot.y) < -0.85f) &&
+-            !Actor_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer <= 45.0f)) {
++            !HPAI_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer <= 45.0f)) {
+             EnGeldB_SetupSlash(this);
+         } else if (--this->timer == 0) {
+-            if (Actor_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
++            if (HPAI_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
+                 EnGeldB_SetupRollBack(this);
+             } else {
+                 EnGeldB_SetupReady(this);
+@@ -822,7 +831,7 @@ void EnGeldB_SpinDodge(EnGeldB* this, PlayState* play) {
+     if (this->timer == 0) {
+         this->actor.shape.rot.y = this->actor.yawTowardsPlayer;
+         if (!EnGeldB_DodgeRanged(play, this)) {
+-            if (!Actor_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer <= 70.0f)) {
++            if (!HPAI_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer <= 70.0f)) {
+                 EnGeldB_SetupSlash(this);
+             } else {
+                 EnGeldB_SetupRollBack(this);
 @@ -873,9 +882,13 @@ void EnGeldB_Slash(EnGeldB* this, PlayState* play) {
              if (angleToLink > 0x4000) {
                  this->lookTimer = 20;
@@ -11924,6 +12502,70 @@ index b0bbb0eb..fcae1e9a 100644
  }
  
  void EnGeldB_SpinAttack(EnGeldB* this, PlayState* play) {
+@@ -989,7 +1007,7 @@ void EnGeldB_SetupRollBack(EnGeldB* this) {
+ 
+ void EnGeldB_RollBack(EnGeldB* this, PlayState* play) {
+     if (SkelAnime_Update(&this->skelAnime)) {
+-        if (!Actor_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer < 170.0f) &&
++        if (!HPAI_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer < 170.0f) &&
+             (this->actor.xzDistToPlayer > 140.0f) && (Rand_ZeroOne() < 0.2f)) {
+             EnGeldB_SetupSpinAttack(this);
+         } else if (play->gameplayFrames & 1) {
+@@ -1072,7 +1090,7 @@ void EnGeldB_Damaged(EnGeldB* this, PlayState* play) {
+             (this->actor.xzDistToPlayer < 90.0f)) {
+             EnGeldB_SetupJump(this);
+         } else if (!EnGeldB_DodgeRanged(play, this)) {
+-            if ((this->actor.xzDistToPlayer <= 45.0f) && !Actor_OtherIsTargeted(play, &this->actor) &&
++            if ((this->actor.xzDistToPlayer <= 45.0f) && !HPAI_OtherIsTargeted(play, &this->actor) &&
+                 (play->gameplayFrames & 7)) {
+                 EnGeldB_SetupSlash(this);
+             } else {
+@@ -1108,7 +1126,7 @@ void EnGeldB_Jump(EnGeldB* this, PlayState* play) {
+         this->actor.speedXZ = 0.0f;
+         this->actor.velocity.y = 0.0f;
+         this->actor.world.pos.y = this->actor.floorHeight;
+-        if (!Actor_OtherIsTargeted(play, &this->actor)) {
++        if (!HPAI_OtherIsTargeted(play, &this->actor)) {
+             EnGeldB_SetupSlash(this);
+         } else {
+             EnGeldB_SetupReady(this);
+@@ -1154,7 +1172,7 @@ void EnGeldB_Block(EnGeldB* this, PlayState* play) {
+                 }
+             } else {
+                 angleFacingLink = player->actor.shape.rot.y - this->actor.shape.rot.y;
+-                if (!Actor_OtherIsTargeted(play, &this->actor) &&
++                if (!HPAI_OtherIsTargeted(play, &this->actor) &&
+                     ((play->gameplayFrames & 1) || (ABS(angleFacingLink) < 0x38E0))) {
+                     EnGeldB_SetupSlash(this);
+                 } else {
+@@ -1285,12 +1303,12 @@ void EnGeldB_Sidestep(EnGeldB* this, PlayState* play) {
+                 s16 angleFacingPlayer2 = player2->actor.shape.rot.y - this->actor.shape.rot.y;
+ 
+                 this->actor.world.rot.y = this->actor.shape.rot.y;
+-                if ((this->actor.xzDistToPlayer <= 45.0f) && !Actor_OtherIsTargeted(play, &this->actor) &&
++                if ((this->actor.xzDistToPlayer <= 45.0f) && !HPAI_OtherIsTargeted(play, &this->actor) &&
+                     (!(play->gameplayFrames & 3) || (ABS(angleFacingPlayer2) < 0x38E0))) {
+                     EnGeldB_SetupSlash(this);
+                 } else if ((210.0f > this->actor.xzDistToPlayer) && (this->actor.xzDistToPlayer > 150.0f) &&
+                            !(play->gameplayFrames & 1)) {
+-                    if (Actor_OtherIsTargeted(play, &this->actor) || (Rand_ZeroOne() > 0.5f) ||
++                    if (HPAI_OtherIsTargeted(play, &this->actor) || (Rand_ZeroOne() > 0.5f) ||
+                         (ABS(angleFacingPlayer2) < 0x38E0)) {
+                         EnGeldB_SetupRollForward(this);
+                     } else {
+@@ -1364,6 +1382,12 @@ void EnGeldB_CollisionCheck(EnGeldB* this, PlayState* play) {
+     if (this->blockCollider.base.acFlags & AC_BOUNCED) {
+         this->blockCollider.base.acFlags &= ~AC_BOUNCED;
+         this->bodyCollider.base.acFlags &= ~AC_HIT;
++        // HarkinianPad: after blocking Link's sword the Gerudo may answer at once with a slash.
++        if ((this->action == GELDB_BLOCK) && (this->blockCollider.base.ac == &GET_PLAYER(play)->actor) &&
++            HPAI_GuardCounter(&this->actor, 0.5f)) {
++            this->actor.world.rot.y = this->actor.shape.rot.y = this->actor.yawTowardsPlayer;
++            EnGeldB_SetupSlash(this);
++        }
+     } else if ((this->bodyCollider.base.acFlags & AC_HIT) && (this->action >= GELDB_READY) &&
+                (this->spinAttackState < 2)) {
+         this->bodyCollider.base.acFlags &= ~AC_HIT;
 diff --git a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c b/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
 index 0659cac2..de585493 100644
 --- a/soh/src/overlays/actors/ovl_En_Horse/z_en_horse.c
@@ -12455,7 +13097,7 @@ index c4e15cf8..b1335ab9 100644
  }
  
 diff --git a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
-index 0d1931da..60f1e92b 100644
+index 0d1931da..78ecae82 100644
 --- a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
 +++ b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
 @@ -5,6 +5,7 @@
@@ -12475,6 +13117,15 @@ index 0d1931da..60f1e92b 100644
      this->actor.speedXZ = 0.0f;
      this->actor.world.rot.y = this->actor.shape.rot.y;
      EnTest_SetupAction(this, EnTest_Idle);
+@@ -579,7 +580,7 @@ void EnTest_WalkAndBlock(EnTest* this, PlayState* play) {
+     if (!EnTest_ReactToProjectile(play, this)) {
+         this->timer++;
+ 
+-        if (Actor_OtherIsTargeted(play, &this->actor)) {
++        if (HPAI_OtherIsTargeted(play, &this->actor)) {
+             checkDist = 150.0f;
+         }
+ 
 @@ -657,10 +658,29 @@ void EnTest_WalkAndBlock(EnTest* this, PlayState* play) {
              this->timer += (s16)(Rand_ZeroOne() * 5.0f);
          }
@@ -12515,11 +13166,40 @@ index 0d1931da..60f1e92b 100644
      this->unk_7EC = 0.0f;
      this->actor.world.rot.y = this->actor.shape.rot.y;
      EnTest_SetupAction(this, func_80860F84);
-@@ -924,7 +944,15 @@ void EnTest_SlashDown(EnTest* this, PlayState* play) {
+@@ -845,7 +865,7 @@ void func_80860F84(EnTest* this, PlayState* play) {
+             }
+         }
+ 
+-        if (Actor_OtherIsTargeted(play, &this->actor)) {
++        if (HPAI_OtherIsTargeted(play, &this->actor)) {
+             checkDist = 200.0f;
+         }
+ 
+@@ -898,6 +918,7 @@ void EnTest_SetupSlashDown(EnTest* this) {
+     this->swordCollider.base.atFlags &= ~AT_BOUNCED;
+     this->unk_7C8 = 0x10;
+     this->actor.speedXZ = 0.0f;
++    HPAI_TempoStart(&this->actor); // HarkinianPad: random attack rhythm (normal, delayed, quick)
+     EnTest_SetupAction(this, EnTest_SlashDown);
+     this->swordCollider.info.toucher.damage = 16;
+ 
+@@ -913,7 +934,7 @@ void EnTest_SlashDown(EnTest* this, PlayState* play) {
+         Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 0xBB8, 0);
      }
  
+-    if ((s32)this->skelAnime.curFrame == 7) {
++    if (HPAI_On() ? Animation_OnFrame(&this->skelAnime, 7.0f) : ((s32)this->skelAnime.curFrame == 7)) {
+         Audio_PlayActorSound2(&this->actor, NA_SE_EN_STAL_SAKEBI);
+     }
+ 
+@@ -923,8 +944,18 @@ void EnTest_SlashDown(EnTest* this, PlayState* play) {
+         this->meleeWeaponState = 0;
+     }
+ 
++    this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 7.0f, 1.0f);
      if (SkelAnime_Update(&this->skelAnime)) {
 -        if ((play->gameplayFrames % 2) != 0) {
++        this->skelAnime.playSpeed = 1.0f;
 +        if (HPAI_On() && (this->actor.xzDistToPlayer < 120.0f)) {
 +            // HarkinianPad: combos. Usually follows up with the rising slash, sometimes pauses
 +            // (recovery) to bait a counter.
@@ -12532,7 +13212,7 @@ index 0d1931da..60f1e92b 100644
              EnTest_SetupSlashDownEnd(this);
          } else {
              EnTest_SetupSlashUp(this);
-@@ -952,9 +980,9 @@ void EnTest_SlashDownEnd(EnTest* this, PlayState* play) {
+@@ -952,9 +983,9 @@ void EnTest_SlashDownEnd(EnTest* this, PlayState* play) {
              }
          }
  
@@ -12544,7 +13224,7 @@ index 0d1931da..60f1e92b 100644
              return;
          }
  
-@@ -1019,6 +1047,12 @@ void EnTest_SlashUp(EnTest* this, PlayState* play) {
+@@ -1019,6 +1050,12 @@ void EnTest_SlashUp(EnTest* this, PlayState* play) {
      }
  
      if (SkelAnime_Update(&this->skelAnime)) {
@@ -12557,7 +13237,7 @@ index 0d1931da..60f1e92b 100644
          EnTest_SetupSlashDown(this);
      }
  }
-@@ -1086,6 +1120,10 @@ void EnTest_SetupJumpslash(EnTest* this) {
+@@ -1086,6 +1123,10 @@ void EnTest_SetupJumpslash(EnTest* this) {
      this->swordCollider.base.atFlags &= ~AT_BOUNCED;
      EnTest_SetupAction(this, EnTest_Jumpslash);
      this->swordCollider.info.toucher.damage = 32;
@@ -12568,6 +13248,46 @@ index 0d1931da..60f1e92b 100644
  
      if (this->unk_7DE != 0) {
          this->unk_7DE = 3;
+@@ -1345,7 +1386,7 @@ void EnTest_Stunned(EnTest* this, PlayState* play) {
+ 
+ // a variation of sidestep
+ void func_808627C4(EnTest* this, PlayState* play) {
+-    if (Actor_OtherIsTargeted(play, &this->actor)) {
++    if (HPAI_OtherIsTargeted(play, &this->actor)) {
+         func_80860EC0(this);
+         return;
+     }
+@@ -1421,7 +1462,7 @@ void func_808628C8(EnTest* this, PlayState* play) {
+ 
+     this->actor.world.rot.y = this->actor.shape.rot.y + 0x3FFF;
+ 
+-    if (Actor_OtherIsTargeted(play, &this->actor)) {
++    if (HPAI_OtherIsTargeted(play, &this->actor)) {
+         checkDist = 200.0f;
+     }
+ 
+@@ -1457,7 +1498,7 @@ void func_808628C8(EnTest* this, PlayState* play) {
+     }
+ 
+     if (this->timer == 0) {
+-        if (Actor_OtherIsTargeted(play, &this->actor)) {
++        if (HPAI_OtherIsTargeted(play, &this->actor)) {
+             EnTest_SetupIdle(this);
+         } else if (Actor_IsTargeted(play, &this->actor)) {
+             if (!EnTest_ReactToProjectile(play, this)) {
+@@ -1662,6 +1703,12 @@ void EnTest_UpdateDamage(EnTest* this, PlayState* play) {
+         if (this->unk_7C8 >= 0xA) {
+             this->actor.speedXZ = -4.0f;
+         }
++        // HarkinianPad: after blocking Link's sword the Stalfos may strike back at once with the rising slash.
++        if (((this->unk_7C8 == 0xD) || (this->unk_7C8 == 0x15) || (this->unk_7C8 == 0x16)) &&
++            (this->shieldCollider.base.ac == &player->actor) && HPAI_GuardCounter(&this->actor, 0.45f)) {
++            this->actor.world.rot.y = this->actor.shape.rot.y = this->actor.yawTowardsPlayer;
++            EnTest_SetupSlashUp(this);
++        }
+     } else if (this->bodyCollider.base.acFlags & AC_HIT) {
+         this->bodyCollider.base.acFlags &= ~AC_HIT;
+ 
 diff --git a/soh/src/overlays/actors/ovl_En_Tite/z_en_tite.c b/soh/src/overlays/actors/ovl_En_Tite/z_en_tite.c
 index 2b9896f9..e66e12e3 100644
 --- a/soh/src/overlays/actors/ovl_En_Tite/z_en_tite.c
@@ -12644,7 +13364,7 @@ index 42bf5f7e..bee7b9d6 100644
      if (this->actor.params == WMT_SHADOWTAG) {
          if ((player->stateFlags1 & PLAYER_STATE1_FIRST_PERSON) || (player->stateFlags1 & PLAYER_STATE1_IN_WATER) ||
 diff --git a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
-index 9a3d0c68..09fc9423 100644
+index 9a3d0c68..a050ced6 100644
 --- a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 +++ b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 @@ -5,6 +5,7 @@
@@ -12655,6 +13375,15 @@ index 9a3d0c68..09fc9423 100644
  #include "vt.h"
  #include "overlays/actors/ovl_En_Encount1/z_en_encount1.h"
  #include "objects/object_wf/object_wf.h"
+@@ -357,7 +358,7 @@ s32 EnWf_ChangeAction(PlayState* play, EnWf* this, s16 mustChoose) {
+ 
+         playerFacingAngleDiff = player->actor.shape.rot.y - this->actor.shape.rot.y;
+ 
+-        if ((this->actor.xzDistToPlayer <= 80.0f) && !Actor_OtherIsTargeted(play, &this->actor) &&
++        if ((this->actor.xzDistToPlayer <= 80.0f) && !HPAI_OtherIsTargeted(play, &this->actor) &&
+             (((play->gameplayFrames % 8) != 0) || (ABS(playerFacingAngleDiff) < 0x38E0))) {
+             EnWf_SetupSlash(this);
+             return true;
 @@ -417,7 +418,7 @@ void EnWf_WaitToAppear(EnWf* this, PlayState* play) {
  void EnWf_SetupWait(EnWf* this) {
      Animation_MorphToLoop(&this->skelAnime, &gWolfosWaitingAnim, -4.0f);
@@ -12664,6 +13393,28 @@ index 9a3d0c68..09fc9423 100644
      this->actor.speedXZ = 0.0f;
      this->actor.world.rot.y = this->actor.shape.rot.y;
      EnWf_SetupAction(this, EnWf_Wait);
+@@ -508,7 +509,7 @@ void EnWf_RunAtPlayer(EnWf* this, PlayState* play) {
+         Math_SmoothStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 1, 0x2EE, 0);
+         this->actor.world.rot.y = this->actor.shape.rot.y;
+ 
+-        if (Actor_OtherIsTargeted(play, &this->actor)) {
++        if (HPAI_OtherIsTargeted(play, &this->actor)) {
+             baseRange = 150.0f;
+         }
+ 
+@@ -548,10 +549,10 @@ void EnWf_RunAtPlayer(EnWf* this, PlayState* play) {
+         } else if (this->actor.xzDistToPlayer < (90.0f + baseRange)) {
+             s16 temp_v1 = player->actor.shape.rot.y - this->actor.shape.rot.y;
+ 
+-            if (!Actor_OtherIsTargeted(play, &this->actor) &&
++            if (!HPAI_OtherIsTargeted(play, &this->actor) &&
+                 ((Rand_ZeroOne() > 0.03f) || ((this->actor.xzDistToPlayer <= 80.0f) && (ABS(temp_v1) < 0x38E0)))) {
+                 EnWf_SetupSlash(this);
+-            } else if (Actor_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
++            } else if (HPAI_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
+                 EnWf_SetupBackflipAway(this);
+             } else {
+                 EnWf_SetupRunAroundPlayer(this);
 @@ -626,7 +627,7 @@ void EnWf_SetupRunAroundPlayer(EnWf* this) {
      this->skelAnime.playSpeed = this->actor.speedXZ = 6.0f;
      this->skelAnime.playSpeed *= 0.175f;
@@ -12673,11 +13424,21 @@ index 9a3d0c68..09fc9423 100644
      this->action = WOLFOS_ACTION_RUN_AROUND_PLAYER;
      this->runSpeed = 0.0f;
  
-@@ -702,6 +703,17 @@ void EnWf_RunAroundPlayer(EnWf* this, PlayState* play) {
+@@ -663,7 +664,7 @@ void EnWf_RunAroundPlayer(EnWf* this, PlayState* play) {
+             }
+         }
+ 
+-        if (Actor_OtherIsTargeted(play, &this->actor)) {
++        if (HPAI_OtherIsTargeted(play, &this->actor)) {
+             baseRange = 150.0f;
+         }
+ 
+@@ -702,14 +703,25 @@ void EnWf_RunAroundPlayer(EnWf* this, PlayState* play) {
              Audio_PlayActorSound2(&this->actor, NA_SE_EN_WOLFOS_CRY);
          }
  
-+        if (HPAI_On() && !Actor_OtherIsTargeted(play, &this->actor)) {
+-        if ((Math_CosS(angle1 - this->actor.shape.rot.y) < -0.85f) && !Actor_OtherIsTargeted(play, &this->actor) &&
++        if (HPAI_On() && !HPAI_OtherIsTargeted(play, &this->actor)) {
 +            // HarkinianPad: erratic circling (sudden direction changes) and lunges from the front too,
 +            // not only when Link turns his back. Punishes Link when he is down or his guard is broken.
 +            if (HPAI_Chance(0.035f)) {
@@ -12688,9 +13449,18 @@ index 9a3d0c68..09fc9423 100644
 +                return;
 +            }
 +        }
-         if ((Math_CosS(angle1 - this->actor.shape.rot.y) < -0.85f) && !Actor_OtherIsTargeted(play, &this->actor) &&
++        if ((Math_CosS(angle1 - this->actor.shape.rot.y) < -0.85f) && !HPAI_OtherIsTargeted(play, &this->actor) &&
              (this->actor.xzDistToPlayer <= 80.0f)) {
              EnWf_SetupSlash(this);
+         } else {
+             this->actionTimer--;
+ 
+             if (this->actionTimer == 0) {
+-                if (Actor_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
++                if (HPAI_OtherIsTargeted(play, &this->actor) && (Rand_ZeroOne() > 0.5f)) {
+                     EnWf_SetupBackflipAway(this);
+                 } else {
+                     EnWf_SetupWait(this);
 @@ -767,9 +779,12 @@ void EnWf_Slash(EnWf* this, PlayState* play) {
              if (yawAngleDiff > 13000) {
                  this->unk_2E2 = 7;
@@ -12706,6 +13476,24 @@ index 9a3d0c68..09fc9423 100644
          } else {
              this->actor.world.rot.y = this->actor.yawTowardsPlayer;
  
+@@ -856,7 +871,7 @@ void EnWf_SetupBackflipAway(EnWf* this) {
+ 
+ void EnWf_BackflipAway(EnWf* this, PlayState* play) {
+     if (SkelAnime_Update(&this->skelAnime)) {
+-        if (!Actor_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer < 170.0f) &&
++        if (!HPAI_OtherIsTargeted(play, &this->actor) && (this->actor.xzDistToPlayer < 170.0f) &&
+             (this->actor.xzDistToPlayer > 140.0f) && (Rand_ZeroOne() < 0.2f)) {
+             EnWf_SetupRunAtPlayer(this, play);
+         } else if ((play->gameplayFrames % 2) != 0) {
+@@ -946,7 +961,7 @@ void EnWf_Damaged(EnWf* this, PlayState* play) {
+                 (this->actor.xzDistToPlayer < 120.0f)) {
+                 EnWf_SetupSomersaultAndAttack(this);
+             } else if (!EnWf_DodgeRanged(play, this)) {
+-                if ((this->actor.xzDistToPlayer <= 80.0f) && !Actor_OtherIsTargeted(play, &this->actor) &&
++                if ((this->actor.xzDistToPlayer <= 80.0f) && !HPAI_OtherIsTargeted(play, &this->actor) &&
+                     ((play->gameplayFrames % 8) != 0)) {
+                     EnWf_SetupSlash(this);
+                 } else if (Rand_ZeroOne() > 0.5f) {
 @@ -973,6 +988,10 @@ void EnWf_SetupSomersaultAndAttack(EnWf* this) {
      Audio_PlayActorSound2(&this->actor, NA_SE_EN_STAL_JUMP);
      this->actor.world.rot.y = this->actor.shape.rot.y;
@@ -12717,8 +13505,44 @@ index 9a3d0c68..09fc9423 100644
  }
  
  void EnWf_SomersaultAndAttack(EnWf* this, PlayState* play) {
+@@ -990,7 +1009,7 @@ void EnWf_SomersaultAndAttack(EnWf* this, PlayState* play) {
+         this->actor.speedXZ = this->actor.velocity.y = 0.0f;
+         this->actor.world.pos.y = this->actor.floorHeight;
+ 
+-        if (!Actor_OtherIsTargeted(play, &this->actor)) {
++        if (!HPAI_OtherIsTargeted(play, &this->actor)) {
+             EnWf_SetupSlash(this);
+         } else {
+             EnWf_SetupWait(this);
+@@ -1040,7 +1059,7 @@ void EnWf_Blocking(EnWf* this, PlayState* play) {
+             } else {
+                 s16 angleFacingLink = player->actor.shape.rot.y - this->actor.shape.rot.y;
+ 
+-                if (!Actor_OtherIsTargeted(play, &this->actor) &&
++                if (!HPAI_OtherIsTargeted(play, &this->actor) &&
+                     (((play->gameplayFrames % 2) != 0) || (ABS(angleFacingLink) < 0x38E0))) {
+                     EnWf_SetupSlash(this);
+                 } else {
+@@ -1119,7 +1138,7 @@ void EnWf_Sidestep(EnWf* this, PlayState* play) {
+ 
+     this->actor.world.rot.y = this->actor.shape.rot.y;
+ 
+-    if (Actor_OtherIsTargeted(play, &this->actor)) {
++    if (HPAI_OtherIsTargeted(play, &this->actor)) {
+         baseRange = 150.0f;
+     }
+ 
+@@ -1165,7 +1184,7 @@ void EnWf_Sidestep(EnWf* this, PlayState* play) {
+ 
+                 this->actor.world.rot.y = this->actor.shape.rot.y;
+ 
+-                if ((this->actor.xzDistToPlayer <= 80.0f) && !Actor_OtherIsTargeted(play, &this->actor) &&
++                if ((this->actor.xzDistToPlayer <= 80.0f) && !HPAI_OtherIsTargeted(play, &this->actor) &&
+                     (((play->gameplayFrames % 4) == 0) || (ABS(angleDiff2) < 0x38E0))) {
+                     EnWf_SetupSlash(this);
+                 } else {
 diff --git a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
-index 0fa9dfac..b85408af 100644
+index 0fa9dfac..e9640303 100644
 --- a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
 +++ b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
 @@ -5,6 +5,7 @@
@@ -12729,6 +13553,15 @@ index 0fa9dfac..b85408af 100644
  #include "objects/object_zf/object_zf.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
  #include "soh/Enhancements/savestate_serialize.h"
+@@ -544,7 +545,7 @@ s32 EnZf_CanAttack(PlayState* play, EnZf* this) {
+             return true;
+         }
+     } else {
+-        if (!Actor_OtherIsTargeted(play, &this->actor)) {
++        if (!HPAI_OtherIsTargeted(play, &this->actor)) {
+             return true;
+         }
+         if (this->actor.params == ENZF_TYPE_DINOLFOS) {
 @@ -699,7 +700,7 @@ void func_80B45384(EnZf* this) {
      Animation_Change(&this->skelAnime, &gZfCryingAnim, 1.0f, 0.0f, Animation_GetLastFrame(&gZfCryingAnim),
                       ANIMMODE_LOOP_INTERP, -4.0f);
@@ -12755,7 +13588,49 @@ index 0fa9dfac..b85408af 100644
          } else if (this->unk_3F0 != 0) {
              this->unk_3F0--;
          } else {
-@@ -1197,9 +1208,13 @@ void EnZf_Slash(EnZf* this, PlayState* play) {
+@@ -831,7 +842,7 @@ void EnZf_ApproachPlayer(EnZf* this, PlayState* play) {
+             }
+         }
+ 
+-        if (Actor_OtherIsTargeted(play, &this->actor)) {
++        if (HPAI_OtherIsTargeted(play, &this->actor)) {
+             sp40 = 100.0f;
+         }
+ 
+@@ -1107,7 +1118,7 @@ void func_80B463E4(EnZf* this, PlayState* play) {
+             }
+         }
+ 
+-        if (Actor_OtherIsTargeted(play, &this->actor)) {
++        if (HPAI_OtherIsTargeted(play, &this->actor)) {
+             baseRange = 100.0f;
+         }
+ 
+@@ -1174,6 +1185,7 @@ void EnZf_SetupSlash(EnZf* this) {
+ 
+     this->swordCollider.base.atFlags &= ~AT_BOUNCED;
+     this->action = ENZF_ACTION_SLASH;
++    HPAI_TempoStart(&this->actor); // HarkinianPad: random attack rhythm (normal, delayed, quick)
+     Audio_PlayActorSound2(&this->actor, NA_SE_EN_RIZA_CRY);
+     this->actor.speedXZ = 0.0f;
+     EnZf_SetupAction(this, EnZf_Slash);
+@@ -1186,10 +1198,14 @@ void EnZf_Slash(EnZf* this, PlayState* play) {
+ 
+     this->actor.speedXZ = 0.0f;
+ 
+-    if ((s32)this->skelAnime.curFrame == 10) {
++    if (HPAI_On() ? Animation_OnFrame(&this->skelAnime, 10.0f) : ((s32)this->skelAnime.curFrame == 10)) {
+         Audio_PlayActorSound2(&this->actor, NA_SE_EN_RIZA_ATTACK);
+     }
+ 
++    if (HPAI_On()) {
++        this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 9.0f,
++                                                    (this->actor.params == ENZF_TYPE_DINOLFOS) ? 1.75f : 1.25f);
++    }
+     if (SkelAnime_Update(&this->skelAnime)) {
+         EffectBlure_AddSpace(Effect_GetByIndex(this->blureIndex));
+ 
+@@ -1197,9 +1213,13 @@ void EnZf_Slash(EnZf* this, PlayState* play) {
              func_80B45384(this);
              this->unk_3F0 = Rand_ZeroOne() * 5.0f + 5.0f;
              this->unk_3F4 = Rand_ZeroOne() * 20.0f + 100.0f;
@@ -12771,7 +13646,16 @@ index 0fa9dfac..b85408af 100644
          } else {
              this->actor.world.rot.y = this->actor.yawTowardsPlayer;
  
-@@ -2289,7 +2304,7 @@ void EnZf_Draw(Actor* thisx, PlayState* play) {
+@@ -1817,7 +1837,7 @@ void EnZf_CircleAroundPlayer(EnZf* this, PlayState* play) {
+ 
+     this->actor.world.rot.y = this->actor.shape.rot.y + 0x4000;
+ 
+-    if (Actor_OtherIsTargeted(play, &this->actor)) {
++    if (HPAI_OtherIsTargeted(play, &this->actor)) {
+         baseRange = 100.0f;
+     }
+ 
+@@ -2289,7 +2309,7 @@ void EnZf_Draw(Actor* thisx, PlayState* play) {
  
  void EnZf_SetupCircleAroundPlayer(EnZf* this, f32 speed) {
      Animation_MorphToLoop(&this->skelAnime, &gZfSidesteppingAnim, -1.0f);
