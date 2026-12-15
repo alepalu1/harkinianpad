@@ -232,7 +232,7 @@ index 237a502..afc6cd9 100644
  }
  
 diff --git a/src/fast/backends/gfx_metal.cpp b/src/fast/backends/gfx_metal.cpp
-index 21300c8..7905446 100644
+index 21300c8..c92caeb 100644
 --- a/src/fast/backends/gfx_metal.cpp
 +++ b/src/fast/backends/gfx_metal.cpp
 @@ -27,13 +27,24 @@
@@ -429,7 +429,7 @@ index 21300c8..7905446 100644
 +    }
 +
 +    // HarkinianPad: no dark/coloured halo around transparent texels (alpha-weighted three-point filter).
-+    auto* hpCvars = Ship::Context::GetRawInstance()->GetConsoleVariables();
++    auto hpCvars = Ship::Context::GetRawInstance()->GetConsoleVariables();
 +    if (cc_features.opt_alpha && mCurrentFilterMode == FILTER_THREE_POINT &&
 +        hpCvars->GetInteger("gEnhancements.HPGfx.NoHalo", 1) && !HPInjectPremulFilter(buf)) {
 +        SPDLOG_WARN("HarkinianPad: three-point blend not found in the shader, halo fix skipped");
