@@ -488,3 +488,30 @@ Modifiche in `z_en_horse.c`:
 - **Particelle** (con "Più particelle"): polvere/schizzi sotto gli zoccoli di Epona in base al terreno,
   polvere quando Link rotola, scintille e graffio che resta sul muro quando la spada colpisce una parete
   (schegge sul legno, polvere sul terreno morbido).
+
+## Grande revisione bug e nuova velocità dei nemici (Souls)
+
+- **Velocità nemici e boss** (Souls): al posto delle caselle "2x" ci sono due scelte 1x / 1,25x / 1,5x /
+  1,75x / 2x (nuovo `HPSouls.EnemySpeed` e `HPSouls.BossSpeed`; le vecchie caselle accese diventano 2x).
+  - Il nemico esegue il proprio aggiornamento una volta in più ogni tanto (a 1,5x un frame sì e uno no): IA,
+    tempi, attacchi, eventi delle animazioni e collisioni restano sincronizzati come nel gioco vero.
+  - Niente scatti: a schermo il modello viene disegnato dove sarebbe con passi perfettamente regolari
+    (posizione, direzione e ogni articolazione dello scheletro spinte avanti della frazione di passo che
+    manca). Le collisioni e l'IA usano sempre la posizione vera. Verificato con una simulazione: passi a
+    schermo identici a 1,25x, 1,5x, 1,75x e 2x.
+  - Mai durante i filmati; rispetta fermo-immagine, stordimenti e rallentatore; Barinade aggiornato in
+    ordine come nell'opzione originale; non si somma all'opzione "Hyper" del gioco (Boss Rush, Rivincita).
+- **Bug corretti**:
+  - il rallentatore (riposte, parate, cambi di fase dei boss, guardia rotta) e il micro fermo-immagine dei
+    colpi leggeri non facevano niente: il gioco ignora `freezeTimer = 1`. Ora il rallentatore gira a fine
+    frame e ferma un aggiornamento sì e uno no (uscita morbida 3/4); mai in filmati e dialoghi; piattaforme,
+    porte, interruttori e forzieri restano a velocità normale;
+  - con "Animazioni vive" spente l'inclinazione originale di Epona in curva veniva azzerata;
+  - in sella Link si inclinava attorno a sé invece che attorno agli zoccoli di Epona (sembrava scivolare);
+  - lo scatto della riposta poteva portare Link oltre un bordo o nel vuoto (nemici volanti) e il passo
+    indietro poteva farlo cadere: ora entrambi si fermano davanti a muri, burroni e dislivelli;
+  - più schizzi di sangue nello stesso colpo sui nemici con più sfere di collisione;
+  - il suono del sigillo dell'esecuzione partiva dal disegno dell'HUD: ora parte dal ciclo di gioco.
+- Strumenti usati: build Linux completa, controllo di compilazione iOS dei file toccati, cppcheck,
+  clang-tidy (bugprone + analyzer su tutti i file HarkinianPad: solo falsi allarmi rimasti), avvio di prova
+  del programma, simulazione numerica della fluidità.

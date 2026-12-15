@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPAnim.c b/soh/soh/Enhancements/HarkinianPad/HPAnim.c
 new file mode 100644
-index 00000000..e862897c
+index 00000000..08372148
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPAnim.c
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,194 @@
 +// HarkinianPad: procedural animation layer (see HPAnim.h).
 +#include "global.h"
 +#include "soh/Enhancements/HarkinianPad/HPAnim.h"
@@ -167,8 +167,14 @@ index 00000000..e862897c
 +    }
 +    // On Epona: Link leans together with the horse (the horse roll is set in the horse update).
 +    if ((this->stateFlags1 & PLAYER_STATE1_ON_HORSE) && (this->rideActor != NULL)) {
-+        if (ABS(this->rideActor->shape.rot.z) > 8) {
++        if ((ABS(this->rideActor->shape.rot.z) > 8) && (this->actor.scale.y > 0.0001f)) {
++            // The horse leans around its hooves: turn Link around the same point (in his model units),
++            // so he stays in the saddle instead of sliding sideways.
++            f32 pivotY = -(this->actor.world.pos.y - this->rideActor->world.pos.y) / this->actor.scale.y;
++
++            Matrix_Translate(0.0f, pivotY, 0.0f, MTXMODE_APPLY);
 +            Matrix_RotateZ(HPANIM_TO_RAD(this->rideActor->shape.rot.z), MTXMODE_APPLY);
++            Matrix_Translate(0.0f, -pivotY, 0.0f, MTXMODE_APPLY);
 +        }
 +        return;
 +    }
@@ -199,26 +205,32 @@ index 00000000..e862897c
 +}
 +
 +s16 HPAnim_HorseRoll(Actor* horse, s16 currentRoll, s32 ridden) {
++    // currentRoll is the game's own lean (EnHorse_TiltBody). With the option off, or for horses Link is not
++    // riding, it is left exactly as the game set it.
 +    static s16 sPrevYaw = 0;
 +    static Actor* sPrevHorse = NULL;
++    static f32 sRoll = 0.0f;
 +    s16 yawRate;
 +    f32 target = 0.0f;
 +    f32 strength;
 +
-+    if (!HPAnim_Enabled()) {
-+        return 0;
-+    }
 +    if (sPrevHorse != horse) {
 +        sPrevHorse = horse;
 +        sPrevYaw = horse->shape.rot.y;
++        sRoll = currentRoll;
 +    }
 +    yawRate = (s16)(horse->shape.rot.y - sPrevYaw);
 +    sPrevYaw = horse->shape.rot.y;
++    if (!HPAnim_Enabled() || !ridden) {
++        sRoll = currentRoll;
++        return currentRoll;
++    }
 +    strength = HPAnim_Clamp(CVarGetFloat(CVAR_ENHANCEMENT("HPAnim.Strength"), 1.0f), 0.0f, 2.0f);
-+    if (ridden && (horse->speedXZ > 3.0f) && (ABS(yawRate) < 0x1800)) {
++    if ((horse->speedXZ > 3.0f) && (ABS(yawRate) < 0x1800)) {
 +        target = HPAnim_Clamp(-(f32)yawRate * (horse->speedXZ / 12.0f) * 0.6f, -0x600, 0x600) * strength;
 +    }
-+    return (s16)HPAnim_Approach(currentRoll, target, 0.15f);
++    sRoll = HPAnim_Approach(sRoll, target, 0.15f);
++    return (s16)sRoll;
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPAnim.h b/soh/soh/Enhancements/HarkinianPad/HPAnim.h
 new file mode 100644
@@ -263,10 +275,10 @@ index 00000000..7770a219
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..a3c60ebe
+index 00000000..7d4a60ea
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,3113 @@
+@@ -0,0 +1,3201 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -311,16 +323,19 @@ index 00000000..a3c60ebe
 +namespace {
 +
 +// ---------------------------------------------------------------------------------------------
-+// Rallentatore: salta un aggiornamento su due congelando gli attori (freezeTimer = 1).
++// Rallentatore: a fine frame gli attori vengono fermati per il frame dopo, un frame si' e uno no
++// (meta' velocita'). Nota: freezeTimer = 1 non ferma niente (il gioco lo scala a 0 prima di decidere),
++// per saltare un aggiornamento serve 2.
 +// ---------------------------------------------------------------------------------------------
-+int sSlowCalls = 0;       // quante chiamate dell'hook restano (1 chiamata = 2 frame di gioco)
++int sSlowCalls = 0;       // frame di gioco rimasti
 +int sSlowTotal = 0;       // durata totale, per sfumare l'uscita dal rallentatore
 +bool sSlowIncludesPlayer = true;
 +
++// calls = durata in "battiti" da 2 frame di gioco (0,1 s).
 +void StartSlowMo(int calls, bool includePlayer) {
-+    if (calls > sSlowCalls) {
-+        sSlowCalls = calls;
-+        sSlowTotal = calls;
++    if (calls * 2 > sSlowCalls) {
++        sSlowCalls = calls * 2;
++        sSlowTotal = calls * 2;
 +        sSlowIncludesPlayer = includePlayer;
 +    }
 +}
@@ -701,6 +716,8 @@ index 00000000..a3c60ebe
 +    { CVAR_ENHANCEMENT("HyperEnemies"), 0 },   // nemici al doppio della velocita' (grezzo: spento, c'e' l'IA aggressiva)
 +    { CVAR_ENHANCEMENT("HyperBosses"), 0 },    // boss piu' veloci (spento di base, si accende dal menu)
 +    { CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 1 }, // IA aggressiva (aggiunta in fondo: non sposta i valori salvati)
++    { CVAR_ENHANCEMENT("HPSouls.EnemySpeed"), 0 }, // velocita' nemici (0 = 1x, si sceglie dal menu)
++    { CVAR_ENHANCEMENT("HPSouls.BossSpeed"), 0 },  // velocita' boss
 +};
 +constexpr int kSoulsCount = sizeof(kSoulsPreset) / sizeof(kSoulsPreset[0]);
 +
@@ -986,6 +1003,30 @@ index 00000000..a3c60ebe
 +    return CVarGetInteger(HPC("HPExec.Cinematic"), 1) != 0;
 +}
 +
++// Link puo' spostarsi di (dx, dz) senza attraversare un muro e senza finire nel vuoto o giu' da un bordo?
++bool SafeGroundMove(PlayState* play, Player* player, float dx, float dz) {
++    const Vec3f& p = player->actor.world.pos;
++    const float len = std::sqrt(dx * dx + dz * dz);
++    if (len < 0.01f) {
++        return true;
++    }
++    // Muro: linea all'altezza del busto, un po' piu' lunga del passo (il raggio di Link).
++    const float reachK = (len + 18.0f) / len;
++    Vec3f a = { p.x, p.y + 26.0f, p.z };
++    Vec3f b = { p.x + dx * reachK, p.y + 26.0f, p.z + dz * reachK };
++    Vec3f hit;
++    CollisionPoly* poly = nullptr;
++    s32 bgId = 0;
++    if (BgCheck_EntityLineTest1(&play->colCtx, &a, &b, &hit, &poly, true, false, false, true, &bgId)) {
++        return false;
++    }
++    // Pavimento sotto il punto d'arrivo: non piu' basso di un gradino.
++    Vec3f q = { p.x + dx * reachK, p.y + 30.0f, p.z + dz * reachK };
++    CollisionPoly* floor = nullptr;
++    const float y = BgCheck_EntityRaycastFloor1(&play->colCtx, &floor, &q);
++    return floor != nullptr && y > p.y - 22.0f && y < p.y + 22.0f;
++}
++
 +struct ExecFx {
 +    double time = -10.0;  // tempo ImGui dell'impatto
 +    Vec3f pos = {};
@@ -1037,6 +1078,38 @@ index 00000000..a3c60ebe
 +    return best;
 +}
 +
++// Segnale sonoro breve quando un nemico vicino diventa giustiziabile (una volta per apertura).
++void ExecReadyCue(PlayState* play) {
++    if (!(ParryOn() || PostureOn())) {
++        return;
++    }
++    static std::unordered_map<Actor*, s16> sReady;
++    static u32 sLastFrame = 0;
++    if (play->gameplayFrames < sLastFrame) {
++        sReady.clear();
++    }
++    sLastFrame = play->gameplayFrames;
++    bool cue = false;
++    for (auto it = sReady.begin(); it != sReady.end();) {
++        Actor* a = it->first;
++        const bool keep = ActorStillExists(play, a) && a->id == it->second && ExecReady(play, a) &&
++                          a->xyzDistToPlayerSq <= 700.0f * 700.0f;
++        it = keep ? std::next(it) : sReady.erase(it);
++    }
++    for (int cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS }) {
++        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
++            if (sReady.count(a) == 0 && ExecReady(play, a) && a->xyzDistToPlayerSq <= 700.0f * 700.0f) {
++                sReady.emplace(a, a->id);
++                cue = true;
++            }
++        }
++    }
++    if (cue) {
++        Audio_PlaySfxGeneral(NA_SE_SY_LOCK_ON, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
++                             &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++    }
++}
++
 +// Ogni frame: premendo B contro un nemico esposto Link scatta verso di lui (frenando alla fine) e lo
 +// guarda, cosi' il colpo arriva sempre e sembra un'esecuzione, non un fendente qualunque.
 +void ExecUpdate(PlayState* play, Player* player, Input* input) {
@@ -1077,11 +1150,15 @@ index 00000000..a3c60ebe
 +            // Estrae la lama e fa un passo indietro, frenando.
 +            const float k = static_cast<float>(sExec.backFrames) / 9.0f;
 +            const float step = 0.6f + 2.8f * k;
-+            if (player->actor.bgCheckFlags & 1) {
-+                player->actor.world.pos.x -= Math_SinS(player->actor.shape.rot.y) * step;
-+                player->actor.world.pos.z -= Math_CosS(player->actor.shape.rot.y) * step;
++            const float bx = -Math_SinS(player->actor.shape.rot.y) * step;
++            const float bz = -Math_CosS(player->actor.shape.rot.y) * step;
++            if ((player->actor.bgCheckFlags & 1) && SafeGroundMove(play, player, bx, bz)) {
++                player->actor.world.pos.x += bx;
++                player->actor.world.pos.z += bz;
++                sExec.backFrames--;
++            } else {
++                sExec.backFrames = 0; // muro o bordo dietro: resta fermo
 +            }
-+            sExec.backFrames--;
 +            lean = -0x260;
 +        }
 +    } else {
@@ -1106,8 +1183,13 @@ index 00000000..a3c60ebe
 +    const float k = 1.0f - static_cast<float>(now - sExec.lungeStart) / 7.0f; // 1 -> 0
 +    const float step = std::min(dist - reach, 4.0f + 14.0f * k * k);
 +    if (step > 0.5f && dist > 1.0f) {
-+        player->actor.world.pos.x += dx / dist * step;
-+        player->actor.world.pos.z += dz / dist * step;
++        const float mx = dx / dist * step, mz = dz / dist * step;
++        if (SafeGroundMove(play, player, mx, mz)) {
++            player->actor.world.pos.x += mx;
++            player->actor.world.pos.z += mz;
++        } else {
++            sExec.lungeUntil = now; // muro o vuoto davanti: lo scatto si ferma qui
++        }
 +    }
 +}
 +
@@ -1461,27 +1543,47 @@ index 00000000..a3c60ebe
 +    StaminaUpdate(play, player);
 +    StunUpdate(play, player);
 +    ExecUpdate(play, player, input);
++    ExecReadyCue(play);
 +
-+    // Rallentatore: ogni chiamata congela gli attori per un aggiornamento (meta' velocita').
-+    if (sSlowCalls > 0 && play->pauseCtx.state == 0) {
-+        sSlowCalls--;
-+        // Uscita morbida: nell'ultimo terzo il tempo rallenta solo una chiamata su due (3/4 di velocita'),
-+        // cosi' non si passa di colpo dal rallentatore alla velocita' piena.
-+        static int sSlowTick = 0;
-+        sSlowTick++;
-+        const bool tail = sSlowTotal > 2 && sSlowCalls < sSlowTotal / 3;
-+        ForEachActor(play, [&](Actor* a) {
-+            if (tail && (sSlowTick & 1)) {
-+                return;
-+            }
-+            if (a == &player->actor && !sSlowIncludesPlayer) {
-+                return;
-+            }
-+            if (a->freezeTimer < 1) {
-+                a->freezeTimer = 1;
-+            }
-+        });
++}
++
++// Rallentatore, a fine frame (OnGameFrameUpdate): ferma gli attori per il frame successivo un frame si' e
++// uno no (meta' velocita'); nell'ultimo terzo uno su quattro (3/4), cosi' il tempo riparte morbido.
++// Mai durante filmati e dialoghi.
++void SlowMoFrame() {
++    PlayState* play = gPlayState;
++    if (sSlowCalls <= 0 || play == nullptr) {
++        return;
 +    }
++    Player* player = GET_PLAYER(play);
++    if (player == nullptr || play->csCtx.state != 0 || Player_InBlockingCsMode(play, player) ||
++        play->msgCtx.msgMode != MSGMODE_NONE) {
++        sSlowCalls = 0;
++        return;
++    }
++    if (play->pauseCtx.state != 0) {
++        return;
++    }
++    sSlowCalls--;
++    static int sSlowTick = 0;
++    sSlowTick++;
++    const bool tail = sSlowTotal > 4 && sSlowCalls < sSlowTotal / 3;
++    if (tail ? (sSlowTick % 4) != 0 : (sSlowTick & 1) != 0) {
++        return;
++    }
++    ForEachActor(play, [&](Actor* a) {
++        if (a == &player->actor && !sSlowIncludesPlayer) {
++            return;
++        }
++        // Piattaforme, porte, interruttori e forzieri vanno sempre a velocita' normale (Link ci sta sopra).
++        if (a->category == ACTORCAT_SWITCH || a->category == ACTORCAT_BG || a->category == ACTORCAT_DOOR ||
++            a->category == ACTORCAT_CHEST) {
++            return;
++        }
++        if (a->update != nullptr && a->freezeTimer < 2) {
++            a->freezeTimer = 2;
++        }
++    });
 +}
 +
 +void RegisterHPCombat() {
@@ -1490,6 +1592,7 @@ index 00000000..a3c60ebe
 +                     CVarGetInteger(HPC("HPBossBar.Enabled"), 0) || CVarGetInteger(HPC("HPPosture.Enabled"), 0) ||
 +                     CVarGetInteger(HPC("HPStamina.Enabled"), 0) || CVarGetInteger(HPC("HPEnemyBars.Enabled"), 0);
 +    COND_HOOK(OnPlayerUpdate, any, OnPlayerUpdateCombat);
++    COND_HOOK(OnGameFrameUpdate, any, SlowMoFrame);
 +    COND_HOOK(OnActorInit, CVarGetInteger(HPC("HPSouls.Enabled"), 0), OnActorInitSouls);
 +    COND_HOOK(OnGameFrameUpdate, CVarGetInteger(HPC("HPParry.Enabled"), 0) || CVarGetInteger(HPC("HPPosture.Enabled"), 0),
 +              ExecCameraFrame);
@@ -2676,9 +2779,6 @@ index 00000000..a3c60ebe
 +            auto it = sSince.find(a);
 +            if (it == sSince.end()) {
 +                it = sSince.emplace(a, now).first;
-+                // Segnale sonoro breve quando il nemico diventa giustiziabile.
-+                Audio_PlaySfxGeneral(NA_SE_SY_LOCK_ON, &gSfxDefaultPos, 4, &gSfxDefaultFreqAndVolScale,
-+                                     &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
 +            }
 +            ImVec2 c;
 +            if (!WorldToScreen(play, a->focus.pos, vp, &c)) {
@@ -4020,10 +4120,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..d5c999d4
+index 00000000..dee652cc
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1966 @@
+@@ -0,0 +1,1973 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -5368,6 +5468,8 @@ index 00000000..d5c999d4
 +void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo,
 +                      Vec3f* hitPos) {
 +    static u32 sLastStopFrame = 0;
++    static Actor* sLastBloodActor = NULL;
++    static u32 sLastBloodFrame = 0;
 +    Player* player;
 +    u32 flags;
 +    s32 level = 0;
@@ -5386,9 +5488,13 @@ index 00000000..d5c999d4
 +    // Sangue (o polvere d'ossa, linfa, scintille...) sui colpi che fanno danno a un nemico.
 +    if (HPFx_BloodEnabled() && (ac->actor != NULL) &&
 +        ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
-+        HPFx_HitDealsDamage(atInfo, ac, acInfo)) {
++        HPFx_HitDealsDamage(atInfo, ac, acInfo) &&
++        // Un solo schizzo per colpo: i nemici con piu' sfere di collisione vengono colpiti piu' volte.
++        ((ac->actor != sLastBloodActor) || ((u32)(play->gameplayFrames - sLastBloodFrame) > 6))) {
 +        Vec3f dir;
 +
++        sLastBloodActor = ac->actor;
++        sLastBloodFrame = play->gameplayFrames;
 +        dir.x = ac->actor->world.pos.x - player->actor.world.pos.x;
 +        dir.y = 0.0f;
 +        dir.z = ac->actor->world.pos.z - player->actor.world.pos.z;
@@ -5416,11 +5522,12 @@ index 00000000..d5c999d4
 +            ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
 +            ((u32)(play->gameplayFrames - sLastStopFrame) > 3)) {
 +            sLastStopFrame = play->gameplayFrames;
-+            if (player->actor.freezeTimer < 1) {
-+                player->actor.freezeTimer = 1;
++            // 2 = salta esattamente un aggiornamento (con 1 il gioco non ferma niente).
++            if (player->actor.freezeTimer < 2) {
++                player->actor.freezeTimer = 2;
 +            }
-+            if (ac->actor->freezeTimer < 1) {
-+                ac->actor->freezeTimer = 1;
++            if (ac->actor->freezeTimer < 2) {
++                ac->actor->freezeTimer = 2;
 +            }
 +        }
 +        return;
@@ -8012,9 +8119,402 @@ index 00000000..cd83478c
 +#endif
 +
 +#endif
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPSpeed.cpp b/soh/soh/Enhancements/HarkinianPad/HPSpeed.cpp
+new file mode 100644
+index 00000000..fbd8c78e
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPSpeed.cpp
+@@ -0,0 +1,357 @@
++// HarkinianPad: Souls enemy and boss speed (1x to 2x, see HPSpeed.h).
++//
++// How it works: an enemy at 1.5x runs its own update one extra time every other frame (at 2x every frame),
++// exactly like the game's "Hyper Enemies", so its AI, timers, attacks, animation events and collisions all
++// stay consistent with each other (nothing is skipped or guessed). The extra update only happens when the
++// enemy really updated this frame, so hit-stop, stuns and slow motion still hold it in place.
++//
++// Uneven steps (1 update, then 2, then 1...) would make the enemy stutter. To avoid it, the model is drawn
++// where the enemy would be with perfectly even steps: its position and facing are pushed ahead by the
++// fraction of an update still "owed" (at most one step, a few units). Collisions and AI always use the real
++// position; only the drawing is smoothed.
++
++#include "HPSpeed.h"
++
++#include <algorithm>
++#include <cmath>
++#include <unordered_map>
++#include <vector>
++#include <libultraship/bridge/consolevariablebridge.h>
++
++#include "soh/ShipInit.hpp"
++#include "soh/cvar_prefixes.h"
++#include "soh/Enhancements/game-interactor/GameInteractor.h"
++
++extern "C" {
++#include "functions.h"
++#include "macros.h"
++#include "variables.h"
++extern PlayState* gPlayState;
++}
++
++// soh/Enhancements/Difficulty/HyperBosses.cpp: the game's own 2x bosses (Boss Rush, Rematch).
++bool IsHyperBossesActive();
++
++#define HPS(name) CVAR_ENHANCEMENT(name)
++
++namespace {
++
++struct Track {
++    s16 id = -1;
++    u32 frame = 0;      // last frame the enemy updated
++    Vec3f step = {};    // movement of one update
++    s16 yawPrev = 0;
++    s16 yawStep = 0;    // turn of one update
++    float lead = 0.0f;  // fraction of an update still owed (0..1)
++    int updates = 1;    // updates run in the last frame it updated
++    bool valid = false;
++};
++
++// Skeleton poses of the enemy being drawn: same idea as the position, applied to every joint.
++struct DrawCtx {
++    bool active = false;  // a sped-up enemy is being drawn
++    bool updated = false; // it updated this frame
++    float lead = 0.0f;
++    int updates = 1;
++} sDraw;
++
++struct JointCache {
++    u32 frame = 0;
++    bool hasPrev = false;
++    bool hasDelta = false;
++    std::vector<Vec3s> prev, cur, delta, out;
++};
++std::unordered_map<Vec3s*, JointCache> sJoints;
++std::unordered_map<Actor*, Track> sTrack;
++
++struct Clock {
++    float acc = 0.0f;
++    bool extra = false;
++    float lead = 0.0f;
++};
++Clock sEnemyClock;
++Clock sBossClock;
++u32 sClockFrame = 0xFFFFFFFF;
++PlayState* sClockPlay = nullptr;
++
++constexpr float kSpeeds[] = { 1.0f, 1.25f, 1.5f, 1.75f, 2.0f };
++
++float SpeedFromIndex(const char* cvar) {
++    const int i = std::clamp(CVarGetInteger(cvar, 0), 0, 4);
++    return kSpeeds[i];
++}
++
++float EnemySpeed() {
++    return SpeedFromIndex(HPS("HPSouls.EnemySpeed"));
++}
++
++float BossSpeed() {
++    return SpeedFromIndex(HPS("HPSouls.BossSpeed"));
++}
++
++// Same list as HyperBosses.cpp: the bosses and the boss attacks that move with them.
++bool IsBossActor(Actor* a) {
++    switch (a->id) {
++        case ACTOR_BOSS_GOMA:
++        case ACTOR_BOSS_DODONGO:
++        case ACTOR_EN_BDFIRE:
++        case ACTOR_BOSS_VA:
++        case ACTOR_BOSS_GANONDROF:
++        case ACTOR_EN_FHG_FIRE:
++        case ACTOR_EN_FHG:
++        case ACTOR_BOSS_FD:
++        case ACTOR_BOSS_FD2:
++        case ACTOR_EN_VB_BALL:
++        case ACTOR_BOSS_MO:
++        case ACTOR_BOSS_SST:
++        case ACTOR_BOSS_TW:
++        case ACTOR_BOSS_GANON:
++        case ACTOR_BOSS_GANON2:
++            return true;
++        default:
++            return false;
++    }
++}
++
++// Same rules as HyperEnemies.cpp.
++bool IsEnemyActor(Actor* a) {
++    if (a->id == ACTOR_EN_FIRE_ROCK || a->id == ACTOR_EN_ENCOUNT2) {
++        return false;
++    }
++    return a->category == ACTORCAT_ENEMY || a->id == ACTOR_EN_TORCH2;
++}
++
++void TickClock(Clock& c, float speed) {
++    c.acc += speed - 1.0f;
++    c.extra = c.acc >= 0.999f;
++    if (c.extra) {
++        c.acc -= 1.0f;
++    }
++    c.acc = std::clamp(c.acc, 0.0f, 0.999f);
++    c.lead = c.acc;
++}
++
++void StepClocks(PlayState* play) {
++    if (play == sClockPlay && play->gameplayFrames == sClockFrame) {
++        return;
++    }
++    if (play != sClockPlay || play->gameplayFrames < sClockFrame) {
++        sTrack.clear(); // new scene: actor addresses are reused
++        sJoints.clear();
++        sEnemyClock = Clock();
++        sBossClock = Clock();
++    }
++    sClockPlay = play;
++    sClockFrame = play->gameplayFrames;
++    TickClock(sEnemyClock, EnemySpeed());
++    TickClock(sBossClock, BossSpeed());
++    if (sTrack.size() > 256) {
++        sTrack.clear();
++    }
++    if (sJoints.size() > 96) {
++        sJoints.clear();
++    }
++}
++
++void OnActorUpdateSpeed(void* ref) {
++    Actor* a = static_cast<Actor*>(ref);
++    PlayState* play = gPlayState;
++    if (play == nullptr || a == nullptr) {
++        return;
++    }
++    const bool boss = IsBossActor(a);
++    if (!boss && !IsEnemyActor(a)) {
++        return;
++    }
++    // The game's own 2x already runs (Boss Rush, Rematch, the Enhancements menu): do not add a third update.
++    if ((boss && IsHyperBossesActive()) || (!boss && CVarGetInteger(HPS("HyperEnemies"), 0))) {
++        return;
++    }
++    const float speed = boss ? BossSpeed() : EnemySpeed();
++    if (speed <= 1.001f) {
++        return;
++    }
++    StepClocks(play);
++    const Clock& clock = boss ? sBossClock : sEnemyClock;
++    Player* player = GET_PLAYER(play);
++    // No speed-up in cutscenes (as the game's own option: some cutscenes break).
++    const bool cutscene = player == nullptr || Player_InBlockingCsMode(play, player) || play->csCtx.state != 0;
++    const bool extra = clock.extra && !cutscene;
++
++    if (extra) {
++        if (a->id == ACTOR_BOSS_VA) {
++            // Barinade: its body updates every part in order (as in HyperBosses.cpp).
++            if (a->params == -1) {
++                for (Actor* x = play->actorCtx.actorLists[ACTORCAT_BOSS].head; x != nullptr; x = x->next) {
++                    GameInteractor::RawAction::UpdateActor(x);
++                }
++            }
++        } else {
++            GameInteractor::RawAction::UpdateActor(a);
++        }
++    }
++    if (a->update == nullptr) {
++        sTrack.erase(a); // killed during the update
++        return;
++    }
++
++    Track& t = sTrack[a];
++    const bool fresh = !t.valid || t.id != a->id || t.frame + 1 != play->gameplayFrames;
++    const int updates = (extra && a->id != ACTOR_BOSS_VA) ? 2 : 1;
++    Vec3f step = { (a->world.pos.x - a->prevPos.x) / updates, (a->world.pos.y - a->prevPos.y) / updates,
++                   (a->world.pos.z - a->prevPos.z) / updates };
++    // Teleports, warps and big knockbacks are not motion to smooth.
++    if (step.x * step.x + step.y * step.y + step.z * step.z > 40.0f * 40.0f) {
++        step = {};
++    }
++    s16 yawStep = fresh ? 0 : static_cast<s16>(static_cast<s16>(a->shape.rot.y - t.yawPrev) / updates);
++    if (std::abs(static_cast<int>(yawStep)) > 0x2000) {
++        yawStep = 0; // instant turns stay instant
++    }
++    t.id = a->id;
++    t.valid = true;
++    t.frame = play->gameplayFrames;
++    t.step = step;
++    t.yawStep = yawStep;
++    t.yawPrev = a->shape.rot.y;
++    t.updates = updates;
++    t.lead = (cutscene || a->id == ACTOR_BOSS_VA) ? 0.0f : clock.lead;
++}
++
++void RegisterHPSpeed() {
++    // Old "Faster Enemies / Faster Bosses" checkboxes become 2x in the new speed choice.
++    if (CVarGetInteger(HPS("HPSouls.EnemySpeed"), -1) == -1 && CVarGetInteger(HPS("HyperEnemies"), 0)) {
++        CVarSetInteger(HPS("HPSouls.EnemySpeed"), 4);
++        CVarSetInteger(HPS("HyperEnemies"), 0);
++    }
++    if (CVarGetInteger(HPS("HPSouls.BossSpeed"), -1) == -1 && CVarGetInteger(HPS("HyperBosses"), 0)) {
++        CVarSetInteger(HPS("HPSouls.BossSpeed"), 4);
++        CVarSetInteger(HPS("HyperBosses"), 0);
++    }
++    const bool on = CVarGetInteger(HPS("HPSouls.EnemySpeed"), 0) > 0 || CVarGetInteger(HPS("HPSouls.BossSpeed"), 0) > 0;
++    if (!on) {
++        sTrack.clear();
++        sJoints.clear();
++        sDraw = DrawCtx();
++    }
++    COND_HOOK(OnActorUpdate, on, OnActorUpdateSpeed);
++}
++
++} // namespace
++
++extern "C" s32 HPSpeed_DrawOffset(Actor* actor, Vec3f* offset, s16* yawOffset) {
++    sDraw.active = false;
++    if (sTrack.empty() || actor == nullptr || gPlayState == nullptr || gPlayState != sClockPlay) {
++        return 0;
++    }
++    auto it = sTrack.find(actor);
++    if (it == sTrack.end() || it->second.id != actor->id) {
++        return 0;
++    }
++    const Track& t = it->second;
++    // Enemy held still (hit-stop, stun, slow motion): keep the same offset so it does not jump back.
++    // After a longer stop there is nothing left to smooth.
++    if (gPlayState->gameplayFrames - t.frame > 8) {
++        return 0;
++    }
++    sDraw.active = true;
++    sDraw.updated = t.frame == gPlayState->gameplayFrames;
++    sDraw.lead = t.lead;
++    sDraw.updates = std::max(t.updates, 1);
++    if (t.lead <= 0.001f) {
++        return 0;
++    }
++    offset->x = t.step.x * t.lead;
++    offset->y = t.step.y * t.lead;
++    offset->z = t.step.z * t.lead;
++    *yawOffset = static_cast<s16>(t.yawStep * t.lead);
++    return 1;
++}
++
++extern "C" void HPSpeed_DrawEnd(void) {
++    sDraw.active = false;
++}
++
++namespace {
++// Number of limbs of a skeleton, by walking its child/sibling links like the draw functions do.
++int CountLimbs(void** skeleton) {
++    int maxIndex = 0;
++    int stack[256];
++    int top = 0;
++    stack[top++] = 0;
++    int guard = 0;
++    while (top > 0 && guard++ < 512) {
++        const int i = stack[--top];
++        maxIndex = std::max(maxIndex, i);
++        const StandardLimb* limb = static_cast<const StandardLimb*>(SEGMENTED_TO_VIRTUAL(skeleton[i]));
++        if (limb == nullptr) {
++            continue;
++        }
++        if (limb->sibling != LIMB_DONE && top < 255) {
++            stack[top++] = limb->sibling;
++        }
++        if (limb->child != LIMB_DONE && top < 255) {
++            stack[top++] = limb->child;
++        }
++    }
++    return maxIndex + 1;
++}
++} // namespace
++
++// Called at the start of every skeleton draw. While a sped-up enemy is drawn, returns its pose pushed ahead by
++// the owed fraction of an update (each joint turns on at the same even pace as the body moves).
++extern "C" Vec3s* HPSpeed_SmoothJoints(void** skeleton, Vec3s* jointTable) {
++    if (!sDraw.active || skeleton == nullptr || jointTable == nullptr || gPlayState == nullptr) {
++        return jointTable;
++    }
++    JointCache& c = sJoints[jointTable];
++    const u32 now = gPlayState->gameplayFrames;
++    if (c.cur.empty()) {
++        const int n = CountLimbs(skeleton) + 1; // joint 0 = root position, then one rotation per limb
++        c.prev.assign(n, Vec3s{});
++        c.cur.assign(n, Vec3s{});
++        c.delta.assign(n, Vec3s{});
++        c.out.assign(n, Vec3s{});
++        c.frame = 0;
++    }
++    const int n = static_cast<int>(c.cur.size());
++    if (c.frame != now) {
++        const bool continuous = c.frame + 1 == now || (!sDraw.updated && c.frame != 0);
++        c.prev = c.cur;
++        c.hasPrev = c.frame != 0 && continuous;
++        std::copy(jointTable, jointTable + n, c.cur.begin());
++        c.frame = now;
++        if (sDraw.updated) {
++            // New pose this frame: speed of each joint per update. Big jumps (a new animation) are not smoothed.
++            c.hasDelta = c.hasPrev;
++            for (int i = 0; i < n && c.hasDelta; i++) {
++                const int lim = i == 0 ? 200 : 0x1800;
++                int d[3] = { static_cast<s16>(c.cur[i].x - c.prev[i].x), static_cast<s16>(c.cur[i].y - c.prev[i].y),
++                             static_cast<s16>(c.cur[i].z - c.prev[i].z) };
++                if (i == 0) {
++                    d[0] = c.cur[i].x - c.prev[i].x;
++                    d[1] = c.cur[i].y - c.prev[i].y;
++                    d[2] = c.cur[i].z - c.prev[i].z;
++                }
++                for (int& v : d) {
++                    v = std::abs(v) > lim ? 0 : v / sDraw.updates;
++                }
++                c.delta[i] = { static_cast<s16>(d[0]), static_cast<s16>(d[1]), static_cast<s16>(d[2]) };
++            }
++        }
++        // Not updated (held still): keep the last speed so the pose does not snap back.
++    }
++    if (!c.hasDelta || sDraw.lead <= 0.001f) {
++        return jointTable;
++    }
++    for (int i = 0; i < n; i++) {
++        // Through int: angles wrap around like the game's own s16 math.
++        c.out[i].x = static_cast<s16>(jointTable[i].x + static_cast<int>(c.delta[i].x * sDraw.lead));
++        c.out[i].y = static_cast<s16>(jointTable[i].y + static_cast<int>(c.delta[i].y * sDraw.lead));
++        c.out[i].z = static_cast<s16>(jointTable[i].z + static_cast<int>(c.delta[i].z * sDraw.lead));
++    }
++    return c.out.data();
++}
++
++static RegisterShipInitFunc hpSpeedInit(RegisterHPSpeed, { HPS("HPSouls.EnemySpeed"), HPS("HPSouls.BossSpeed"),
++                                                           HPS("HyperEnemies"), HPS("HyperBosses") });
+diff --git a/soh/soh/Enhancements/HarkinianPad/HPSpeed.h b/soh/soh/Enhancements/HarkinianPad/HPSpeed.h
+new file mode 100644
+index 00000000..c9bf030c
+--- /dev/null
++++ b/soh/soh/Enhancements/HarkinianPad/HPSpeed.h
+@@ -0,0 +1,24 @@
++#ifndef HARKINIANPAD_HPSPEED_H
++#define HARKINIANPAD_HPSPEED_H
++
++// HarkinianPad: Souls enemy and boss speed, 1x / 1.25x / 1.5x / 1.75x / 2x
++// ("HPSouls.EnemySpeed" and "HPSouls.BossSpeed": index 0..4). Smooth on screen at every speed.
++
++#include "z64.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// Actor_Draw: where to draw the model so that the motion looks even (0 = no change).
++s32 HPSpeed_DrawOffset(Actor* actor, Vec3f* offset, s16* yawOffset);
++// Actor_Draw, after the actor's draw function.
++void HPSpeed_DrawEnd(void);
++// Start of every skeleton draw: the pose to draw (smoothed for a sped-up enemy, otherwise jointTable itself).
++Vec3s* HPSpeed_SmoothJoints(void** skeleton, Vec3s* jointTable);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..486058e4
+index 00000000..3f0fae82
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 @@ -0,0 +1,277 @@
@@ -8086,8 +8586,8 @@ index 00000000..486058e4
 +        { "Souls: Damage Taken", { "Souls: danni subiti", "Quanti danni in più subisci. 2x = doppi." } },
 +        { "Souls: No Hearts From Enemies and Pots", { "Souls: niente cuori da nemici e vasi", "Niente cuori dal bottino. Ti curi solo con fate, pozioni e simili." } },
 +        { "Souls: No Random Drops", { "Souls: niente bottino casuale", "Niente rupie, munizioni o magia casuali da nemici, erba e vasi." } },
-+        { "Souls: Faster Enemies", { "Souls: nemici più veloci", "Nemici normali e mini-boss si muovono e agiscono al doppio della velocità.\nMolto difficile insieme all'IA aggressiva." } },
-+        { "Souls: Faster Bosses", { "Souls: boss più veloci", "I boss principali si muovono e agiscono al doppio della velocità." } },
++        { "Souls: Enemy Speed", { "Souls: velocità nemici", "Quanto sono veloci nemici normali e mini-boss: movimenti, attacchi e decisioni.\nTutto il loro comportamento accelera insieme (IA, attacchi, animazioni e colpi\nrestano sincronizzati) e il movimento a schermo viene reso fluido a ogni velocità.\nNon nei filmati. 1,5x è difficile; 2x è molto difficile con l'IA aggressiva." } },
++        { "Souls: Boss Speed", { "Souls: velocità boss", "Quanto sono veloci i boss principali: movimenti, attacchi e decisioni.\nReso fluido come per i nemici." } },
 +        { "Tougher Enemies: %.2fx", { "Nemici più resistenti: %.2fx", "Moltiplicatore della vita dei nemici (vale per i nemici che compaiono dopo il cambio)." } },
 +        { "Shorter Invincibility After Hit", { "Meno invincibilità dopo un colpo", "Dopo un colpo subito sei invincibile per meno tempo." } },
 +        { "Invincibility After Hit: %d frames", { "Invincibilità dopo un colpo: %d frame", "1 frame = 1/20 di secondo. Il gioco originale ne dà 20." } },
@@ -8625,10 +9125,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..15e940f6
+index 00000000..8c95ee9c
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,787 @@
+@@ -0,0 +1,795 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -9089,15 +9589,23 @@ index 00000000..15e940f6
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .CVar(CVAR_ENHANCEMENT("NoRandomDrops"))
 +        .Options(CheckboxOptions().Tooltip("No random rupees, ammo or magic from enemies, grass and pots."));
-+    AddWidget(path, "Souls: Faster Enemies", WIDGET_CVAR_CHECKBOX)
++    AddWidget(path, "Souls: Enemy Speed", WIDGET_CVAR_COMBOBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("HyperEnemies"))
-+        .Options(CheckboxOptions().Tooltip("Regular enemies and mini-bosses move and act twice as fast.\n"
-+                                           "Very hard together with Aggressive Enemy AI."));
-+    AddWidget(path, "Souls: Faster Bosses", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSouls.EnemySpeed"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "1x" }, { 1, "1.25x" }, { 2, "1.5x" }, { 3, "1.75x" }, { 4, "2x" } })
++                     .DefaultIndex(0)
++                     .Tooltip("How fast regular enemies and mini-bosses move, attack and think.\n"
++                              "Their whole behaviour runs faster (AI, attacks, animations and hitboxes stay in\n"
++                              "sync) and the motion on screen is smoothed so it stays fluid at every speed.\n"
++                              "Not during cutscenes. 1.5x is hard; 2x is very hard with Aggressive Enemy AI."));
++    AddWidget(path, "Souls: Boss Speed", WIDGET_CVAR_COMBOBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("HyperBosses"))
-+        .Options(CheckboxOptions().Tooltip("Major bosses move and act twice as fast."));
++        .CVar(CVAR_ENHANCEMENT("HPSouls.BossSpeed"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "1x" }, { 1, "1.25x" }, { 2, "1.5x" }, { 3, "1.75x" }, { 4, "2x" } })
++                     .DefaultIndex(0)
++                     .Tooltip("How fast the major bosses move, attack and think. Smoothed like the enemies."));
 +    AddWidget(path, "Tougher Enemies: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
 +        .CVar(CVAR_ENHANCEMENT("HPSouls.EnemyHealth"))
@@ -9445,16 +9953,17 @@ index c951ec6b..13657a95 100644
      auto fps = CVarGetInteger(CVAR_SETTING("InterpolationFPS"), 20);
      const char* fpsFormat = fps == 20 ? "Original (%d)" : "%d";
 diff --git a/soh/src/code/z_actor.c b/soh/src/code/z_actor.c
-index 77c5abce..ea98dd5f 100644
+index 77c5abce..a016d8ca 100644
 --- a/soh/src/code/z_actor.c
 +++ b/soh/src/code/z_actor.c
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
  #include "global.h"
 +#include "soh/Enhancements/HarkinianPad/HPFx.h"
++#include "soh/Enhancements/HarkinianPad/HPSpeed.h"
  #include "vt.h"
  
  #include "overlays/actors/ovl_Arms_Hook/z_arms_hook.h"
-@@ -21,6 +22,24 @@
+@@ -21,6 +23,24 @@
  
  #include <string.h>
  #include <stdlib.h>
@@ -9479,7 +9988,7 @@ index 77c5abce..ea98dd5f 100644
  #include <assert.h>
  #include <libultraship/bridge/consolevariablebridge.h>
  
-@@ -513,17 +532,51 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
+@@ -513,17 +533,51 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
                          var2 = ((entry->unk_0C - 120.0f) * 0.001f) + 0.15f;
                      }
  
@@ -9533,7 +10042,7 @@ index 77c5abce..ea98dd5f 100644
                          gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_MODELVIEW | G_MTX_LOAD);
                          gSPDisplayList(OVERLAY_DISP++, gZTargetLockOnTriangleDL);
                          Matrix_Pop();
-@@ -546,10 +599,20 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
+@@ -546,10 +600,20 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
  
          POLY_XLU_DISP = Gfx_SetupDL(POLY_XLU_DISP, 0x7);
  
@@ -9556,7 +10065,7 @@ index 77c5abce..ea98dd5f 100644
  
          gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, naviColor->inner.r, naviColor->inner.g, naviColor->inner.b, 255);
          gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_MODELVIEW | G_MTX_LOAD);
-@@ -647,6 +710,9 @@ void Attention_Update(TargetContext* targetCtx, Player* player, Actor* actorArg,
+@@ -647,6 +711,9 @@ void Attention_Update(TargetContext* targetCtx, Player* player, Actor* actorArg,
          if (targetCtx->unk_4B == 0) {
              temp5 = (500.0f - targetCtx->unk_44) * 3.0f;
              temp6 = (temp5 < 30.0f) ? 30.0f : ((100.0f < temp5) ? 100.0f : temp5);
@@ -9566,7 +10075,7 @@ index 77c5abce..ea98dd5f 100644
              if (Math_StepToF(&targetCtx->unk_44, 80.0f, temp6) != 0) {
                  targetCtx->unk_4B++;
              }
-@@ -1902,6 +1968,20 @@ f32 Attention_WeightedDistToPlayerSq(Actor* actor, Player* player, s16 arg2) {
+@@ -1902,6 +1969,20 @@ f32 Attention_WeightedDistToPlayerSq(Actor* actor, Player* player, s16 arg2) {
          }
      }
  
@@ -9587,7 +10096,7 @@ index 77c5abce..ea98dd5f 100644
      if (yawTempAbs > 0x2AAA) {
          return FLT_MAX;
      }
-@@ -1924,7 +2004,9 @@ TargetRangeParams D_80115FF8[] = {
+@@ -1924,7 +2005,9 @@ TargetRangeParams D_80115FF8[] = {
  };
  
  u32 Attention_ActorIsInRange(Actor* actor, f32 arg1) {
@@ -9598,7 +10107,7 @@ index 77c5abce..ea98dd5f 100644
  }
  
  s32 Attention_ShouldReleaseLockOn(Actor* actor, Player* player, s32 flag) {
-@@ -1937,7 +2019,7 @@ s32 Attention_ShouldReleaseLockOn(Actor* actor, Player* player, s32 flag) {
+@@ -1937,7 +2020,7 @@ s32 Attention_ShouldReleaseLockOn(Actor* actor, Player* player, s32 flag) {
          s16 abs_var = ABS(var);
          f32 dist;
  
@@ -9607,7 +10116,7 @@ index 77c5abce..ea98dd5f 100644
              dist = FLT_MAX;
          } else {
              dist = actor->xyzDistToPlayerSq;
-@@ -2677,6 +2759,8 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
+@@ -2677,6 +2760,8 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
                  actor->yawTowardsPlayer = Actor_WorldYawTowardActor(actor, &player->actor);
                  actor->flags &= ~ACTOR_FLAG_SFX_FOR_PLAYER_BODY_HIT;
  
@@ -9616,7 +10125,7 @@ index 77c5abce..ea98dd5f 100644
                  if ((DECR(actor->freezeTimer) == 0) &&
                      (actor->flags & (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_INSIDE_CULLING_VOLUME))) {
                      if (actor == player->focusActor) {
-@@ -2700,7 +2784,12 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
+@@ -2700,7 +2785,12 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
                      func_8003F8EC(play, &play->colCtx.dyna, actor);
                  }
  
@@ -9630,6 +10139,49 @@ index 77c5abce..ea98dd5f 100644
  
                  actor = actor->next;
              }
+@@ -2768,14 +2858,26 @@ void Actor_Draw(PlayState* play, Actor* actor) {
+     Lights_Draw(lights, play->state.gfxCtx);
+ 
+     FrameInterpolation_RecordActorPosRotMatrix();
+-    if (actor->flags & ACTOR_FLAG_IGNORE_QUAKE) {
+-        Matrix_SetTranslateRotateYXZ(
+-            actor->world.pos.x + play->mainCamera.skyboxOffset.x,
+-            actor->world.pos.y + (f32)((actor->shape.yOffset * actor->scale.y) + play->mainCamera.skyboxOffset.y),
+-            actor->world.pos.z + play->mainCamera.skyboxOffset.z, &actor->shape.rot);
+-    } else {
+-        Matrix_SetTranslateRotateYXZ(actor->world.pos.x, actor->world.pos.y + (actor->shape.yOffset * actor->scale.y),
+-                                     actor->world.pos.z, &actor->shape.rot);
++    {
++        // HarkinianPad: faster Souls enemies are drawn on an even path (see HPSpeed.cpp).
++        Vec3f hpOff = { 0.0f, 0.0f, 0.0f };
++        s16 hpYaw = 0;
++        Vec3s hpRot = actor->shape.rot;
++
++        if (HPSpeed_DrawOffset(actor, &hpOff, &hpYaw)) {
++            hpRot.y += hpYaw;
++        }
++        if (actor->flags & ACTOR_FLAG_IGNORE_QUAKE) {
++            Matrix_SetTranslateRotateYXZ(
++                actor->world.pos.x + hpOff.x + play->mainCamera.skyboxOffset.x,
++                actor->world.pos.y + hpOff.y +
++                    (f32)((actor->shape.yOffset * actor->scale.y) + play->mainCamera.skyboxOffset.y),
++                actor->world.pos.z + hpOff.z + play->mainCamera.skyboxOffset.z, &hpRot);
++        } else {
++            Matrix_SetTranslateRotateYXZ(actor->world.pos.x + hpOff.x,
++                                         actor->world.pos.y + hpOff.y + (actor->shape.yOffset * actor->scale.y),
++                                         actor->world.pos.z + hpOff.z, &hpRot);
++        }
+     }
+ 
+     Matrix_Scale(actor->scale.x, actor->scale.y, actor->scale.z, MTXMODE_APPLY);
+@@ -2803,6 +2905,7 @@ void Actor_Draw(PlayState* play, Actor* actor) {
+     }
+ 
+     actor->draw(actor, play);
++    HPSpeed_DrawEnd(); // HarkinianPad: end of the smoothed drawing of a fast enemy
+ 
+     if (actor->colorFilterTimer != 0) {
+         if (actor->colorFilterParams & 0x2000) {
 diff --git a/soh/src/code/z_collision_check.c b/soh/src/code/z_collision_check.c
 index be81fcca..99b8e55a 100644
 --- a/soh/src/code/z_collision_check.c
@@ -10327,6 +10879,64 @@ index e5ab5e23..fb49e52f 100644
              gSPSegment(OVERLAY_DISP++, 0x06, play->objectCtx.status[this->actor.objBankIndex].segment);
              gSPDisplayList(OVERLAY_DISP++, gLinkAdultHookshotReticleDL);
          }
+diff --git a/soh/src/code/z_skelanime.c b/soh/src/code/z_skelanime.c
+index e48259e1..0bd734bd 100644
+--- a/soh/src/code/z_skelanime.c
++++ b/soh/src/code/z_skelanime.c
+@@ -1,4 +1,5 @@
+ #include "global.h"
++#include "soh/Enhancements/HarkinianPad/HPSpeed.h"
+ #include "vt.h"
+ #include <string.h>
+ #include <stdio.h>
+@@ -91,6 +92,7 @@ void SkelAnime_DrawLod(PlayState* play, void** skeleton, Vec3s* jointTable, Over
+         osSyncPrintf(VT_RST);
+         return;
+     }
++    jointTable = HPSpeed_SmoothJoints(skeleton, jointTable); // HarkinianPad: smooth fast enemies
+ 
+     OPEN_DISPS(play->state.gfxCtx);
+ 
+@@ -209,6 +211,7 @@ void SkelAnime_DrawFlexLod(PlayState* play, void** skeleton, Vec3s* jointTable,
+         osSyncPrintf(VT_RST);
+         return;
+     }
++    jointTable = HPSpeed_SmoothJoints(skeleton, jointTable); // HarkinianPad: smooth fast enemies
+ 
+     OPEN_DISPS(play->state.gfxCtx);
+ 
+@@ -342,6 +345,7 @@ void SkelAnime_DrawOpa(PlayState* play, void** skeleton, Vec3s* jointTable, Over
+         osSyncPrintf(VT_RST);
+         return;
+     }
++    jointTable = HPSpeed_SmoothJoints(skeleton, jointTable); // HarkinianPad: smooth fast enemies
+ 
+     OPEN_DISPS(play->state.gfxCtx);
+ 
+@@ -456,6 +460,7 @@ void SkelAnime_DrawFlexOpa(PlayState* play, void** skeleton, Vec3s* jointTable,
+         osSyncPrintf(VT_RST);
+         return;
+     }
++    jointTable = HPSpeed_SmoothJoints(skeleton, jointTable); // HarkinianPad: smooth fast enemies
+ 
+     OPEN_DISPS(play->state.gfxCtx);
+ 
+@@ -616,6 +621,7 @@ Gfx* SkelAnime_Draw(PlayState* play, void** skeleton, Vec3s* jointTable, Overrid
+         osSyncPrintf(VT_RST);
+         return NULL;
+     }
++    jointTable = HPSpeed_SmoothJoints(skeleton, jointTable); // HarkinianPad: smooth fast enemies
+ 
+     Matrix_Push();
+ 
+@@ -725,6 +731,7 @@ Gfx* SkelAnime_DrawFlex(PlayState* play, void** skeleton, Vec3s* jointTable, s32
+         osSyncPrintf(VT_RST);
+         return NULL;
+     }
++    jointTable = HPSpeed_SmoothJoints(skeleton, jointTable); // HarkinianPad: smooth fast enemies
+ 
+     gSPSegment(gfx++, 0xD, mtx);
+     Matrix_Push();
 diff --git a/soh/src/overlays/actors/ovl_Boss_Dodongo/z_boss_dodongo.c b/soh/src/overlays/actors/ovl_Boss_Dodongo/z_boss_dodongo.c
 index 5f189fac..2c683eee 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Dodongo/z_boss_dodongo.c
