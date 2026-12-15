@@ -376,3 +376,18 @@ Modifiche in `z_en_horse.c`:
     (`hpPristine`) invece di crashare.
 - Il test shader compila anche `hp_alpha_edge_msaa.metal` e verifica che non ci siano function constant.
 - Verificata la sintassi di `CreateAndLoadNewShader` con mock delle classi Metal.
+
+## Fix Skulltula, barre vita e tasto Navi
+
+- **Skulltula e nemici speciali:** postura, colpo mortale, riposta e stordimento ora valgono solo per i colpi che
+  fanno danno davvero (niente rimbalzi, parti immuni o `COLTYPE_METAL`, come la faccia della Skulltula). In più
+  `HPFx_IsSpecialEnemy` esclude del tutto i nemici con regole proprie (Skulltula, Like Like, Bubble, Beamos,
+  Keese, Deku Scrub, Wallmaster, Tektite, Poe e altri): per loro vale solo il danno normale del gioco.
+  `HPFx_OnPlayerHit` riceve ora anche `acInfo` da `z_collision_check.c`.
+- **Barre vita:** la modalità Souls (vita ×1,5) non aggiornava la vita massima salvata dal gioco, quindi la barra
+  restava piena finché il nemico non perdeva il 50% in più, poi crollava di colpo. Ora `SetActorMaximumHealth`
+  viene aggiornato. Le barre HarkinianPad usano lo stesso massimo e si azzerano quando un nemico rinasce nello
+  stesso posto. La barra del boss usa come massimo la vita più alta vista.
+- **Tasto Navi:** nel menu Extra, sotto "Guida di Navi", c'è ora "Assegna tasto": premi e poi premi un tasto del
+  joystick o della tastiera (aspetta mezzo secondo, così il tasto usato per cliccare non viene preso). C'è anche
+  "Cancella". Resta anche la riga in Configura controller.

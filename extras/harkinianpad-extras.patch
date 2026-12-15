@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..ff0716be
+index 00000000..6fe20302
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2455 @@
+@@ -0,0 +1,2463 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -59,6 +59,7 @@ index 00000000..ff0716be
 +#include "soh/Enhancements/HarkinianPad/HPStrings.h"
 +#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
 +#include "soh/Enhancements/HarkinianPad/HPProgress.h"
++#include "soh/ObjectExtension/ActorMaximumHealth.h"
 +#include <imgui_internal.h>
 +#include <ship/Context.h>
 +#include <fast/Fast3dGui.h>
@@ -467,6 +468,9 @@ index 00000000..ff0716be
 +    float mult = CVarGetFloat(HPC("HPSouls.EnemyHealth"), 1.5f);
 +    int scaled = static_cast<int>(std::lround(a->colChkInfo.health * mult));
 +    a->colChkInfo.health = static_cast<u8>(std::clamp(scaled, 1, 250));
++    // La barra vita del gioco divide per la vita massima salvata all'inizio: va aggiornata anche quella,
++    // altrimenti la barra resta piena finche' il nemico non perde il 50% in piu' e poi crolla di colpo.
++    SetActorMaximumHealth(a, a->colChkInfo.health);
 +}
 +
 +// ---------------------------------------------------------------------------------------------
@@ -608,6 +612,8 @@ index 00000000..ff0716be
 +        sBoss.maxHealth = std::max<int>(best->colChkInfo.health, 1);
 +    }
 +    sBoss.health = best->colChkInfo.health;
++    // Alcuni boss impostano la vita vera solo dopo l'entrata: il massimo e' la vita piu' alta vista.
++    sBoss.maxHealth = std::max(sBoss.maxHealth, sBoss.health);
 +    sBoss.introFrames++;
 +
 +    float frac = std::clamp(static_cast<float>(sBoss.health) / sBoss.maxHealth, 0.0f, 1.0f);
@@ -1025,12 +1031,14 @@ index 00000000..ff0716be
 +            continue;
 +        }
 +        EnemyBar& b = sEnemyBars[a];
-+        if (b.id != a->id) { // indirizzo riusato da un altro attore
++        const int h = a->colChkInfo.health;
++        // Indirizzo riusato da un altro attore (o lo stesso tipo rinato nello stesso posto): barra nuova.
++        if (b.id != a->id || (b.lastH == 0 && h > 0)) {
 +            b = EnemyBar();
 +            b.id = a->id;
 +        }
-+        const int h = a->colChkInfo.health;
-+        b.maxH = std::max(b.maxH, h);
++        // Vita piena = quella salvata all'inizio (gia' moltiplicata dalla modalita' Souls) o la piu' alta vista.
++        b.maxH = std::max({ b.maxH, h, static_cast<int>(GetActorMaximumHealth(a)) });
 +        if (b.lastH >= 0 && h < b.lastH) {
 +            b.hitTime = now;
 +        }
@@ -2250,7 +2258,7 @@ index 00000000..ff0716be
 +    sParryFxPos = hit;
 +
 +    player->actor.freezeTimer = std::max<s16>(player->actor.freezeTimer, 3);
-+    if (hostile) {
++    if (hostile && !HPFx_IsSpecialEnemy(attacker)) {
 +        const bool boss = attacker->category == ACTORCAT_BOSS;
 +        const s16 stun = boss ? 4 : 8; // solo un attimo: la vera apertura arriva con la postura rotta
 +        StunActor(play, attacker, stun);
@@ -2495,10 +2503,10 @@ index 00000000..ff0716be
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..f54814cf
+index 00000000..31719b9a
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,68 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -2564,6 +2572,8 @@ index 00000000..f54814cf
 +struct ImGuiViewport;
 +struct ImFont;
 +void HPNaviGuide_Draw(ImDrawList* dl, ImGuiViewport* vp, float scale, ImFont* font);
++// Riga del menu Extra per assegnare il tasto Navi a un tasto del joystick/tastiera.
++void HPNaviGuide_DrawBindWidget();
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPDraw.cpp b/soh/soh/Enhancements/HarkinianPad/HPDraw.cpp
 new file mode 100644
@@ -3131,10 +3141,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..f2354492
+index 00000000..ba2ec3e9
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1424 @@
+@@ -0,0 +1,1493 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -4258,7 +4268,73 @@ index 00000000..f2354492
 +    }
 +}
 +
-+void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, Vec3f* hitPos) {
++s32 HPFx_IsSpecialEnemy(Actor* actor) {
++    if (actor == NULL) {
++        return 0;
++    }
++    switch (actor->id) {
++        case ACTOR_EN_ST:        // Skulltula: solo la schiena prende danno
++        case ACTOR_EN_SW:        // Skullwalltula / Gold Skulltula
++        case ACTOR_EN_BB:        // Bubble
++        case ACTOR_EN_VM:        // Beamos
++        case ACTOR_EN_RR:        // Like Like
++        case ACTOR_EN_ANUBICE:   // Anubis
++        case ACTOR_EN_BILI:      // Biri
++        case ACTOR_EN_VALI:      // Bari
++        case ACTOR_EN_TP:        // Tailpasaran
++        case ACTOR_EN_NY:        // Spike
++        case ACTOR_EN_TUBO_TRAP: // Vaso volante
++        case ACTOR_EN_FIREFLY:   // Keese
++        case ACTOR_EN_BW:        // Torch Slug
++        case ACTOR_EN_REEBA:     // Leever
++        case ACTOR_EN_DEKUNUTS:  // Deku Scrub
++        case ACTOR_EN_WALLMAS:   // Wallmaster
++        case ACTOR_EN_FLOORMAS:  // Floormaster
++        case ACTOR_EN_SB:        // Shell Blade
++        case ACTOR_EN_GOMA:      // Gohma Larva
++        case ACTOR_EN_CROW:      // Guay
++        case ACTOR_EN_OKUTA:     // Octorok
++        case ACTOR_EN_FZ:        // Freezard
++        case ACTOR_EN_DHA:       // Dead Hand: mani
++        case ACTOR_EN_TITE:      // Tektite
++        case ACTOR_EN_EIYER:     // Stinger
++        case ACTOR_EN_PO_SISTERS:
++        case ACTOR_EN_POH:
++            return 1;
++        default:
++            return 0;
++    }
++}
++
++// Vero se il colpo fa danno davvero: niente rimbalzi (scudi, armature, la faccia della Skulltula),
++// niente parti immuni, niente colpi che il nemico ignora.
++static s32 HPFx_HitDealsDamage(ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo) {
++    Actor* actor = ac->actor;
++    DamageTable* tbl;
++    u32 flags;
++    s32 i;
++
++    if ((actor == NULL) || (ac->acFlags & AC_HARD) || (ac->colType >= COLTYPE_METAL)) {
++        return 0;
++    }
++    if ((acInfo != NULL) && (acInfo->bumperFlags & BUMP_NO_DAMAGE)) {
++        return 0;
++    }
++    tbl = actor->colChkInfo.damageTable;
++    if (tbl == NULL) {
++        return (acInfo == NULL) || ((s32)atInfo->toucher.damage - (s32)acInfo->bumper.defense > 0);
++    }
++    flags = atInfo->toucher.dmgFlags;
++    for (i = 0; i < 0x20; i++, flags >>= 1) {
++        if (flags == 1) {
++            break;
++        }
++    }
++    return (i < 0x20) && ((tbl->table[i] & 0xF) != 0);
++}
++
++void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo,
++                      Vec3f* hitPos) {
 +    static u32 sLastStopFrame = 0;
 +    Player* player;
 +    u32 flags;
@@ -4273,10 +4349,13 @@ index 00000000..f2354492
 +        return;
 +    }
 +
-+    HPCombat_OnPlayerHit(play, at, atInfo, ac); // riposta dopo una parata perfetta
-+
 +    flags = atInfo->toucher.dmgFlags;
-+    HPFx_HitStun(play, ac, flags);
++    // Postura, colpo mortale, riposta e stordimento solo sui colpi che fanno danno davvero e mai sui
++    // nemici con regole speciali (es. la Skulltula si colpisce solo sulla schiena).
++    if (HPFx_HitDealsDamage(atInfo, ac, acInfo) && !HPFx_IsSpecialEnemy(ac->actor)) {
++        HPCombat_OnPlayerHit(play, at, atInfo, ac); // riposta dopo una parata perfetta
++        HPFx_HitStun(play, ac, flags);
++    }
 +    if (CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) &&
 +        (flags & (DMG_HAMMER | DMG_JUMP_SLASH | DMG_SLASH_GIANT | DMG_SPIN_ATTACK))) {
 +        level = 1;
@@ -4561,10 +4640,10 @@ index 00000000..f2354492
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..6a4c7b2c
+index 00000000..8908afd7
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,70 @@
 +#ifndef HARKINIANPAD_HPFX_H
 +#define HARKINIANPAD_HPFX_H
 +
@@ -4602,7 +4681,11 @@ index 00000000..6a4c7b2c
 +void HP_SpawnTerrainEffect(PlayState* play, Vec3f* pos, s32 floorSfxOffset, s32 landing);
 +
 +// Combat: heavy hits and charged attack (called when a Link attack collider hits something).
-+void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, Vec3f* hitPos);
++void HPFx_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo,
++                      Vec3f* hitPos);
++// Enemies with their own special hit rules (Skulltulas, Like Likes, Bubbles, Beamos...): no stun, posture or bonus
++// damage from the HarkinianPad combat extras, only the game's normal damage.
++s32 HPFx_IsSpecialEnemy(Actor* actor);
 +s32 HPFx_IsChargedSpinActive(void);
 +void HPFx_ImpactShake(PlayState* play, s32 y, s32 countdown);
 +// Screen shake and short zoom punch for a block (perfect = 1 for a perfect parry).
@@ -4898,10 +4981,10 @@ index 00000000..52301a8b
 +extern "C" int HPHudTex_ToIA16(const char* path, unsigned char* out, int dim);
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
 new file mode 100644
-index 00000000..50b17f2e
+index 00000000..bcc59d42
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
-@@ -0,0 +1,863 @@
+@@ -0,0 +1,920 @@
 +// HarkinianPad: Navi Guide. Premi un tasto e Navi da' un consiglio vago e senza spoiler su quello che hai
 +// davanti, in ordine di importanza:
 +//   1. il boss o il nemico agganciato (punto debole, detto in modo vago);
@@ -5756,6 +5839,63 @@ index 00000000..50b17f2e
 +    CVarSave();
 +}
 +
++// Assegna il tasto Navi direttamente dal menu Extra: premi "Assegna" e poi un tasto del joystick (o della
++// tastiera). Aspetta mezzo secondo prima di ascoltare, cosi' il tasto usato per cliccare non viene preso.
++void HPNaviGuide_DrawBindWidget() {
++    static int sListenFrames = -1;
++    auto deck = Ship::Context::GetRawInstance() != nullptr ? Ship::Context::GetRawInstance()->GetControlDeck() : nullptr;
++    auto controller = deck != nullptr ? deck->GetControllerByPort(0) : nullptr;
++    auto button = controller != nullptr ? controller->GetButton(BTN_CUSTOM_HP_NAVI) : nullptr;
++    if (button == nullptr) {
++        return;
++    }
++    const bool it = HPStr_Language() == HP_LANG_ITALIAN;
++    std::string names;
++    for (auto& [id, mapping] : button->GetAllButtonMappings()) {
++        if (mapping == nullptr) {
++            continue;
++        }
++        if (!names.empty()) {
++            names += ", ";
++        }
++        names += mapping->GetPhysicalInputName();
++    }
++    ImGui::PushID("HPNaviBind");
++    ImGui::TextWrapped("%s %s", it ? "Tasto Navi:" : "Navi button:",
++                       names.empty() ? (it ? "nessuno" : "none") : names.c_str());
++    if (sListenFrames < 0) {
++        if (ImGui::Button(it ? "Assegna tasto" : "Assign button")) {
++            sListenFrames = 0;
++        }
++        ImGui::SameLine();
++        if (ImGui::Button(it ? "Cancella" : "Clear")) {
++            for (auto& [id, mapping] : button->GetAllButtonMappings()) {
++                if (mapping != nullptr) {
++                    mapping->EraseFromConfig();
++                }
++            }
++            button->ClearAllButtonMappings();
++            button->SaveButtonMappingIdsToConfig();
++        }
++    } else {
++        sListenFrames++;
++        ImGui::TextColored(ImVec4(1.0f, 0.85f, 0.3f, 1.0f), "%s",
++                           sListenFrames < 30 ? (it ? "Pronto..." : "Get ready...")
++                                              : (it ? "Premi un tasto del joystick o della tastiera"
++                                                    : "Press a controller button or key"));
++        if (sListenFrames >= 30 && button->AddOrEditButtonMappingFromRawPress(BTN_CUSTOM_HP_NAVI, "")) {
++            button->SaveButtonMappingIdsToConfig();
++            CVarSetInteger(CVAR_ENHANCEMENT("HPNaviGuide.DefaultMapped"), 1);
++            CVarSave();
++            sListenFrames = -1;
++        }
++        if (ImGui::Button(it ? "Annulla" : "Cancel") || sListenFrames > 20 * 60) {
++            sListenFrames = -1;
++        }
++    }
++    ImGui::PopID();
++}
++
 +static void RegisterHPNaviGuide() {
 +    if (CVarGetInteger(HPC("HPNaviGuide.Enabled"), 0)) {
 +        HPNaviDefaultMapping();
@@ -6507,7 +6647,7 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..a516a4dd
+index 00000000..51eedd86
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 @@ -0,0 +1,270 @@
@@ -6536,7 +6676,7 @@ index 00000000..a516a4dd
 +        { "Swim Sprint Button:", { "Tasto scatto a nuoto:", "Tasto da tenere premuto per nuotare veloce." } },
 +        { "Swim Sprint Speed: %.2fx", { "Velocità a nuoto: %.2fx", nullptr } },
 +        { "More Useful Magic", { "Magie più utili", "- L'attacco rotante caricato si carica in circa 1 secondo invece di 2.\n- Girare la levetta viene riconosciuto molto più facilmente: basta circa 3/4\n  di giro in meno di un secondo.\n- Senza abbastanza magia l'attacco caricato parte comunque (rotante normale)\n  invece di spegnersi.\n- Il Fuoco di Din esce il doppio più veloce; Fuoco di Din e Amore di Nayru\n  costano metà magia." } },
-+        { "Navi Guide (Vague Hints)", { "Guida di Navi (consigli vaghi)", "Premi il tasto Navi e lei ti dà un consiglio vago e senza spoiler su quello\nche hai davanti: il boss o il nemico agganciato, la stanza (torce spente, interruttori,\nporte chiuse, muri sospetti, blocchi, forzieri), come ragionare in questo dungeon\no dove andare nella storia. Premi ancora per il consiglio successivo; dopo un giro\ncompleto i consigli diventano un po' più chiari.\nIl tasto Navi è un tasto vero del controller: di base Select/View/Share sul joystick\ne N sulla tastiera. Si cambia in Impostazioni > Controlli > Controller Bindings >\n\"Navi (HarkinianPad)\"." } },
++        { "Navi Guide (Vague Hints)", { "Guida di Navi (consigli vaghi)", "Premi il tasto Navi e lei ti dà un consiglio vago e senza spoiler su quello\nche hai davanti: il boss o il nemico agganciato, la stanza (torce spente, interruttori,\nporte chiuse, muri sospetti, blocchi, forzieri), come ragionare in questo dungeon\no dove andare nella storia. Premi ancora per il consiglio successivo; dopo un giro\ncompleto i consigli diventano un po' più chiari.\nIl tasto Navi è un tasto vero del controller: di base Select/View/Share sul joystick\ne N sulla tastiera. Si cambia qui sotto con \"Assegna tasto\"." } },
 +        { "Navi Guide Button:", { "Tasto N64 per Navi (facoltativo):", "Facoltativo: anche un tasto N64 (utile con i comandi touch).\nLascia vuoto per usare solo il tasto Navi del controller." } },
 +        { "Roll I-Frames (Dark Souls Dodge)", { "Invincibilità nella capriola (stile Dark Souls)", "Schivata stile Dark Souls: una breve finestra di invincibilità appena inizia la capriola.\nCon il tempismo giusto l'attacco ti attraversa (niente danni, niente contraccolpo).\nCon il tempismo sbagliato vieni colpito. La comoda finestra di fine capriola del gioco originale viene tolta." } },
 +        { "Dodge Window: %d frames", { "Finestra di schivata: %d frame", "In questa finestra Link è del tutto invulnerabile: i colpi lo trapassano.\n1 frame = 1/20 di secondo. 6 = 0,3 s. 3 = molto difficile. 9-12 = vicino alla capriola media di Dark Souls.\nCon la Progressione HarkinianPad: bambino +2, stivali volanti +1, stivali di ferro -3,\nScudo Hylia da bambino -1." } },
@@ -7111,10 +7251,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..29c5a94c
+index 00000000..62341d9f
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,732 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -7606,8 +7746,10 @@ index 00000000..29c5a94c
 +                                           "how to think in this dungeon, or where to go next in the story.\n"
 +                                           "Press again for the next hint; after a full round hints get a bit clearer.\n"
 +                                           "The Navi button is a real controller button: by default Select/View/Share\n"
-+                                           "on a gamepad and N on the keyboard. Change it in Settings > Controls >\n"
-+                                           "Controller Bindings > \"Navi (HarkinianPad)\"."));
++                                           "on a gamepad and N on the keyboard. Change it right here with \"Assign button\"."));
++    AddWidget(path, "Navi Guide Bind", WIDGET_CUSTOM)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
++        .CustomFunction([](WidgetInfo& info) { HPNaviGuide_DrawBindWidget(); });
 +    AddWidget(path, "Navi Guide Button:", WIDGET_CVAR_BTN_SELECTOR)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Btn"))
@@ -8031,7 +8173,7 @@ index 77c5abce..39fd1daf 100644
          } else {
              dist = actor->xyzDistToPlayerSq;
 diff --git a/soh/src/code/z_collision_check.c b/soh/src/code/z_collision_check.c
-index be81fcca..7407f156 100644
+index be81fcca..99b8e55a 100644
 --- a/soh/src/code/z_collision_check.c
 +++ b/soh/src/code/z_collision_check.c
 @@ -1671,6 +1671,10 @@ static HitInfo sHitInfo[] = {
@@ -8052,7 +8194,7 @@ index be81fcca..7407f156 100644
 +    if (HP_PARTICLES_ENABLED()) {
 +        HP_SpawnHitSparkles(play, hitPos);
 +    }
-+    HPFx_OnPlayerHit(play, at, atInfo, ac, hitPos); // heavy hits and charged attack (each off by default)
++    HPFx_OnPlayerHit(play, at, atInfo, ac, acInfo, hitPos); // heavy hits and charged attack (each off by default)
      if (ac->actor != NULL) {
          sBloodFuncs[sHitInfo[ac->colType].blood](play, ac, hitPos);
      }
