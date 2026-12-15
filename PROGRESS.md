@@ -463,3 +463,28 @@ Modifiche in `z_en_horse.c`:
   visibile quando sta fermo.
 - Epona si inclina in curva in modo fluido quando corre, e Link in sella segue l'inclinazione.
 - Disattivato in automatico durante filmati, dialoghi, arrampicate, nuoto, salti e prima persona.
+
+## Sangue, riposta cinematica ed effetti grafici
+
+- **Sangue** (Extra > Grafica, spento di base): gocce che volano nella direzione del colpo, si allungano
+  cadendo e lasciano macchie a terra che si allargano piano e svaniscono dopo qualche secondo; pozza sotto il
+  nemico dopo un colpo mortale. Quantità regolabile (0,25–2x) e macchie disattivabili. Colore per tipo di
+  nemico: rosso, rosso scuro (Ganon, Dark Link, Dead Hand), linfa verde (piante, Gohma, meduse, Like Like),
+  ectoplasma viola che sale (fantasmi, Wallmaster, Bongo Bongo, Phantom Ganon), polvere d'ossa (Stalfos,
+  Stalchild, Skulltula, ReDead), solo scintille (Armos, Iron Knuckle, Beamos), braci (nemici di fuoco),
+  schegge di ghiaccio (Freezard), acqua (Morpha). Texture di gocce e macchie generate dal codice.
+- **Esecuzioni cinematiche** (con parata o postura attive, acceso di base): Link affonda la spada con le
+  stoccate del gioco (la grande stoccata finale della combo per il colpo mortale), il busto si piega in
+  avanti; all'impatto una sotto-camera stacca di lato e gira piano per circa 1–1,5 s e torna dolcemente alla
+  camera normale; il nemico barcolla all'indietro; Link estrae la lama e fa un passo indietro. Niente camera
+  sui boss, in acqua, a cavallo o dove non c'è spazio (controllo con le collisioni); si chiude subito se
+  parte un filmato o un'altra camera del gioco.
+- **Sigillo dell'esecuzione** ridisegnato (nucleo rosso, punte a rombo, anello a quattro archi che gira,
+  onda quando compare) con un segnale sonoro quando il nemico diventa giustiziabile.
+- **Vita bassa**: bordi rossi a due strati che pulsano come un battito "tu-tum", più forte e veloce quanto
+  meno vita resta.
+- **Scia per arma** (con "Scia della spada migliore"): Kokiri verde, Suprema blu, Biggoron oro, Bastone
+  Deku arancio, Martello argento.
+- **Particelle** (con "Più particelle"): polvere/schizzi sotto gli zoccoli di Epona in base al terreno,
+  polvere quando Link rotola, scintille e graffio che resta sul muro quando la spada colpisce una parete
+  (schegge sul legno, polvere sul terreno morbido).
