@@ -562,3 +562,16 @@ Modifiche in `z_en_horse.c`:
   prima dell'affondo), mani di Bongo Bongo (pugno), lanci normali di Ganondorf spettrale (la luce sulla
   lancia dura quanto la carica) e sfere di luce di Ganondorf (trattenute o lanciate prima).
 - Suoni e scosse legati a frame esatti convertiti in controlli che funzionano a qualsiasi velocità.
+
+## Revisione bug (dopo spin, parata e IA)
+- Spin attack: il cerchio dello spin colpisce ogni nemico una volta sola per giro (e mai chi è già stato
+  colpito dalla spada nello stesso giro). Prima un boss o un nemico senza invincibilità dopo il colpo
+  poteva prendere danno a ogni frame.
+- Danno attraverso la parata: un colpo che resta a contatto con lo scudo per più frame toglie vita una
+  volta sola (prima poteva toglierla a ogni frame di contatto).
+- Lucertolo/Dinolfos: il "colpo trattenuto" ora rallenta tutta la carica fino al fendente vero (frame 12),
+  non si ferma a metà.
+- Controllati: ordine di velocità animazione / controlli sui frame (suoni e scosse non saltano né si
+  ripetono), simbolo rosso sempre a tempo, contrattacchi una sola volta, collisori validi.
+- Strumenti: build Linux, compilazione iOS di tutti i 16 file toccati, cppcheck, clang-tidy (bugprone +
+  analyzer): rimasti solo falsi allarmi già noti.

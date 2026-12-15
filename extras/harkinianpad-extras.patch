@@ -275,10 +275,10 @@ index 00000000..7770a219
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..67f20643
+index 00000000..bb7bca97
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,3414 @@
+@@ -0,0 +1,3462 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -3566,6 +3566,19 @@ index 00000000..67f20643
 +ColliderCylinder sSpinCyl;
 +PlayState* sSpinPlay = nullptr;
 +Actor* sSpinOwner = nullptr;
++// Actors already hit during the current spin (by the sword or by the circle): the circle never hits
++// them again, so enemies and bosses without invincibility frames don't take damage every frame.
++Actor* sSpinHit[24];
++int sSpinHitCount = 0;
++
++bool SpinHitContains(Actor* a) {
++    for (int i = 0; i < sSpinHitCount; i++) {
++        if (sSpinHit[i] == a) {
++            return true;
++        }
++    }
++    return false;
++}
 +
 +void OnPlayerUpdateSpin() {
 +    PlayState* play = gPlayState;
@@ -3576,8 +3589,11 @@ index 00000000..67f20643
 +    if (player == nullptr || player->actor.category != ACTORCAT_PLAYER) {
 +        return;
 +    }
-+    if (!(player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING) || player->meleeWeaponState == 0 ||
-+        player->actor.freezeTimer != 0) {
++    if (!(player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING)) {
++        sSpinHitCount = 0; // new spin, new list
++        return;
++    }
++    if (player->meleeWeaponState == 0 || player->actor.freezeTimer != 0) {
 +        return;
 +    }
 +    if (sSpinPlay != play || sSpinOwner != &player->actor) {
@@ -3616,6 +3632,30 @@ index 00000000..67f20643
 +
 +static RegisterShipInitFunc hpSpinInit(RegisterHPSpin, { HPC("HPSpin.Rework") });
 +
++// Called by CollisionCheck_SetATvsAC before an AT/AC contact is recorded. 1 = ignore this contact.
++extern "C" s32 HPCombat_SpinFilter(PlayState* play, Collider* at, Collider* ac) {
++    if (!SpinReworkOn() || play == nullptr || at == nullptr || ac == nullptr) {
++        return 0;
++    }
++    Player* player = GET_PLAYER(play);
++    if (player == nullptr || at->actor != &player->actor || !(player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING)) {
++        return 0;
++    }
++    const bool circle = at == &sSpinCyl.base;
++    if (ac->actor == nullptr) {
++        return circle ? 1 : 0; // the circle only hits actors
++    }
++    if (SpinHitContains(ac->actor)) {
++        return circle ? 1 : 0; // the sword itself keeps its vanilla behaviour
++    }
++    if (sSpinHitCount < static_cast<int>(sizeof(sSpinHit) / sizeof(sSpinHit[0]))) {
++        sSpinHit[sSpinHitCount++] = ac->actor;
++    } else if (circle) {
++        return 1;
++    }
++    return 0;
++}
++
 +extern "C" s32 HPCombat_SpinArmorLight(PlayState* play, Player* player, Actor* attacker, s32 damage, s32 hitEffect,
 +                                       s32 knockbackType) {
 +    (void)player;
@@ -3653,6 +3693,14 @@ index 00000000..67f20643
 +    if (a->category != ACTORCAT_ENEMY && a->category != ACTORCAT_BOSS) {
 +        return 0; // arrows, rocks, nuts, magic balls...: the shield is the answer, no chip
 +    }
++    // One chip per blow: a weapon touching the shield for several frames only counts once.
++    static Actor* sChipActor = nullptr;
++    static u32 sChipFrame = 0;
++    if (a == sChipActor && static_cast<u32>(play->gameplayFrames - sChipFrame) < 12) {
++        return 0;
++    }
++    sChipActor = a;
++    sChipFrame = play->gameplayFrames;
 +    switch (a->id) {
 +        case ACTOR_EN_NUTSBALL: // Deku nut to send back
 +        case ACTOR_EN_OKUTA:    // Octorok rock
@@ -3695,10 +3743,10 @@ index 00000000..67f20643
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..a1954e66
+index 00000000..7226f354
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,77 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -3720,6 +3768,8 @@ index 00000000..a1954e66
 +// Spin attack: 1 se il colpo ricevuto mentre Link carica e' leggero (lo subisce ma continua a caricare).
 +s32 HPCombat_SpinArmorLight(PlayState* play, Player* player, Actor* attacker, s32 damage, s32 hitEffect,
 +                            s32 knockbackType);
++// Spin attack: 1 = ignora questo contatto (il cerchio dello spin colpisce ogni attore una volta sola).
++s32 HPCombat_SpinFilter(PlayState* play, Collider* at, Collider* ac);
 +// Parata normale: cambio di vita (negativo, mai mortale) che passa lo stesso attraverso lo scudo. 0 = niente.
 +s32 HPCombat_ChipDamage(PlayState* play, Player* player);
 +// Chiamata da z_player.c quando la capriola schiva un colpo (invincibilita').
@@ -10922,21 +10972,22 @@ index 3343be05..08561f02 100644
              // Gives the hot-room a small mirage-like appearance
              depthPhaseStep = 0.0f;
 diff --git a/soh/src/code/z_collision_check.c b/soh/src/code/z_collision_check.c
-index be81fcca..99b8e55a 100644
+index be81fcca..e5d45937 100644
 --- a/soh/src/code/z_collision_check.c
 +++ b/soh/src/code/z_collision_check.c
-@@ -1671,6 +1671,10 @@ static HitInfo sHitInfo[] = {
+@@ -1671,6 +1671,11 @@ static HitInfo sHitInfo[] = {
  /**
   * Handles hitmarks, blood, and sound effects for each AC collision, determined by the AC collider's colType
   */
 +// HarkinianPad extras: extra particles (soh/Enhancements/HarkinianPad/HPFx.c). Off unless "HPParticles.Enabled" is set.
 +#include "soh/Enhancements/HarkinianPad/HPFx.h"
++#include "soh/Enhancements/HarkinianPad/HPCombat.h"
 +#define HP_PARTICLES_ENABLED() HPFx_ParticlesEnabled()
 +
  void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac, ColliderInfo* acInfo,
                                 Vec3f* hitPos) {
      if (acInfo->bumperFlags & BUMP_NO_HITMARK) {
-@@ -1679,6 +1683,10 @@ void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atIn
+@@ -1679,6 +1684,10 @@ void CollisionCheck_HitEffects(PlayState* play, Collider* at, ColliderInfo* atIn
      if (!(atInfo->toucherFlags & TOUCH_AT_HITMARK) && atInfo->toucherFlags & TOUCH_DREW_HITMARK) {
          return;
      }
@@ -10946,6 +10997,16 @@ index be81fcca..99b8e55a 100644
 +    HPFx_OnPlayerHit(play, at, atInfo, ac, acInfo, hitPos); // heavy hits and charged attack (each off by default)
      if (ac->actor != NULL) {
          sBloodFuncs[sHitInfo[ac->colType].blood](play, ac, hitPos);
+     }
+@@ -1724,6 +1733,9 @@ void CollisionCheck_SetBounce(Collider* at, Collider* ac) {
+  */
+ s32 CollisionCheck_SetATvsAC(PlayState* play, Collider* at, ColliderInfo* atInfo, Vec3f* atPos, Collider* ac,
+                              ColliderInfo* acInfo, Vec3f* acPos, Vec3f* hitPos) {
++    if (HPCombat_SpinFilter(play, at, ac)) { // HarkinianPad: spin attack circle hits each actor once
++        return 0;
++    }
+     if (ac->acFlags & AC_HARD && at->actor != NULL && ac->actor != NULL) {
+         CollisionCheck_SetBounce(at, ac);
      }
 diff --git a/soh/src/code/z_eff_blure.c b/soh/src/code/z_eff_blure.c
 index 56e59514..576ba003 100644
@@ -13900,7 +13961,7 @@ index 9a3d0c68..90302670 100644
                      EnWf_SetupSlash(this);
                  } else {
 diff --git a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
-index 0fa9dfac..e9640303 100644
+index 0fa9dfac..c11fce80 100644
 --- a/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
 +++ b/soh/src/overlays/actors/ovl_En_Zf/z_en_zf.c
 @@ -5,6 +5,7 @@
@@ -13982,7 +14043,7 @@ index 0fa9dfac..e9640303 100644
      }
  
 +    if (HPAI_On()) {
-+        this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 9.0f,
++        this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 12.0f,
 +                                                    (this->actor.params == ENZF_TYPE_DINOLFOS) ? 1.75f : 1.25f);
 +    }
      if (SkelAnime_Update(&this->skelAnime)) {
