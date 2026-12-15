@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..6fe20302
+index 00000000..1522211d
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2463 @@
+@@ -0,0 +1,2509 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -123,7 +123,11 @@ index 00000000..6fe20302
 +
 +// Stordimento: l'attore resta fermo, ma torna colpibile mentre Link sta menando la spada
 +// (un attore congelato non viene aggiornato e quindi il suo collider non puo' essere colpito).
-+std::unordered_map<Actor*, u32> sStun;
++struct StunInfo {
++    u32 until = 0;
++    s16 id = -1;
++};
++std::unordered_map<Actor*, StunInfo> sStun;
 +// Barre vita dei nemici: vita iniziale vista, barra "ritardata" del danno recente, dissolvenza.
 +struct EnemyBar {
 +    s16 id = -1;
@@ -137,8 +141,12 @@ index 00000000..6fe20302
 +
 +void StunActor(PlayState* play, Actor* a, int frames) {
 +    u32 until = play->gameplayFrames + frames;
-+    u32& cur = sStun[a];
-+    cur = std::max(cur, until);
++    StunInfo& cur = sStun[a];
++    if (cur.id != a->id) {
++        cur = StunInfo();
++        cur.id = a->id;
++    }
++    cur.until = std::max(cur.until, until);
 +}
 +
 +u32 sLastSwingFrame = 0;
@@ -152,8 +160,8 @@ index 00000000..6fe20302
 +    const bool swinging = play->gameplayFrames <= sLastSwingFrame + 3;
 +    for (auto it = sStun.begin(); it != sStun.end();) {
 +        Actor* a = it->first;
-+        const bool exists = ActorStillExists(play, a);
-+        if (play->gameplayFrames >= it->second || !exists) {
++        const bool exists = ActorStillExists(play, a) && a->id == it->second.id;
++        if (play->gameplayFrames >= it->second.until || !exists || a->colChkInfo.health == 0) {
 +            if (exists) {
 +                a->freezeTimer = 0;
 +            }
@@ -168,6 +176,7 @@ index 00000000..6fe20302
 +// Postura (stile Sekiro): ogni nemico ha una barra che si riempie con parate e colpi.
 +// Piena = nemico stordito e il colpo successivo e' un "colpo mortale" con danno extra.
 +struct Posture {
++    s16 id = -1;
 +    float value = 0.0f;
 +    u32 lastGain = 0;
 +    u32 brokenUntil = 0;
@@ -179,12 +188,17 @@ index 00000000..6fe20302
 +}
 +
 +Posture* PostureFor(Actor* a) {
-+    return &sPosture[a];
++    Posture* p = &sPosture[a];
++    if (p->id != a->id) { // indirizzo riusato da un altro nemico: postura nuova
++        *p = Posture();
++        p->id = a->id;
++    }
++    return p;
 +}
 +
 +bool PostureBroken(PlayState* play, Actor* a) {
 +    auto it = sPosture.find(a);
-+    return it != sPosture.end() && play->gameplayFrames < it->second.brokenUntil;
++    return it != sPosture.end() && it->second.id == a->id && play->gameplayFrames < it->second.brokenUntil;
 +}
 +
 +// Aggiunge postura; ritorna true se la barra si e' rotta adesso.
@@ -219,7 +233,7 @@ index 00000000..6fe20302
 +    for (auto it = sPosture.begin(); it != sPosture.end();) {
 +        Actor* a = it->first;
 +        Posture& p = it->second;
-+        if (!ActorStillExists(play, a)) {
++        if (!ActorStillExists(play, a) || a->id != p.id) {
 +            it = sPosture.erase(it);
 +            continue;
 +        }
@@ -706,6 +720,29 @@ index 00000000..6fe20302
 +        return;
 +    }
 +    Input* input = &play->state.input[0];
++
++    // Cambio di scena (o nuova partita): gameplayFrames riparte da zero e gli indirizzi degli attori
++    // vengono riusati, quindi stordimenti, postura e barre della scena prima vanno buttati.
++    static PlayState* sLastPlay = nullptr;
++    static s16 sLastScene = -1;
++    static u32 sLastFrames = 0;
++    if (play != sLastPlay || play->sceneNum != sLastScene || play->gameplayFrames < sLastFrames) {
++        for (auto& [a, st] : sStun) {
++            (void)st;
++            if (ActorStillExists(play, a)) {
++                a->freezeTimer = 0;
++            }
++        }
++        sStun.clear();
++        sPosture.clear();
++        sEnemyBars.clear();
++        sRiposteUntil = 0;
++        sRiposteTarget = nullptr;
++        sSlowCalls = 0;
++        sLastPlay = play;
++        sLastScene = play->sceneNum;
++    }
++    sLastFrames = play->gameplayFrames;
 +
 +    // Parata: ricorda quando e' stato alzato lo scudo.
 +    const bool shielding = (player->stateFlags1 & PLAYER_STATE1_SHIELDING) != 0;
@@ -2280,6 +2317,15 @@ index 00000000..6fe20302
 +    if (e->category != ACTORCAT_ENEMY && e->category != ACTORCAT_BOSS) {
 +        return;
 +    }
++    // Un fendente puo' toccare piu' parti dello stesso nemico nello stesso frame (o in frame vicini):
++    // postura, colpo mortale e riposta contano una volta sola per colpo.
++    static Actor* sLastHitActor = nullptr;
++    static u32 sLastHitFrame = 0;
++    if (e == sLastHitActor && play->gameplayFrames - sLastHitFrame < 8) {
++        return;
++    }
++    sLastHitActor = e;
++    sLastHitFrame = play->gameplayFrames;
 +    const bool boss = e->category == ACTORCAT_BOSS;
 +    Vec3f p = e->world.pos;
 +    p.y += 30.0f;
@@ -3141,10 +3187,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..ba2ec3e9
+index 00000000..34c3e7fc
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1493 @@
+@@ -0,0 +1,1506 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -4243,7 +4289,7 @@ index 00000000..ba2ec3e9
 +    if (!CVarGetInteger(CVAR_ENHANCEMENT("HPHitStun.Enabled"), 0) || (enemy == NULL) ||
 +        !(flags & (DMG_SLASH | DMG_DEKU_STICK | DMG_SPIN_ATTACK | DMG_JUMP_SLASH | DMG_HAMMER_SWING)) ||
 +        ((enemy->category != ACTORCAT_ENEMY) && (enemy->category != ACTORCAT_BOSS)) || (enemy->colChkInfo.health <= 0) ||
-+        (ac->colType >= COLTYPE_METAL)) {
++        ((ac->colType == COLTYPE_METAL) || (ac->colType >= COLTYPE_WOOD))) {
 +        return;
 +    }
 +    for (i = 0; i < 8; i++) {
@@ -4266,6 +4312,16 @@ index 00000000..ba2ec3e9
 +    if (enemy->freezeTimer < frames) {
 +        enemy->freezeTimer = frames;
 +    }
++}
++
++s32 HPFx_KeepFrozenDamage(void) {
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPHitStun.Enabled"), 0) ||
++           CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) ||
++           CVarGetInteger(CVAR_ENHANCEMENT("HPParry.Enabled"), 0) ||
++           CVarGetInteger(CVAR_ENHANCEMENT("HPBossBar.Enabled"), 0) || // rallentatore ai cambi di fase
++           CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) ||
++           CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) ||
++           CVarGetInteger(CVAR_ENHANCEMENT("HPHitStop.Enabled"), 0);
 +}
 +
 +s32 HPFx_IsSpecialEnemy(Actor* actor) {
@@ -4314,7 +4370,7 @@ index 00000000..ba2ec3e9
 +    u32 flags;
 +    s32 i;
 +
-+    if ((actor == NULL) || (ac->acFlags & AC_HARD) || (ac->colType >= COLTYPE_METAL)) {
++    if ((actor == NULL) || (ac->acFlags & AC_HARD) || ((ac->colType == COLTYPE_METAL) || (ac->colType >= COLTYPE_WOOD))) {
 +        return 0;
 +    }
 +    if ((acInfo != NULL) && (acInfo->bumperFlags & BUMP_NO_DAMAGE)) {
@@ -4339,6 +4395,7 @@ index 00000000..ba2ec3e9
 +    Player* player;
 +    u32 flags;
 +    s32 level = 0;
++    s32 real;
 +
 +    if ((play == NULL) || (at == NULL) || (atInfo == NULL) || (ac == NULL) || (hitPos == NULL)) {
 +        return;
@@ -4352,7 +4409,8 @@ index 00000000..ba2ec3e9
 +    flags = atInfo->toucher.dmgFlags;
 +    // Postura, colpo mortale, riposta e stordimento solo sui colpi che fanno danno davvero e mai sui
 +    // nemici con regole speciali (es. la Skulltula si colpisce solo sulla schiena).
-+    if (HPFx_HitDealsDamage(atInfo, ac, acInfo) && !HPFx_IsSpecialEnemy(ac->actor)) {
++    real = HPFx_HitDealsDamage(atInfo, ac, acInfo) && !HPFx_IsSpecialEnemy(ac->actor);
++    if (real) {
 +        HPCombat_OnPlayerHit(play, at, atInfo, ac); // riposta dopo una parata perfetta
 +        HPFx_HitStun(play, ac, flags);
 +    }
@@ -4367,7 +4425,7 @@ index 00000000..ba2ec3e9
 +        // Hit-stop leggero per i colpi normali di spada/bastone: Link e il nemico si fermano
 +        // per 1 frame (1/20 s). Da' "peso" al colpo senza rallentare il ritmo.
 +        if (CVarGetInteger(CVAR_ENHANCEMENT("HPHitStop.Enabled"), 0) && (flags & (DMG_SLASH | DMG_DEKU_STICK)) &&
-+            (ac->actor != NULL) &&
++            real && (ac->actor != NULL) &&
 +            ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
 +            ((u32)(play->gameplayFrames - sLastStopFrame) > 3)) {
 +            sLastStopFrame = play->gameplayFrames;
@@ -4386,7 +4444,8 @@ index 00000000..ba2ec3e9
 +
 +    // Micro hit stop: Link and an enemy freeze for a couple of frames. Limited so that a spin attack
 +    // through several enemies does not stutter.
-+    if ((ac->actor != NULL) && ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
++    if (real && (ac->actor != NULL) &&
++        ((ac->actor->category == ACTORCAT_ENEMY) || (ac->actor->category == ACTORCAT_BOSS)) &&
 +        ((u32)(play->gameplayFrames - sLastStopFrame) > 6)) {
 +        s16 frames = 2 + level;
 +
@@ -4640,10 +4699,10 @@ index 00000000..ba2ec3e9
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..8908afd7
+index 00000000..47f69fec
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +#ifndef HARKINIANPAD_HPFX_H
 +#define HARKINIANPAD_HPFX_H
 +
@@ -4686,6 +4745,8 @@ index 00000000..8908afd7
 +// Enemies with their own special hit rules (Skulltulas, Like Likes, Bubbles, Beamos...): no stun, posture or bonus
 +// damage from the HarkinianPad combat extras, only the game's normal damage.
 +s32 HPFx_IsSpecialEnemy(Actor* actor);
++// True when the combat extras that freeze enemies are on: frozen enemies then keep pending damage.
++s32 HPFx_KeepFrozenDamage(void);
 +s32 HPFx_IsChargedSpinActive(void);
 +void HPFx_ImpactShake(PlayState* play, s32 y, s32 countdown);
 +// Screen shake and short zoom punch for a block (perfect = 1 for a perfect parry).
@@ -8016,10 +8077,16 @@ index c951ec6b..13657a95 100644
      auto fps = CVarGetInteger(CVAR_SETTING("InterpolationFPS"), 20);
      const char* fpsFormat = fps == 20 ? "Original (%d)" : "%d";
 diff --git a/soh/src/code/z_actor.c b/soh/src/code/z_actor.c
-index 77c5abce..39fd1daf 100644
+index 77c5abce..ea98dd5f 100644
 --- a/soh/src/code/z_actor.c
 +++ b/soh/src/code/z_actor.c
-@@ -21,6 +21,24 @@
+@@ -1,4 +1,5 @@
+ #include "global.h"
++#include "soh/Enhancements/HarkinianPad/HPFx.h"
+ #include "vt.h"
+ 
+ #include "overlays/actors/ovl_Arms_Hook/z_arms_hook.h"
+@@ -21,6 +22,24 @@
  
  #include <string.h>
  #include <stdlib.h>
@@ -8044,7 +8111,7 @@ index 77c5abce..39fd1daf 100644
  #include <assert.h>
  #include <libultraship/bridge/consolevariablebridge.h>
  
-@@ -513,17 +531,51 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
+@@ -513,17 +532,51 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
                          var2 = ((entry->unk_0C - 120.0f) * 0.001f) + 0.15f;
                      }
  
@@ -8098,7 +8165,7 @@ index 77c5abce..39fd1daf 100644
                          gSPMatrix(OVERLAY_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_MODELVIEW | G_MTX_LOAD);
                          gSPDisplayList(OVERLAY_DISP++, gZTargetLockOnTriangleDL);
                          Matrix_Pop();
-@@ -546,10 +598,20 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
+@@ -546,10 +599,20 @@ void Attention_Draw(TargetContext* targetCtx, PlayState* play) {
  
          POLY_XLU_DISP = Gfx_SetupDL(POLY_XLU_DISP, 0x7);
  
@@ -8121,7 +8188,7 @@ index 77c5abce..39fd1daf 100644
  
          gDPSetPrimColor(POLY_XLU_DISP++, 0, 0, naviColor->inner.r, naviColor->inner.g, naviColor->inner.b, 255);
          gSPMatrix(POLY_XLU_DISP++, MATRIX_NEWMTX(play->state.gfxCtx), G_MTX_MODELVIEW | G_MTX_LOAD);
-@@ -647,6 +709,9 @@ void Attention_Update(TargetContext* targetCtx, Player* player, Actor* actorArg,
+@@ -647,6 +710,9 @@ void Attention_Update(TargetContext* targetCtx, Player* player, Actor* actorArg,
          if (targetCtx->unk_4B == 0) {
              temp5 = (500.0f - targetCtx->unk_44) * 3.0f;
              temp6 = (temp5 < 30.0f) ? 30.0f : ((100.0f < temp5) ? 100.0f : temp5);
@@ -8131,7 +8198,7 @@ index 77c5abce..39fd1daf 100644
              if (Math_StepToF(&targetCtx->unk_44, 80.0f, temp6) != 0) {
                  targetCtx->unk_4B++;
              }
-@@ -1902,6 +1967,20 @@ f32 Attention_WeightedDistToPlayerSq(Actor* actor, Player* player, s16 arg2) {
+@@ -1902,6 +1968,20 @@ f32 Attention_WeightedDistToPlayerSq(Actor* actor, Player* player, s16 arg2) {
          }
      }
  
@@ -8152,7 +8219,7 @@ index 77c5abce..39fd1daf 100644
      if (yawTempAbs > 0x2AAA) {
          return FLT_MAX;
      }
-@@ -1924,7 +2003,9 @@ TargetRangeParams D_80115FF8[] = {
+@@ -1924,7 +2004,9 @@ TargetRangeParams D_80115FF8[] = {
  };
  
  u32 Attention_ActorIsInRange(Actor* actor, f32 arg1) {
@@ -8163,7 +8230,7 @@ index 77c5abce..39fd1daf 100644
  }
  
  s32 Attention_ShouldReleaseLockOn(Actor* actor, Player* player, s32 flag) {
-@@ -1937,7 +2018,7 @@ s32 Attention_ShouldReleaseLockOn(Actor* actor, Player* player, s32 flag) {
+@@ -1937,7 +2019,7 @@ s32 Attention_ShouldReleaseLockOn(Actor* actor, Player* player, s32 flag) {
          s16 abs_var = ABS(var);
          f32 dist;
  
@@ -8172,6 +8239,29 @@ index 77c5abce..39fd1daf 100644
              dist = FLT_MAX;
          } else {
              dist = actor->xyzDistToPlayerSq;
+@@ -2677,6 +2759,8 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
+                 actor->yawTowardsPlayer = Actor_WorldYawTowardActor(actor, &player->actor);
+                 actor->flags &= ~ACTOR_FLAG_SFX_FOR_PLAYER_BODY_HIT;
+ 
++                // HarkinianPad: was the actor skipped this frame only because it was frozen?
++                s32 hpFrozenSkip = actor->freezeTimer > 1;
+                 if ((DECR(actor->freezeTimer) == 0) &&
+                     (actor->flags & (ACTOR_FLAG_UPDATE_CULLING_DISABLED | ACTOR_FLAG_INSIDE_CULLING_VOLUME))) {
+                     if (actor == player->focusActor) {
+@@ -2700,7 +2784,12 @@ void Actor_UpdateAll(PlayState* play, ActorContext* actorCtx) {
+                     func_8003F8EC(play, &play->colCtx.dyna, actor);
+                 }
+ 
+-                CollisionCheck_ResetDamage(&actor->colChkInfo);
++                // HarkinianPad: an actor frozen by the combat extras (hit stun, broken posture, slow motion)
++                // keeps the damage of the hit until its next real update, otherwise the hit would do nothing.
++                // Only when it really skipped its update, so damage it already used is never counted twice.
++                if (!(hpFrozenSkip && HPFx_KeepFrozenDamage())) {
++                    CollisionCheck_ResetDamage(&actor->colChkInfo);
++                }
+ 
+                 actor = actor->next;
+             }
 diff --git a/soh/src/code/z_collision_check.c b/soh/src/code/z_collision_check.c
 index be81fcca..99b8e55a 100644
 --- a/soh/src/code/z_collision_check.c

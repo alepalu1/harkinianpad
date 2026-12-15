@@ -391,3 +391,25 @@ Modifiche in `z_en_horse.c`:
 - **Tasto Navi:** nel menu Extra, sotto "Guida di Navi", c'è ora "Assegna tasto": premi e poi premi un tasto del
   joystick o della tastiera (aspetta mezzo secondo, così il tasto usato per cliccare non viene preso). C'è anche
   "Cancella". Resta anche la riga in Configura controller.
+
+## Fix: i nemici non prendevano danno
+
+- **Causa principale:** lo stordimento al colpo, la postura rotta, il rallentatore e l'hit-stop congelano il
+  nemico (`freezeTimer`). Ma `Actor_UpdateAll` azzera `colChkInfo.damage` a ogni frame, anche quando il nemico è
+  congelato. Così il danno del colpo spariva prima che il nemico potesse applicarlo, e funzionava solo la riposta,
+  che toglie la vita direttamente.
+- **Fix:** in `z_actor.c` il danno resta in sospeso se il nemico ha saltato l'aggiornamento perché congelato
+  (`freezeTimer > 1` prima del decremento), solo con gli extra di combattimento attivi
+  (`HPFx_KeepFrozenDamage`). Un danno già usato non viene mai contato due volte.
+- **Stato vecchio tra le scene:** stordimenti, postura e barre restavano in memoria al cambio di scena. Un nemico
+  nuovo allo stesso indirizzo poteva ereditare uno stordimento lunghissimo o una postura "rotta". Ora:
+  - tutto si azzera quando cambia la scena o la partita;
+  - stordimento e postura ricordano l'id dell'attore;
+  - lo stordimento finisce quando il nemico muore.
+- **Altre correzioni:**
+  - `COLTYPE_NONE` (molto usato dai nemici) non viene più scambiato per un colpo che rimbalza: solo metallo, legno,
+    roccia e alberi;
+  - postura, colpo mortale e riposta contano una volta per fendente, anche se il colpo tocca più parti del nemico;
+  - l'hit-stop non congela più i nemici su colpi parati o sui nemici speciali.
+- Controllo con `-Wall -Wextra` e avvisi extra (non inizializzati, formati, limiti di array) su tutti i file
+  HarkinianPad e sui file del gioco modificati: nessun problema serio, solo avvisi innocui.
