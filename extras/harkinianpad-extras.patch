@@ -275,10 +275,10 @@ index 00000000..7770a219
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..bb7bca97
+index 00000000..1dd3c68b
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,3462 @@
+@@ -0,0 +1,3475 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -599,13 +599,13 @@ index 00000000..bb7bca97
 +}
 +
 +// Guardia rotta: chiamata quando una parata costa piu' della stamina rimasta.
-+// Link viene buttato a terra (z_player.c), resta senza scudo per 2,5 s e la stamina riparte solo dopo 1,5 s.
++// Link viene buttato a terra (z_player.c), resta senza scudo per 1,8 s e la stamina riparte solo dopo 1 s.
 +void GuardBreak(PlayState* play, Player* player, bool hostile) {
 +    sStamina = 0.0f;
 +    sExhausted = true;
 +    sStaminaUsed = play->gameplayFrames;
-+    sGuardBrokenUntil = play->gameplayFrames + 50;
-+    sRegenBlockedUntil = play->gameplayFrames + 30;
++    sGuardBrokenUntil = play->gameplayFrames + 36;
++    sRegenBlockedUntil = play->gameplayFrames + 20;
 +    (void)hostile;
 +    HPFx_ImpactShake(play, 4, 12);
 +    StartSlowMo(3, true);
@@ -1515,8 +1515,9 @@ index 00000000..bb7bca97
 +    }
 +
 +    if (CVarGetInteger(HPC("HPSouls.Enabled"), 0) && CVarGetInteger(HPC("HPSouls.ShortIFrames"), 0)) {
-+        // Meno invincibilita' dopo un colpo normale (20 -> 10 frame).
-+        const int cap = CVarGetInteger(HPC("HPSouls.IFrameCap"), 10);
++        // Meno invincibilita' dopo un colpo normale (20 -> 14 frame). Mai sotto 8: con nemici in gruppo
++        // e combo, meno di cosi' Link verrebbe colpito di nuovo prima di potersi rialzare.
++        const int cap = std::max(CVarGetInteger(HPC("HPSouls.IFrameCap"), 14), 8);
 +        if (player->invincibilityTimer > cap && player->invincibilityTimer <= 20) {
 +            player->invincibilityTimer = cap;
 +        }
@@ -3701,18 +3702,29 @@ index 00000000..bb7bca97
 +    }
 +    sChipActor = a;
 +    sChipFrame = play->gameplayFrames;
++    // Only real melee weapon blows (swords, axes, clubs, claws, fists) chip through the shield. Everything you
++    // are meant to block or bounce off (Bubbles, Keese, Deku Babas, projectiles, bites, magic) never chips.
 +    switch (a->id) {
-+        case ACTOR_EN_NUTSBALL: // Deku nut to send back
-+        case ACTOR_EN_OKUTA:    // Octorok rock
-+        case ACTOR_EN_DEKUNUTS:
-+        case ACTOR_EN_DNS:
-+        case ACTOR_EN_HINTNUTS:
-+        case ACTOR_EN_FHG_FIRE: // Phantom Ganon's energy ball
-+        case ACTOR_BOSS_GANONDROF:
-+        case ACTOR_BOSS_GANON:
-+            return 0;
-+        default:
++        case ACTOR_EN_TEST:    // Stalfos
++        case ACTOR_EN_ZF:      // Lizalfos / Dinolfos
++        case ACTOR_EN_GELDB:   // Gerudo
++        case ACTOR_EN_IK:      // Iron Knuckle
++        case ACTOR_EN_MB:      // Moblin
++        case ACTOR_EN_WF:      // Wolfos
++        case ACTOR_EN_SKB:     // Stalchild
++        case ACTOR_EN_TORCH2:  // Dark Link
++        case ACTOR_EN_AM:      // Armos
++        case ACTOR_EN_RD:      // ReDead
++        case ACTOR_EN_DH:      // Dead Hand
++        case ACTOR_EN_FLOORMAS:
++        case ACTOR_EN_WALLMAS:
++        case ACTOR_BOSS_GOMA:  // claws
++        case ACTOR_BOSS_SST:   // hands
++        case ACTOR_BOSS_FD2:   // claws
++        case ACTOR_BOSS_GANON2:
 +            break;
++        default:
++            return 0;
 +    }
 +    float shield;
 +    switch (CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD)) {
@@ -3730,7 +3742,8 @@ index 00000000..bb7bca97
 +            break;
 +    }
 +    const float power = std::clamp(HPAI_Weight(a), 0.8f, 2.2f);
-+    s32 chip = static_cast<s32>(std::lround(at->toucher.damage * 0.15f * power * shield));
++    const float amount = std::clamp(CVarGetFloat(HPC("HPBlock.ChipMult"), 1.0f), 0.25f, 2.0f);
++    s32 chip = static_cast<s32>(std::lround(at->toucher.damage * 0.15f * power * shield * amount));
 +    chip = std::max(chip, 1);
 +    chip <<= std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("DamageMult"), 0), 0, 4);
 +    chip = std::min(chip, 8); // at most half a heart, before tunic and age
@@ -3985,10 +3998,10 @@ index 00000000..0193b2c2
 +                    size_t textBytes, size_t shownBytes, float alpha, float ease, double time);
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
 new file mode 100644
-index 00000000..956fed07
+index 00000000..09a386b1
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,357 @@
 +#include "HPEnemyAI.h"
 +
 +#include <algorithm>
@@ -4014,6 +4027,12 @@ index 00000000..956fed07
 +    u32 until = 0;    // fine
 +};
 +std::unordered_map<Actor*, Perilous> sPerilous;
++u32 sLastPerilous = 0; // frame dell'ultimo attacco imparabile (di qualunque nemico)
++
++// 0 spenti, 1 rari (default), 2 normali.
++int HPAI_PerilousMode() {
++    return std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("HPEnemyAI.Perilous"), 1), 0, 2);
++}
 +
 +// Un nemico alla volta puo' attaccare anche se Link ne ha agganciato un altro.
 +struct Flank {
@@ -4049,11 +4068,17 @@ index 00000000..956fed07
 +    return gSaveContext.linkAge == LINK_AGE_ADULT;
 +}
 +
++// Aggressivita' scelta nel menu: 0 calma (quasi i tempi originali), 1 equilibrata (default), 2 aggressiva.
++static int HPAI_Aggro() {
++    return std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("HPEnemyAI.Aggression"), 1), 0, 2);
++}
++
 +extern "C" s32 HPAI_Chance(f32 p) {
 +    if (!HPAI_On()) {
 +        return 0;
 +    }
-+    p *= HPAI_Adult() ? 1.1f : 0.8f;
++    static const f32 kAggro[3] = { 0.6f, 0.85f, 1.1f };
++    p *= kAggro[HPAI_Aggro()] * (HPAI_Adult() ? 1.0f : 0.8f);
 +    return Rand_ZeroOne() < std::min(p, 1.0f);
 +}
 +
@@ -4061,9 +4086,15 @@ index 00000000..956fed07
 +    if (!HPAI_On() || vanilla <= 1) {
 +        return vanilla;
 +    }
-+    // Piu' corta ma non prevedibile: da adulto tra il 32% e il 60% dell'attesa originale, da bambino
-+    // tra il 45% e il 75%.
-+    const f32 k = HPAI_Adult() ? (0.32f + 0.28f * Rand_ZeroOne()) : (0.45f + 0.30f * Rand_ZeroOne());
++    // Piu' corta ma non prevedibile. Calma: 80-105% dell'attesa originale; equilibrata: 58-85%;
++    // aggressiva: 32-60%. Da bambino le pause durano il 15% in piu'.
++    static const f32 kMin[3] = { 0.80f, 0.58f, 0.32f };
++    static const f32 kRange[3] = { 0.25f, 0.27f, 0.28f };
++    const int a = HPAI_Aggro();
++    f32 k = kMin[a] + kRange[a] * Rand_ZeroOne();
++    if (!HPAI_Adult()) {
++        k = std::min(k * 1.15f, 1.1f);
++    }
 +    return static_cast<s16>(std::max(1, static_cast<int>(vanilla * k + 0.5f)));
 +}
 +
@@ -4089,7 +4120,9 @@ index 00000000..956fed07
 +        return vanilla;
 +    }
 +    static const f32 kPhase[3] = { 0.70f, 0.55f, 0.40f };
-+    const f32 k = kPhase[HPAI_BossPhase(boss)] * (0.85f + 0.30f * Rand_ZeroOne()) * (HPAI_Adult() ? 0.95f : 1.15f);
++    static const f32 kAggro[3] = { 1.35f, 1.15f, 1.0f };
++    const f32 k = std::min(kPhase[HPAI_BossPhase(boss)] * kAggro[HPAI_Aggro()], 1.0f) *
++                  (0.85f + 0.30f * Rand_ZeroOne()) * (HPAI_Adult() ? 0.95f : 1.15f);
 +    return static_cast<s16>(std::max(1, static_cast<int>(vanilla * k + 0.5f)));
 +}
 +
@@ -4100,16 +4133,45 @@ index 00000000..956fed07
 +    if (!HPAI_On() || play == nullptr || actor == nullptr) {
 +        return;
 +    }
++    if (HPAI_PerilousMode() == 0) {
++        return; // attacchi imparabili spenti dal menu
++    }
++    // Pausa minacciosa: il nemico si ferma nella posa di carica con il simbolo rosso, cosi' c'e' tempo
++    // per vederlo e scansarsi (la carica dura di piu', il colpo resta lo stesso).
++    const bool boss = actor->category == ACTORCAT_BOSS;
++    s16 hold = boss ? 5 : 8;
 +    if (!HPAI_Adult()) {
++        hold += 3;
 +        warnFrames += 4; // da bambino il simbolo rosso resta un po' di piu': piu' tempo per scappare
 +    }
++    if (actor->freezeTimer < hold + 1) {
++        actor->freezeTimer = hold + 1; // salta hold aggiornamenti
++    }
++    sLastPerilous = play->gameplayFrames;
 +    Perilous& p = sPerilous[actor];
 +    p.id = actor->id;
 +    p.start = play->gameplayFrames;
-+    p.hitFrom = play->gameplayFrames + std::max<s16>(warnFrames, 0) / 2; // imparabile gia' a meta' annuncio
-+    p.until = play->gameplayFrames + std::max<s16>(warnFrames, 1) + std::max<s16>(activeFrames, 1);
++    // Imparabile solo dalla fine della pausa + meta' annuncio.
++    p.hitFrom = play->gameplayFrames + hold + std::max<s16>(warnFrames, 0) / 2;
++    p.until = play->gameplayFrames + hold + std::max<s16>(warnFrames, 1) + std::max<s16>(activeFrames, 1);
 +    Audio_PlaySfxGeneral(NA_SE_SY_WARNING_COUNT_E, &actor->projectedPos, 4, &gSfxDefaultFreqAndVolScale,
 +                         &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++}
++
++extern "C" s32 HPAI_PerilousRoll(f32 p) {
++    PlayState* play = gPlayState;
++    const int mode = HPAI_PerilousMode();
++    if (!HPAI_On() || mode == 0 || play == nullptr) {
++        return 0;
++    }
++    // Uno ogni tanto: dopo un attacco imparabile (di chiunque) passa un bel po' prima del prossimo.
++    // Raro: 12 s da adulto, 18 da bambino, probabilita' dimezzata. Normale: 5 / 8 s.
++    const u32 cooldown = (mode == 1 ? 240u : 100u) * (HPAI_Adult() ? 2u : 3u) / 2u;
++    if (sLastPerilous != 0 && play->gameplayFrames >= sLastPerilous &&
++        play->gameplayFrames - sLastPerilous < cooldown) {
++        return 0;
++    }
++    return HPAI_Chance(mode == 1 ? p * 0.5f : p);
 +}
 +
 +extern "C" void HPAI_EndPerilous(Actor* actor) {
@@ -4156,7 +4218,10 @@ index 00000000..956fed07
 +    if (f <= sFlank.until || f < sFlank.next) {
 +        return vanilla; // un altro sta gia' attaccando ai fianchi, o pausa tra un turno e l'altro
 +    }
-+    if (actor->xzDistToPlayer > 280.0f || Rand_ZeroOne() > (HPAI_Adult() ? 0.035f : 0.02f)) {
++    // Calma: niente attacchi ai fianchi. Equilibrata: rari. Aggressiva: come prima.
++    static const f32 kFlank[3] = { 0.0f, 0.015f, 0.035f };
++    if (actor->xzDistToPlayer > 280.0f ||
++        Rand_ZeroOne() >= kFlank[HPAI_Aggro()] * (HPAI_Adult() ? 1.0f : 0.6f)) {
 +        return vanilla;
 +    }
 +    sFlank.actor = actor;
@@ -4173,12 +4238,19 @@ index 00000000..956fed07
 +    Tempo& t = sTempo[actor];
 +    t.id = actor->id;
 +    const f32 r = Rand_ZeroOne();
++    // Probabilita' di ritmo normale / caricato (il rapido e' il resto). Calma: niente rapidi.
++    static const f32 kNormal[3] = { 0.75f, 0.55f, 0.40f };
++    static const f32 kDelayed[3] = { 0.25f, 0.30f, 0.32f };
++    const int a = HPAI_Aggro();
++    f32 normal = kNormal[a];
++    if (!HPAI_Adult()) {
++        normal = std::min(normal + 0.15f, 1.0f); // da bambino piu' attacchi a ritmo normale
++    }
++    const f32 delayed = std::min(kDelayed[a], 1.0f - normal);
 +    if (!HPAI_On()) {
 +        t.mode = 0;
-+    } else if (HPAI_Adult()) {
-+        t.mode = r < 0.4f ? 0 : (r < 0.72f ? 1 : 2);
 +    } else {
-+        t.mode = r < 0.6f ? 0 : (r < 0.85f ? 1 : 2); // da bambino piu' attacchi a ritmo normale
++        t.mode = r < normal ? 0 : (r < normal + delayed ? 1 : 2);
 +    }
 +}
 +
@@ -4200,17 +4272,21 @@ index 00000000..956fed07
 +    if (!HPAI_On() || actor == nullptr) {
 +        return base;
 +    }
++    // Velocita' della carica scelta nel menu (piu' bassa = piu' tempo per reagire): vale per ogni ritmo.
++    const f32 windup =
++        std::clamp(CVarGetFloat(CVAR_ENHANCEMENT("HPEnemyAI.Windup"), 0.85f), 0.5f, 1.0f);
++    const bool charging = curFrame < windupEnd;
 +    auto it = sTempo.find(actor);
 +    if (it == sTempo.end() || it->second.id != actor->id) {
-+        return base;
++        return charging ? base * windup : base;
 +    }
 +    switch (it->second.mode) {
-+        case 1: // caricato: alza l'arma lentamente (si "trattiene"), poi il colpo parte di scatto
-+            return (curFrame < windupEnd) ? base * 0.42f : base * 1.3f;
-+        case 2: // rapido: carica in fretta
-+            return (curFrame < windupEnd) ? base * 1.35f : base;
++        case 1: // caricato: alza l'arma lentamente (si "trattiene"), poi il colpo parte deciso
++            return charging ? base * 0.45f * windup : base * 1.15f;
++        case 2: // rapido: carica un po' in fretta (mai piu' veloce dell'originale x1.2)
++            return charging ? base * std::min(1.2f, 1.2f * windup + 0.15f) : base;
 +        default:
-+            return base;
++            return charging ? base * windup : base;
 +    }
 +}
 +
@@ -4219,7 +4295,8 @@ index 00000000..956fed07
 +        !Actor_IsFacingPlayer(actor, 0x2800)) {
 +        return 0;
 +    }
-+    return Rand_ZeroOne() < p * (HPAI_Adult() ? 1.1f : 0.7f);
++    static const f32 kAggro[3] = { 0.4f, 0.75f, 1.1f };
++    return Rand_ZeroOne() < p * kAggro[HPAI_Aggro()] * (HPAI_Adult() ? 1.0f : 0.7f);
 +}
 +
 +extern "C" f32 HPAI_Weight(Actor* actor) {
@@ -4284,10 +4361,10 @@ index 00000000..956fed07
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
 new file mode 100644
-index 00000000..1c88405b
+index 00000000..ff1348fb
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,56 @@
 +#pragma once
 +// HarkinianPad: IA aggressiva dei nemici e dei boss (stile soulslike).
 +// Non sono moltiplicatori di velocita': ogni nemico ha decisioni nuove nel suo codice (combo, finte,
@@ -4313,6 +4390,9 @@ index 00000000..1c88405b
 +// activeFrames. Parare (anche perfettamente) non serve: bisogna schivare o allontanarsi.
 +void HPAI_Perilous(PlayState* play, Actor* actor, s16 warnFrames, s16 activeFrames);
 +void HPAI_EndPerilous(Actor* actor);
++// Decide se un attacco pesante sara' imparabile: probabilita' p ridotta dal menu ("rari") e mai prima
++// che sia passato un bel po' dall'ultimo attacco imparabile di qualunque nemico.
++s32 HPAI_PerilousRoll(f32 p);
 +s32 HPAI_IsPerilous(PlayState* play, Actor* actor);
 +// 1 se Link e' scoperto (a terra, guardia rotta, si sta rialzando): i nemici ne approfittano.
 +s32 HPAI_PlayerOpen(PlayState* play);
@@ -4343,7 +4423,7 @@ index 00000000..1c88405b
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 new file mode 100644
-index 00000000..c3294ac1
+index 00000000..ce898a7d
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPExtra.cpp
 @@ -0,0 +1,143 @@
@@ -4440,7 +4520,7 @@ index 00000000..c3294ac1
 +    // Aggiunti dopo (in fondo per non spostare i valori salvati):
 +    { CVAR_ENHANCEMENT("HPStamina.Enabled"), 1 },    { CVAR_ENHANCEMENT("HPLockRoll.Enabled"), 1 },
 +    { CVAR_ENHANCEMENT("HPEnemyBars.Enabled"), 1 },  { CVAR_ENHANCEMENT("HPFx.ModernImpacts"), 1 },
-+    { CVAR_ENHANCEMENT("HPHitStun.Enabled"), 1 },
++    { CVAR_ENHANCEMENT("HPHitStun.Enabled"), 0 }, // rimosso: Modern lo spegne
 +    { CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 1 }, { CVAR_ENHANCEMENT("HPMagic.Enabled"), 1 },
 +    { CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 1 },
 +};
@@ -4513,10 +4593,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..a97d00e4
+index 00000000..a6d5c164
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,2251 @@
+@@ -0,0 +1,2211 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -5799,49 +5879,10 @@ index 00000000..a97d00e4
 +    Quake_SetCountdown(idx, perfect ? 10 : 5);
 +}
 +
-+// Stordimento leggero: il nemico colpito dalla spada si ferma per una frazione di secondo
-+// (3 frame = 0,15 s; 1 frame per i boss) cosi' e' piu' facile concatenare i colpi.
-+// Ogni nemico ha una pausa di 12 frame prima di poter essere stordito di nuovo: niente stun-lock.
-+// Niente stordimento sui colpi parati o che rimbalzano (scudi, armature, metallo, legno, roccia).
-+static void HPFx_HitStun(PlayState* play, Collider* ac, u32 flags) {
-+    Actor* enemy = ac->actor;
-+    static Actor* sActors[8];
-+    static u32 sFrames[8];
-+    static s32 sNext = 0;
-+    s32 i;
-+    s16 frames;
-+
-+    if (!CVarGetInteger(CVAR_ENHANCEMENT("HPHitStun.Enabled"), 0) || (enemy == NULL) ||
-+        !(flags & (DMG_SLASH | DMG_DEKU_STICK | DMG_SPIN_ATTACK | DMG_JUMP_SLASH | DMG_HAMMER_SWING)) ||
-+        ((enemy->category != ACTORCAT_ENEMY) && (enemy->category != ACTORCAT_BOSS)) || (enemy->colChkInfo.health <= 0) ||
-+        ((ac->colType == COLTYPE_METAL) || (ac->colType >= COLTYPE_WOOD))) {
-+        return;
-+    }
-+    for (i = 0; i < 8; i++) {
-+        if ((sActors[i] == enemy) && ((u32)(play->gameplayFrames - sFrames[i]) < 12)) {
-+            return;
-+        }
-+    }
-+    for (i = 0; i < 8; i++) {
-+        if (sActors[i] == enemy) {
-+            break;
-+        }
-+    }
-+    if (i == 8) {
-+        i = sNext;
-+        sNext = (sNext + 1) % 8;
-+    }
-+    sActors[i] = enemy;
-+    sFrames[i] = play->gameplayFrames;
-+    frames = (enemy->category == ACTORCAT_BOSS) ? 1 : 3;
-+    if (enemy->freezeTimer < frames) {
-+        enemy->freezeTimer = frames;
-+    }
-+}
++// ("Light Hit Stun" removed: frozen enemies could not be hit, so it only got in the way.)
 +
 +s32 HPFx_KeepFrozenDamage(void) {
-+    return CVarGetInteger(CVAR_ENHANCEMENT("HPHitStun.Enabled"), 0) ||
-+           CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) ||
++    return CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) ||
 +           CVarGetInteger(CVAR_ENHANCEMENT("HPParry.Enabled"), 0) ||
 +           CVarGetInteger(CVAR_ENHANCEMENT("HPBossBar.Enabled"), 0) || // rallentatore ai cambi di fase
 +           CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) ||
@@ -6170,7 +6211,6 @@ index 00000000..a97d00e4
 +    real = HPFx_HitDealsDamage(atInfo, ac, acInfo) && !HPFx_IsSpecialEnemy(ac->actor);
 +    if (real) {
 +        HPCombat_OnPlayerHit(play, at, atInfo, ac); // riposta dopo una parata perfetta
-+        HPFx_HitStun(play, ac, flags);
 +    }
 +    if (CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) &&
 +        (flags & (DMG_HAMMER | DMG_JUMP_SLASH | DMG_SLASH_GIANT | DMG_SPIN_ATTACK))) {
@@ -7123,10 +7163,10 @@ index 00000000..52301a8b
 +extern "C" int HPHudTex_ToIA16(const char* path, unsigned char* out, int dim);
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
 new file mode 100644
-index 00000000..bcc59d42
+index 00000000..6df9ecf5
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPNaviGuide.cpp
-@@ -0,0 +1,920 @@
+@@ -0,0 +1,926 @@
 +// HarkinianPad: Navi Guide. Premi un tasto e Navi da' un consiglio vago e senza spoiler su quello che hai
 +// davanti, in ordine di importanza:
 +//   1. il boss o il nemico agganciato (punto debole, detto in modo vago);
@@ -7910,6 +7950,12 @@ index 00000000..bcc59d42
 +    if (play == nullptr) {
 +        return;
 +    }
++    // Il tasto Navi sta nei bit alti (0x01000000) e padmgr tronca press.button a 16 bit: la pressione
++    // si ricava qui dal fronte di salita di cur.button (a 32 bit), con uno stato tenuto da noi.
++    static bool sNaviHeld = false;
++    const bool naviDown = (play->state.input[0].cur.button & BTN_CUSTOM_HP_NAVI) != 0;
++    const bool naviEdge = naviDown && !sNaviHeld;
++    sNaviHeld = naviDown;
 +    if (play->msgCtx.msgMode != MSGMODE_NONE) {
 +        sNaviPending = 0; // il dialogo e' partito (o c'e' gia' un altro messaggio)
 +        return;
@@ -7936,7 +7982,7 @@ index 00000000..bcc59d42
 +    // se scelto, un tasto N64 (utile con i comandi touch).
 +    const u32 pressed = play->state.input[0].press.button;
 +    const s32 mask = CVarGetInteger(HPC("HPNaviGuide.Btn"), 0);
-+    if ((pressed & BTN_CUSTOM_HP_NAVI) || (mask != 0 && CHECK_BTN_ALL(pressed, mask))) {
++    if (naviEdge || (mask != 0 && CHECK_BTN_ALL(pressed, mask))) {
 +        AskNavi(play, player);
 +    }
 +}
@@ -8049,7 +8095,7 @@ index 00000000..bcc59d42
 +static RegisterShipInitFunc hpNaviGuideInit(RegisterHPNaviGuide, { HPC("HPNaviGuide.Enabled") });
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp b/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp
 new file mode 100644
-index 00000000..c08063da
+index 00000000..8b07aca1
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp
 @@ -0,0 +1,395 @@
@@ -8364,7 +8410,7 @@ index 00000000..c08063da
 +        }
 +    }
 +    if (Boots() == 2) {
-+        b -= 3;
++        b -= 2;
 +    } else if (Boots() == 3) {
 +        b += 1;
 +    }
@@ -9189,10 +9235,10 @@ index 00000000..c9bf030c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..1ba8df93
+index 00000000..e3a51ce5
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,281 @@
+@@ -0,0 +1,311 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -9224,7 +9270,7 @@ index 00000000..1ba8df93
 +        { "Blood Amount: %.2fx", { "Quantità di sangue: %.2fx", "Quante gocce fa ogni colpo." } },
 +        { "Smooth Swim Camera", { "Telecamera nuoto fluida", "Quando Link si tuffa la telecamera lo segue sott'acqua invece di restare\nferma in superficie. L'effetto onda quando entri in acqua è più breve e morbido\ne sott'acqua la telecamera non trema più." } },
 +        { "Spin Attack Rework", { "Spin attack rinnovato", "Mentre carichi lo spin attack i colpi leggeri ti fanno danno ma non ti fermano\n(super armatura). I colpi pesanti lo interrompono ancora: boss, nemici pesanti come\nNocca di Ferro e Moblin, fuoco, ghiaccio, elettricità, danni grossi e gli attacchi\nimparabili col simbolo rosso.\nLo spin ora colpisce in un cerchio completo attorno a Link con la portata della spada,\ncosì tutti i nemici vicini vengono colpiti davvero." } },
-+        { "Chip Damage on Block", { "Danno attraverso la parata", "Una parata normale (non perfetta) lascia passare un po' di danno:\ndi più contro i nemici forti, di meno con uno scudo migliore (Deku > Hylia > Specchio)\ne con la tunica Goron. Al massimo mezzo cuore prima dei moltiplicatori.\nMai sui proiettili e sugli attacchi che vanno parati o rimandati indietro,\ne non può mai ucciderti." } },
++        { "Chip Damage on Block", { "Danno attraverso la parata", "Una parata normale (non perfetta) lascia passare un po' di danno:\ndi più contro i nemici forti, di meno con uno scudo migliore (Deku > Hylia > Specchio)\ne con la tunica Goron. Al massimo mezzo cuore prima dei moltiplicatori.\nSolo per i colpi di armi da mischia, artigli e pugni (Stalfos, Lucertolo, Nocca di Ferro...):\nmai teschi di fuoco, Keese, proiettili o cose che vanno parate,\ne non può mai ucciderti." } },
 +        { "Shield Clash", { "Impatto sugli scudi", "Si capisce subito quando un nemico para la tua arma (scudo, armatura, spada):\ngrande lampo e scintille, onda d'urto sullo scudo, clang metallico profondo,\nbreve fermo immagine, scossa della telecamera e icona \"Bloccato\".\nI nemici in guardia fanno brillare lo scudo, così vedi che sono coperti prima\ndi colpire: aggirali o aspetta un'apertura." } },
 +        { "Blood Stains", { "Macchie di sangue", "Le gocce lasciano macchie a terra (e una pozza dopo un colpo mortale)." } },
 +        { "Cinematic Executions", { "Esecuzioni cinematiche", "Riposte e colpi mortali in stile Sekiro: Link affonda la spada (la grande stoccata\nfinale per il colpo mortale), la telecamera stacca di lato per un istante e gira piano,\nil nemico barcolla all'indietro, poi Link estrae la lama e fa un passo indietro.\nNon sui boss e non dove la telecamera non ha spazio." } },
@@ -9306,14 +9352,14 @@ index 00000000..1ba8df93
 +        { "Bloom Intensity: %.2f", { "Intensità del bagliore: %.2f", nullptr } },
 +        { "Bloom Threshold: %.2f", { "Soglia del bagliore: %.2f", "Più basso = più cose brillano." } },
 +        { "Show Link on Minimap", { "Link sulla minimappa", "Mostra in tempo reale dove si trova Link sulla minimappa, anche nei dungeon\nsenza bussola (forzieri e boss restano nascosti).\nIl triangolo diventa un indicatore moderno con il cono di visuale,\npiù piccolo sulle mappe piccole." } },
-+        { "Stamina (Blocking and Rolls)", { "Stamina (parate e capriole)", "Parare non è più gratis: ogni colpo parato e ogni capriola con l'aggancio\nconsumano stamina (barra dorata sotto i cuori). I nemici grossi e gli attacchi pesanti ne tolgono\nmolta di più. La parata perfetta ne restituisce un po'.\nCon troppa poca stamina la guardia SI ROMPE: Link finisce a terra, lo scudo resta giù\nper 2,5 secondi e la stamina resta vuota per un attimo.\nSi ricarica da sola (più piano con lo scudo alzato)." } },
++        { "Stamina (Blocking and Rolls)", { "Stamina (parate e capriole)", "Parare non è più gratis: ogni colpo parato e ogni capriola con l'aggancio\nconsumano stamina (barra dorata sotto i cuori). I nemici grossi e gli attacchi pesanti ne tolgono\nmolta di più. La parata perfetta ne restituisce un po'.\nCon troppa poca stamina la guardia SI ROMPE: Link finisce a terra, lo scudo resta giù\nper quasi 2 secondi e la stamina resta vuota per un attimo.\nSi ricarica da sola (più piano con lo scudo alzato)." } },
 +        { "Stamina Drain", { "Consumo di stamina", "Quanta stamina costano parate e capriole." } },
 +        { "Light", { "Leggero", nullptr } },
 +        { "Normal", { "Normale", nullptr } },
 +        { "Heavy", { "Pesante", nullptr } },
-+        { "Roll While Locked On", { "Capriola con l'aggancio", "Con l'aggancio attivo, A + sinistra/destra/indietro fa una capriola in quella direzione\n(al posto del salto laterale e del salto all'indietro), con l'invincibilità della capriola.\nMeglio insieme a \"Invincibilità nella capriola\"." } },
-+        { "Section: Enemies", { "Sezione: Nemici", nullptr } },
-+        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Volvagia, Ganon)\n- tutti i boss e quasi tutti i nemici comuni attaccano prima e più spesso\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi\n- i gruppi non aspettano più il loro turno: ogni tanto un nemico che non hai agganciato\n  ti attacca di lato o alle spalle (uno alla volta)\n- ritmo degli attacchi variabile: normale, ritardato (carica lenta e poi colpo improvviso)\n  o rapido, così non puoi parare a memoria. Stalfos, Lucertolo, Dinolfos, Lupos, Stalchild,\n  Nocca di Ferro (colpo dall'alto), Gohma, le mani di Bongo Bongo, i lanci di Ganondorf\n  spettrale e le sfere di luce di Ganondorf\n- Stalfos e Gerudo possono contrattaccare subito dopo aver parato la tua spada.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
++        { "Roll While Locked On", { "Capriola con l'aggancio", "Con l'aggancio attivo, A + qualsiasi direzione fa una capriola da quella parte (anche in avanti,\nal posto dell'attacco in salto; A con la levetta ferma fa ancora l'attacco in salto),\ncon l'invincibilità della capriola.\nMeglio insieme a \"Invincibilità nella capriola\"." } },
++        { "Section: Enemies", { "Nemici", nullptr } },
++        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente. Regolala con le opzioni qui sotto:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Volvagia, Ganon)\n- tutti i boss e quasi tutti i nemici comuni attaccano prima e più spesso\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- ogni tanto un attacco pesante è IMPARABILE: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra). Quanto spesso: vedi sotto\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi\n- i gruppi non aspettano sempre il loro turno (Equilibrata e Aggressiva): ogni tanto un\n  nemico che non hai agganciato ti attacca di lato (uno alla volta)\n- ritmo degli attacchi variabile: normale, ritardato (carica lenta e poi colpo improvviso)\n  o rapido, così non puoi parare a memoria. Stalfos, Lucertolo, Dinolfos, Lupos, Stalchild,\n  Nocca di Ferro (colpo dall'alto), Gohma, le mani di Bongo Bongo, i lanci di Ganondorf\n  spettrale e le sfere di luce di Ganondorf\n- Stalfos e Gerudo possono contrattaccare subito dopo aver parato la tua spada.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
 +        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita sottili sopra i nemici (stile Dark Souls), con una parte gialla\nche mostra il danno appena fatto. Visibili per il bersaglio agganciato e per i\nnemici colpiti negli ultimi secondi. Solo i boss mostrano il nome.\nSostituiscono la barra di SoH." } },
 +        { "Mini-Boss Bars", { "Barra anche per i mini-boss", "Anche Link Oscuro, Nocca di Ferro, Mano Morta e Grande Octorok hanno la barra in basso." } },
 +        { "Stalfos", { "Stalfos", nullptr } },
@@ -9449,6 +9495,36 @@ index 00000000..1ba8df93
 +        { "Search", { "Cerca", nullptr } },
 +        { "Disable All Extras", { "Disattiva tutti gli Extra", "Spegne tutti gli extra di HarkinianPad e riporta il gioco all'originale.\nLo stato viene salvato: puoi riaccenderli con \"Riattiva gli Extra\"." } },
 +        { "Restore Extras", { "Riattiva gli Extra", "Riaccende gli extra che erano accesi prima di spegnerli tutti." } },
++        { "Dodge and Lock-on", { "Schivata e aggancio", nullptr } },
++        { "Enemies", { "Nemici", nullptr } },
++        { "Effects", { "Effetti", nullptr } },
++        { "Section: Where to find things", { "Dove trovare le cose", nullptr } },
++        { "Section: Attack", { "Attacco", nullptr } },
++        { "Section: Defense", { "Difesa", nullptr } },
++        { "Section: Dodge", { "Schivata", nullptr } },
++        { "Section: Enemy AI", { "IA dei nemici", nullptr } },
++        { "Section: Enemy Speed", { "Velocità dei nemici", nullptr } },
++        { "Section: Souls Preset", { "Preset Souls", nullptr } },
++        { "Section: Progression", { "Progressione", nullptr } },
++        { "Section: Boss Rematches", { "Rivincite con i boss", nullptr } },
++        { "Section: Link", { "Link", nullptr } },
++        { "Section: Epona", { "Epona", nullptr } },
++        { "Section: Health Bars", { "Barre della vita", nullptr } },
++        { "Section: Image", { "Immagine", nullptr } },
++        { "Section: Light and Detail", { "Luce e dettagli", nullptr } },
++        { "Combat: attacks, parry, shield, stamina.\nDodge and Lock-on: rolls and targeting.\nEnemies: AI, aggression, speed, unblockable attacks, posture.\nDifficulty: Souls preset, progression, boss rematches.\nMovement: sprint, jump, swimming, Epona.\nHUD, Effects, Graphics, Navi: what you see on screen.", { "Combattimento: attacchi, parata, scudo, stamina.\nSchivata e aggancio: capriole e lock-on.\nNemici: IA, aggressività, velocità, attacchi imparabili, postura.\nDifficoltà: preset Souls, progressione, rivincite con i boss.\nMovimento: scatto, salto, nuoto, Epona.\nHUD, Effetti, Grafica, Navi: quello che vedi a schermo.", nullptr } },
++        { "Dodge I-Frames: %d frames", { "Invincibilità della capriola: %d frame", "Per quanto Link è invulnerabile dal primo frame della capriola: i colpi lo trapassano.\n1 frame = 1/20 s. 10 = mezzo secondo (gran parte della capriola). 6 = difficile.\n14-16 = molto generoso.\nCon la Progressione HarkinianPad: bambino +2, stivali volanti +1, stivali di ferro -2,\nScudo Hylia da bambino -1." } },
++        { "Enemy Aggression", { "Aggressività dei nemici", "Quanto ti mettono sotto pressione i nemici. Calma: pause vicine al gioco originale,\nniente attacchi ai fianchi, niente colpi rapidi. Equilibrata: pause un po' più corte,\nattacchi ai fianchi rari. Aggressiva: pause brevi, attacchi ai fianchi, colpi rapidi e\ncontrattacchi (l'impostazione di prima).\nDa bambino i nemici sono sempre un po' più calmi." } },
++        { "Calm", { "Calma", nullptr } },
++        { "Balanced", { "Equilibrata", nullptr } },
++        { "Aggressive", { "Aggressiva", nullptr } },
++        { "Enemy Wind-up Speed: %.2fx", { "Velocità di carica dei nemici: %.2fx", "Quanto velocemente i nemici alzano l'arma prima di colpire (Stalfos, Lucertolo, Lupos,\nStalchild, Nocca di Ferro e i boss con il ritmo variabile). Più basso = più tempo per\nleggere l'attacco e reagire. Il colpo vero e proprio resta veloce uguale.\n1,0 = gioco originale." } },
++        { "Unblockable Attacks", { "Attacchi imparabili", "Attacchi pesanti con il simbolo rosso: vanno schivati, non parati.\nPrima di colpire il nemico si ferma un attimo nella posa di carica, così c'è il tempo\ndi vedere il simbolo e rotolare via.\nRari: circa la metà delle volte e almeno 12 s tra uno e l'altro (18 s da bambino).\nNormali: più spesso, almeno 5 s di distanza. Spenti: nessuno." } },
++        { "Off", { "Spenti", nullptr } },
++        { "Rare", { "Rari", nullptr } },
++        { "Chip Damage Amount: %.2fx", { "Quantità di danno dalla parata: %.2fx", "Quanto danno passa attraverso una parata normale." } },
++        { "Enemy Speed", { "Velocità dei nemici", "Quanto sono veloci nemici normali e mini-boss: movimenti, attacchi e decisioni (1x = originale).\nTutto il loro comportamento accelera insieme (IA, attacchi, animazioni e colpi\nrestano sincronizzati) e il movimento a schermo viene reso fluido a ogni velocità.\nNon nei filmati. 1,5x è difficile; 2x è molto difficile con l'IA aggressiva." } },
++        { "Boss Speed", { "Velocità dei boss", "Quanto sono veloci i boss principali: movimenti, attacchi e decisioni. Resi fluidi come i nemici." } },
 +    };
 +    return table;
 +}
@@ -9804,10 +9880,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..13e273f4
+index 00000000..f063f3f4
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,831 @@
+@@ -0,0 +1,882 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -9852,11 +9928,14 @@ index 00000000..13e273f4
 +    AddMenuEntry("Extra", CVAR_SETTING("Menu.ExtraSidebarSection"));
 +
 +    // Schede (i nomi sono chiavi inglesi, tradotte quando vengono disegnate: vedi Menu.cpp).
-+    AddSidebarEntry("Extra", "Quick Start", 1);
-+    AddSidebarEntry("Extra", "HUD", 2);
++    AddSidebarEntry("Extra", "Quick Start", 2);
 +    AddSidebarEntry("Extra", "Combat", 2);
-+    AddSidebarEntry("Extra", "Challenge", 2);
-+    AddSidebarEntry("Extra", "Movement", 1);
++    AddSidebarEntry("Extra", "Dodge and Lock-on", 2);
++    AddSidebarEntry("Extra", "Enemies", 2);
++    AddSidebarEntry("Extra", "Difficulty", 2);
++    AddSidebarEntry("Extra", "Movement", 2);
++    AddSidebarEntry("Extra", "HUD", 2);
++    AddSidebarEntry("Extra", "Effects", 2);
 +    AddSidebarEntry("Extra", "Graphics", 2);
 +    AddSidebarEntry("Extra", "Navi", 1);
 +    WidgetPath path = { "Extra", "Quick Start", SECTION_COLUMN_1 };
@@ -9871,6 +9950,16 @@ index 00000000..13e273f4
 +                     .ComboMap({ { HP_LANG_ITALIAN, "Italiano" }, { HP_LANG_ENGLISH, "English" } })
 +                     .DefaultIndex(HP_LANG_ITALIAN)
 +                     .Tooltip("Lingua del menu Extra / Language of the Extra menu."));
++    AddWidget(path, "Section: Where to find things", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Menu Guide", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
++        info.name = HPTr("Combat: attacks, parry, shield, stamina.\n"
++                         "Dodge and Lock-on: rolls and targeting.\n"
++                         "Enemies: AI, aggression, speed, unblockable attacks, posture.\n"
++                         "Difficulty: Souls preset, progression, boss rematches.\n"
++                         "Movement: sprint, jump, swimming, Epona.\n"
++                         "HUD, Effects, Graphics, Navi: what you see on screen.");
++    });
++    path = { "Extra", "Quick Start", SECTION_COLUMN_2 };
 +    AddWidget(path, "Section: Modern Experience", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Modern Experience Info", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
 +        info.name = HPExtra_ModernActive()
@@ -9891,6 +9980,426 @@ index 00000000..13e273f4
 +    AddWidget(path, "Restore Extras", WIDGET_BUTTON)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPExtra_IsSuspended(); })
 +        .Callback([](WidgetInfo& info) { HPExtra_RestoreAll(); });
++    path = { "Extra", "Combat", SECTION_COLUMN_1 };
++    AddWidget(path, "Section: Attack", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Hit-Stop on Sword Hits", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHitStop.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Link and the enemy freeze for a split second (1/20 s) when a normal\n"
++                                           "sword or stick hit lands: hits feel solid, like in modern action games."));
++    AddWidget(path, "Heavy Hits", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPHeavy.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Strong attacks feel heavier: Biggoron's sword, hammer, jump attacks\n"
++                                           "and spin attacks get a tiny freeze, camera shake, impact flash and\n"
++                                           "shock wave. Normal sword slashes are not changed."));
++    AddWidget(path, "Charged Attack Effects", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPCharged.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Spin attack with more impact:\n"
++                                           "- glow that grows while you charge, burst when fully charged\n"
++                                           "- shock wave and sparks when you release\n"
++                                           "- big bright sword trail\n"
++                                           "- tiny freeze, camera shake and impact flash when it hits"));
++    AddWidget(path, "Impact Camera Shake: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPHeavy.Shake"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "0 turns the camera shake off."));
++    AddWidget(path, "Spin Attack Rework", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSpin.Rework"))
++        .Options(CheckboxOptions().Tooltip("While you charge the spin attack, light hits hurt you but no longer stop\n"
++                                           "the charge (super armor). Heavy hits still interrupt it: bosses, heavy\n"
++                                           "enemies like Iron Knuckle and Moblin, fire, ice, electricity, big damage\n"
++                                           "and the red unblockable attacks.\n"
++                                           "The spin now hits in a full circle around Link with the sword's reach,\n"
++                                           "so every enemy close to you really gets hit."));
++    AddWidget(path, "More Useful Magic", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPMagic.Enabled"))
++        .Options(CheckboxOptions().Tooltip("- The charged spin attack fills in about 1 second instead of 2.\n"
++                                           "- Spinning the stick is recognised much more easily: about 3/4 of a\n"
++                                           "  circle in under a second is enough.\n"
++                                           "- Without enough magic a charged spin still comes out (normal spin)\n"
++                                           "  instead of fizzling out.\n"
++                                           "- Din's Fire comes out twice as fast; Din's Fire and Nayru's Love\n"
++                                           "  cost half the magic."));
++    AddWidget(path, "Shield Clash", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPGuard.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Makes it obvious when an enemy blocks your weapon (shield, armor, sword):\n"
++                                           "big flash and sparks, a shock wave on the shield, a deep metal clang,\n"
++                                           "a short freeze, a camera jolt and a \"Blocked\" shield icon.\n"
++                                           "Enemies that are guarding show a glint on the shield, so you can see\n"
++                                           "they are covered before you swing: go around them or wait for an opening."));
++    path = { "Extra", "Combat", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Defense", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Perfect Parry (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPParry.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Raise the shield just before a hit lands to parry perfectly:\n"
++                                           "sparks, sound, the attacker is stunned and a red mark pulses on him.\n"
++                                           "Press B within ~2 seconds for a Riposte: Link dashes at him, the blow\n"
++                                           "freezes on impact, time slows down and the camera closes in.\n"
++                                           "Big bonus damage, extra posture and some stamina back."));
++    AddWidget(path, "Perfect Parry Window", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPParry.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPParry.Window"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "Generous (6 frames)" }, { 1, "Normal (4 frames)" }, { 2, "Hard (3 frames)" } })
++                     .DefaultIndex(1)
++                     .Tooltip("How precise the shield timing must be."));
++    AddWidget(path, "Parry Impact: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .CVar(CVAR_ENHANCEMENT("HPParry.Impact"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "Screen shake when you block. A perfect parry also gets a short\n"
++            "zoom punch and a split second of slow motion for the enemies.\n"
++            "Also sets how much the camera closes in on Ripostes and Deathblows. 0 turns it off."));
++    AddWidget(path, "Chip Damage on Block", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPBlock.Chip"))
++        .Options(CheckboxOptions().Tooltip("A normal block (not a perfect parry) still lets a little damage through:\n"
++                                           "more against strong enemies, less with a better shield (Deku > Hylian >\n"
++                                           "Mirror) and with the Goron tunic. At most half a heart before multipliers.\n"
++                                           "Only blows from melee weapons, claws and fists (Stalfos, Lizalfos, Iron Knuckle...):\n"
++                                           "never Bubbles, Keese, projectiles or anything you are meant to block,\n"
++                                           "and it can never kill you."));
++    AddWidget(path, "Chip Damage Amount: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPBlock.Chip"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPBlock.ChipMult"))
++        .Options(FloatSliderOptions().Min(0.25f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "How much damage goes through a normal block."));
++    AddWidget(path, "Stamina (Blocking and Rolls)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPStamina.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Blocking is no longer free: every blocked hit and every lock-on roll\n"
++                                           "uses stamina (gold bar under the hearts). Big enemies and heavy attacks drain\n"
++                                           "much more. A perfect parry gives some back.\n"
++                                           "With too little stamina the guard BREAKS: Link is knocked to the ground,\n"
++                                           "the shield stays down for almost 2 seconds and stamina stays empty for a moment.\n"
++                                           "It refills by itself (slower with the shield up)."));
++    AddWidget(path, "Stamina Drain", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPStamina.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPStamina.Drain"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "Light" }, { 1, "Normal" }, { 2, "Heavy" } })
++                     .DefaultIndex(1)
++                     .Tooltip("How much stamina blocks and rolls cost."));
++    path = { "Extra", "Dodge and Lock-on", SECTION_COLUMN_1 };
++    AddWidget(path, "Section: Dodge", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Roll I-Frames (Dark Souls Dodge)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Dark Souls dodge: a short invincibility window right after the roll starts.\n"
++                                           "Time it right and the attack passes through you (no damage, no knockback).\n"
++                                           "Time it wrong and you get hit. The easy vanilla window at the end of the\n"
++                                           "roll is removed."));
++    AddWidget(path, "Dodge I-Frames: %d frames", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPRollIFrames.Frames"))
++        .Options(IntSliderOptions().Min(4).Max(16).DefaultValue(10).Tooltip(
++            "How long Link is invulnerable from the first frame of the roll: attacks pass through him.\n"
++            "1 frame = 1/20 s. 10 = half a second (most of the roll). 6 = hard. 14-16 = very generous.\n"
++            "With HarkinianPad Progression on: child +2, Hover Boots +1, Iron Boots -2,\n"
++            "Hylian Shield as a child -1."));
++    AddWidget(path, "Roll While Locked On", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPLockRoll.Enabled"))
++        .Options(CheckboxOptions().Tooltip("While locked on, A + any direction rolls that way (forward too, instead of\n"
++                                           "the jump attack; A with the stick at rest still jumps), with the roll's i-frames.\n"
++                                           "Best together with \"Roll I-Frames\"."));
++    path = { "Extra", "Dodge and Lock-on", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Lock-on", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Modern Lock-On (Elden Ring-style)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPLockMode.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Press Z to lock on and press again to release (toggle).\n"
++                                           "Flick the right stick left/right to switch target.\n"
++                                           "If the target dies you jump to the nearest enemy.\n"
++                                           "The target's health bar is always shown."));
++    AddWidget(path, "Better Z-Targeting", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPTargeting.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Lock-on catches targets more reliably:\n"
++                                           "- targets in front of the camera count, not only in front of Link\n"
++                                           "- wider angle (about 80 degrees instead of 60)\n"
++                                           "- longer lock-on range and leash"));
++    AddWidget(path, "Lock-On Range: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPTargeting.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPTargeting.Range"))
++        .Options(FloatSliderOptions().Min(1.0f).Max(1.75f).DefaultValue(1.25f).Format("%.2fx"));
++    AddWidget(path, "Enhanced Lock-On Reticle", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPLockOn.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Faster lock-on animation, glowing and pulsing reticle, "
++                                           "floating target arrow."));
++    path = { "Extra", "Enemies", SECTION_COLUMN_1 };
++    AddWidget(path, "Section: Enemy AI", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Aggressive Enemy AI (Soulslike)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"))
++        .Options(CheckboxOptions().Tooltip(
++            "Enemies and bosses fight smarter. Tune it with the options below:\n"
++            "- shorter, irregular pauses and erratic side steps\n"
++            "- combos (Stalfos, Lizalfos, Wolfos, Gerudo, Iron Knuckle, Moblin, Volvagia, Ganon)\n"
++            "- every boss and most common enemies attack sooner and more often\n"
++            "- they rush in when you are knocked down or your guard is broken\n"
++            "- now and then a heavy attack is UNBLOCKABLE: a red symbol appears above the enemy,\n"
++            "  you must roll away (a block knocks you down). How often: see below\n"
++            "- bosses get more aggressive at 66% and 33% health, with feints and new patterns\n"
++            "- groups no longer always wait their turn (Balanced and Aggressive): now and then an\n"
++            "  enemy you are not locked on comes at you from the side (one at a time)\n"
++            "- mixed attack rhythm: normal, delayed (slow wind-up, then a sudden strike) or quick,\n"
++            "  so you cannot parry on autopilot. Stalfos, Lizalfos, Dinolfos, Wolfos, Stalchild,\n"
++            "  Iron Knuckle (overhead slam), Gohma, Bongo Bongo's hands, Phantom Ganon's throws\n"
++            "  and Ganondorf's light balls\n"
++            "- Stalfos and Gerudo can strike back right after blocking your sword.\n"
++            "Made to be played with Stamina, Perfect Parry and Roll While Locked On."));
++    AddWidget(path, "Enemy Aggression", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPEnemyAI.Aggression"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "Calm" }, { 1, "Balanced" }, { 2, "Aggressive" } })
++                     .DefaultIndex(1)
++                     .Tooltip("How much enemies press you. Calm: pauses close to the original game, no attacks\n"
++                              "from the side, no quick strikes. Balanced: a bit shorter pauses, rare flanking.\n"
++                              "Aggressive: short pauses, flanking, quick strikes and counters (the old setting).\n"
++                              "Enemies are always a bit calmer when Link is a child."));
++    AddWidget(path, "Enemy Wind-up Speed: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPEnemyAI.Windup"))
++        .Options(FloatSliderOptions().Min(0.5f).Max(1.0f).DefaultValue(0.85f).Format("%.2fx").Tooltip(
++            "How fast enemies raise their weapon before striking (Stalfos, Lizalfos, Wolfos,\n"
++            "Stalchild, Iron Knuckle and the bosses with a rhythm). Lower = more time to read the\n"
++            "attack and react. The strike itself keeps its speed. 1.0 = original game."));
++    AddWidget(path, "Unblockable Attacks", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPEnemyAI.Perilous"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "Off" }, { 1, "Rare" }, { 2, "Normal" } })
++                     .DefaultIndex(1)
++                     .Tooltip("Heavy attacks with a red symbol that must be dodged, not blocked.\n"
++                              "Before striking the enemy stops in its wind-up pose for a moment, so there is\n"
++                              "time to see the symbol and roll away.\n"
++                              "Rare: about half as often and at least 12 s between two of them (18 s as a child).\n"
++                              "Normal: more often, at least 5 s apart. Off: none."));
++    AddWidget(path, "Section: Enemy Speed", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Enemy Speed", WIDGET_CVAR_COMBOBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSouls.EnemySpeed"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "1x" }, { 1, "1.25x" }, { 2, "1.5x" }, { 3, "1.75x" }, { 4, "2x" } })
++                     .DefaultIndex(0)
++                     .Tooltip("How fast regular enemies and mini-bosses move, attack and think (1x = original).\n"
++                              "Their whole behaviour runs faster (AI, attacks, animations and hitboxes stay in\n"
++                              "sync) and the motion on screen is smoothed so it stays fluid at every speed.\n"
++                              "Not during cutscenes. 1.5x is hard; 2x is very hard with Aggressive Enemy AI."));
++    AddWidget(path, "Boss Speed", WIDGET_CVAR_COMBOBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSouls.BossSpeed"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "1x" }, { 1, "1.25x" }, { 2, "1.5x" }, { 3, "1.75x" }, { 4, "2x" } })
++                     .DefaultIndex(0)
++                     .Tooltip("How fast the major bosses move, attack and think. Smoothed like the enemies."));
++    path = { "Extra", "Enemies", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Posture", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Posture System (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPPosture.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Enemies and bosses have a posture bar. Perfect parries and sword hits\n"
++                                           "fill it (wounded enemies fill faster and recover slower). When it is full\n"
++                                           "the enemy is stunned, a red mark appears and pressing B performs a\n"
++                                           "Deathblow: normal enemies die on the spot, bosses lose a big chunk of\n"
++                                           "health. Works best with Perfect Parry.\n"
++                                           "Sekiro-style posture bar at the bottom of the screen: it shows the\n"
++                                           "posture of the locked-on enemy (or of the boss)."));
++    AddWidget(path, "Posture Gain From Parry: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPPosture.ParryGain"))
++        .Options(FloatSliderOptions().Min(0.5f).Max(3.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "Higher = fewer parries needed to break the posture."));
++    AddWidget(path, "Stun Time: %d seconds", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPPosture.StunSeconds"))
++        .Options(IntSliderOptions().Min(1).Max(8).DefaultValue(3).Format("%d"));
++    AddWidget(path, "Boss Deathblow Damage: %d%%", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPPosture.Deathblow"))
++        .Options(IntSliderOptions().Min(5).Max(60).DefaultValue(20).Format("%d%%").Tooltip(
++            "How much of a boss's health a Deathblow takes away.\n"
++            "Normal enemies always die from a Deathblow."));
++    AddWidget(path, "Cinematic Executions", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0 &&
++                            CVarGetInteger(CVAR_ENHANCEMENT("HPParry.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPExec.Cinematic"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Ripostes and deathblows in Sekiro style: Link thrusts the sword (the big finishing\n"
++            "thrust for a deathblow), the camera cuts to the side for a moment and slowly turns,\n"
++            "the enemy staggers back, then Link pulls the blade out and steps back.\n"
++            "Not on bosses and not where the camera has no room."));
++    path = { "Extra", "Difficulty", SECTION_COLUMN_1 };
++    AddWidget(path, "Section: Souls Preset", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Apply Souls Preset", WIDGET_BUTTON)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = HPCombat_SoulsPresetActive(); })
++        .Callback([](WidgetInfo& info) { HPCombat_ApplySoulsPreset(); })
++        .Options(ButtonOptions().Tooltip("Turns on the Souls difficulty with the default values below.\n"
++                                         "Every part can then be changed one by one.\n"
++                                         "Your old settings are saved and come back with Undo."));
++    AddWidget(path, "Undo Souls Preset", WIDGET_BUTTON)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .Callback([](WidgetInfo& info) { HPCombat_RevertSoulsPreset(); });
++    AddWidget(path, "Souls: Damage Taken", WIDGET_CVAR_COMBOBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("DamageMult"))
++        .Options(ComboboxOptions()
++                     .ComboMap({ { 0, "1x" }, { 1, "2x" }, { 2, "4x" }, { 3, "8x" }, { 4, "16x" } })
++                     .DefaultIndex(1)
++                     .Tooltip("How much more damage you take. 2x = double."));
++    AddWidget(path, "Souls: No Hearts From Enemies and Pots", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("NoHeartDrops"))
++        .Options(CheckboxOptions().Tooltip("No heart drops. Healing only from fairies, potions and the like."));
++    AddWidget(path, "Souls: No Random Drops", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("NoRandomDrops"))
++        .Options(CheckboxOptions().Tooltip("No random rupees, ammo or magic from enemies, grass and pots."));
++    AddWidget(path, "Tougher Enemies: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("HPSouls.EnemyHealth"))
++        .Options(FloatSliderOptions().Min(1.0f).Max(4.0f).DefaultValue(1.5f).Format("%.2fx").Tooltip(
++            "Enemy health multiplier (applies to enemies that appear after the change)."));
++    AddWidget(path, "Shorter Invincibility After Hit", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
++        .CVar(CVAR_ENHANCEMENT("HPSouls.ShortIFrames"))
++        .Options(CheckboxOptions().Tooltip("After being hit you are invincible for less time."));
++    AddWidget(path, "Invincibility After Hit: %d frames", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = !HPCombat_SoulsPresetActive() || CVarGetInteger(CVAR_ENHANCEMENT("HPSouls.ShortIFrames"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPSouls.IFrameCap"))
++        .Options(IntSliderOptions().Min(0).Max(20).DefaultValue(10).Format("%d").Tooltip(
++            "1 frame = 1/20 of a second. The original game gives 20."));
++    AddWidget(path, "Section: Progression", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "HarkinianPad Progression", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPProg.Enabled"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Every item really changes how you fight. The game starts harder and gets fairer as you grow:\n"
++            "- Child (a bit easier): max stamina 78 with fast recovery, rolls cheaper and longer,\n"
++            "  +1 frame of perfect parry, takes -15% damage; enemies are calmer.\n"
++            "- Adult (a bit harder): max stamina 90, slower recovery, takes +15% damage; enemies\n"
++            "  are more aggressive (with Aggressive Enemy AI). Strength upgrades +10 stamina each,\n"
++            "  hearts a little more.\n"
++            "- Shields: Deku blocks cost +30%, Hylian normal (heavy for a child), Mirror -25%\n"
++            "  and +1 frame of perfect parry.\n"
++            "- Tunics: Goron -15% damage and cheaper blocks, Zora faster stamina.\n"
++            "- Boots: Iron slow and heavy (short rolls), Hover +1 dodge frame.\n"
++            "- Swords: Kokiri x0.85 posture damage, Master x1.15, Giant's blade x1.5.\n"
++            "- Double defence and double magic help stamina too.\n"
++            "A banner tells you what every new item gives you."));
++    AddWidget(path, "Upgrade Banners", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPProg.Enabled"), 1) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPProg.Toasts"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Show what each new item or upgrade gives you."));
++    path = { "Extra", "Difficulty", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Boss Rematches", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Boss Rematches (experimental)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPRematch.Enabled"))
++        .Options(CheckboxOptions().Tooltip(
++            "Fight a boss you already defeated again, from this menu. Only bosses you beat are listed,\n"
++            "only for Link's current age. Each win makes the next rematch harder (more damage taken,\n"
++            "later the boss gets faster) and gives rupees plus a refill of hearts, magic and ammo.\n"
++            "Nothing is written to your save file during a rematch, and your game is restored afterwards.\n"
++            "If you lose, you just continue from where you started the rematch."));
++    AddWidget(path, "Rematch wins", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
++        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPRematch.Enabled"), 0) == 0;
++        info.name = HPTr("Rematches won: ") + std::to_string(HPRematch_Wins());
++    });
++    for (int bossIndex = 0; bossIndex < HPRematch_BossCount(); bossIndex++) {
++        AddWidget(path, std::string("Rematch: ") + HPRematch_BossName(bossIndex), WIDGET_BUTTON)
++            .PreFunc([bossIndex](WidgetInfo& info) {
++                info.isHidden = !HPRematch_Available(bossIndex);
++                info.name = HPTr("Rematch: ") + HPRematch_BossName(bossIndex);
++            })
++            .Callback([bossIndex](WidgetInfo& info) { HPRematch_Request(bossIndex); });
++    }
++    path = { "Extra", "Movement", SECTION_COLUMN_1 };
++    AddWidget(path, "Section: Link", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Sprint (Hold Roll)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSprint.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Like the remake: roll with A and keep holding A to keep running faster."));
++    AddWidget(path, "Sprint Speed: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSprint.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPSprint.Speed"))
++        .Options(FloatSliderOptions().Min(1.1f).Max(2.0f).DefaultValue(1.5f).Format("%.2fx"));
++    AddWidget(path, "Jump Button", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPJump.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Jump whenever you want while standing, walking or running on the ground.\n"
++                                           "Map \"Modifier 2\" in the Input Editor, or pick another button below."));
++    AddWidget(path, "Jump Button Combination:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPJump.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPJump.Btn"))
++        .Options(BtnSelectorOptions().DefaultValue(BTN_CUSTOM_MODIFIER2).Tooltip("Button that makes Link jump."));
++    AddWidget(path, "Jump Height: %.1f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPJump.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPJump.Height"))
++        .Options(FloatSliderOptions().Min(4.0f).Max(9.0f).DefaultValue(6.5f).Format("%.1f").Tooltip(
++            "How high Link jumps. 6.5 is a natural hop."));
++    AddWidget(path, "Swim Sprint", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Hold the button below while swimming to swim faster, on the surface\n"
++                                           "and under water (not with the Iron Boots). With Stamina on, it uses\n"
++                                           "a little stamina."));
++    AddWidget(path, "Swim Sprint Button:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Btn"))
++        .Options(BtnSelectorOptions().DefaultValue(BTN_R).Tooltip("Button to hold for the swim sprint."));
++    AddWidget(path, "Swim Sprint Speed: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Speed"))
++        .Options(FloatSliderOptions().Min(1.2f).Max(2.2f).DefaultValue(1.6f).Format("%.2fx"));
++    AddWidget(path, "Living Animations", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPAnim.Enabled"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Small motions computed in real time on top of the original animations:\n"
++            "Link leans into turns, tips forward when he speeds up and back when he brakes,\n"
++            "breathes when standing still, recoils when hit and squashes a little on hard\n"
++            "landings. Epona (and Link with her) leans into turns at a gallop."));
++    AddWidget(path, "Animation Strength: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPAnim.Enabled"), 1) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPAnim.Strength"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
++            "How strong the extra motions are."));
++    path = { "Extra", "Movement", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Epona", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Agile Epona (Torrent Style)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPEpona.Agile"))
++        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
++            "Epona rides like Torrent in Elden Ring:\n"
++            "- the stick points where you want to go on screen (camera relative);\n"
++            "- steering follows small corrections too, sharper turns at full tilt;\n"
++            "- quicker acceleration, and she stops soon after you let go;\n"
++            "- pointing back swings her round instead of skidding or walking backwards;\n"
++            "- quick pivot on the spot;\n"
++            "- jump whenever you want with the button below (big leap when galloping),\n"
++            "  with a little steering in the air."));
++    AddWidget(path, "Epona Jump Button:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Agile"), 1) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPEpona.JumpBtn"))
++        .Options(BtnSelectorOptions().DefaultValue(BTN_R).Tooltip("Button that makes Epona jump while riding."));
++    AddWidget(path, "Epona Boost+", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPEpona.Enabled"))
++        .Options(CheckboxOptions().Tooltip("More carrots for Epona and a longer sprint after each carrot."));
++    AddWidget(path, "Carrots: %d", WIDGET_CVAR_SLIDER_INT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPEpona.Carrots"))
++        .Options(IntSliderOptions().Min(6).Max(10).DefaultValue(8).Tooltip("The original game has 6."));
++    AddWidget(path, "Sprint Length: %.1fx", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc([](WidgetInfo& info) {
++            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
++        })
++        .CVar(CVAR_ENHANCEMENT("HPEpona.SprintLength"))
++        .Options(FloatSliderOptions().Min(1.0f).Max(3.0f).DefaultValue(1.8f).Format("%.1fx").Tooltip(
++            "How long the burst of speed lasts after each carrot. 1.0 is the original game."));
 +    path = { "Extra", "HUD", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: HUD", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Hearts", WIDGET_CVAR_COMBOBOX)
@@ -9928,247 +10437,36 @@ index 00000000..13e273f4
 +        .CVar(CVAR_ENHANCEMENT("HPHud.Colorblind"))
 +        .Options(CheckboxOptions().Tooltip("Enemy and boss health bars become blue and a broken posture flashes white\n"
 +                                           "instead of red, so they are easy to tell apart."));
-+    path = { "Extra", "Movement", SECTION_COLUMN_1 };
-+    AddWidget(path, "Section: Movement", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Sprint (Hold Roll)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPSprint.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Like the remake: roll with A and keep holding A to keep running faster."));
-+    AddWidget(path, "Sprint Speed: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSprint.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPSprint.Speed"))
-+        .Options(FloatSliderOptions().Min(1.1f).Max(2.0f).DefaultValue(1.5f).Format("%.2fx"));
-+    AddWidget(path, "Swim Sprint", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Hold the button below while swimming to swim faster, on the surface\n"
-+                                           "and under water (not with the Iron Boots). With Stamina on, it uses\n"
-+                                           "a little stamina."));
-+    AddWidget(path, "Swim Sprint Button:", WIDGET_CVAR_BTN_SELECTOR)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Btn"))
-+        .Options(BtnSelectorOptions().DefaultValue(BTN_R).Tooltip("Button to hold for the swim sprint."));
-+    AddWidget(path, "Swim Sprint Speed: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPSwimSprint.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPSwimSprint.Speed"))
-+        .Options(FloatSliderOptions().Min(1.2f).Max(2.2f).DefaultValue(1.6f).Format("%.2fx"));
-+    AddWidget(path, "Roll I-Frames (Dark Souls Dodge)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Dark Souls dodge: a short invincibility window right after the roll starts.\n"
-+                                           "Time it right and the attack passes through you (no damage, no knockback).\n"
-+                                           "Time it wrong and you get hit. The easy vanilla window at the end of the\n"
-+                                           "roll is removed."));
-+    AddWidget(path, "Dodge Window: %d frames", WIDGET_CVAR_SLIDER_INT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPRollIFrames.Window"))
-+        .Options(IntSliderOptions().Min(3).Max(12).DefaultValue(6).Tooltip(
-+            "Link is fully invulnerable in this window: attacks pass through him.\n1 frame = 1/20 s. 6 = 0.3 s. 3 = very hard. 9-12 = close to Dark Souls' medium roll.\n"
-+            "With HarkinianPad Progression on: child +2, Hover Boots +1, Iron Boots -3,\n"
-+            "Hylian Shield as a child -1."));
-+    AddWidget(path, "Jump Button", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPJump.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Jump whenever you want while standing, walking or running on the ground.\n"
-+                                           "Map \"Modifier 2\" in the Input Editor, or pick another button below."));
-+    AddWidget(path, "Jump Button Combination:", WIDGET_CVAR_BTN_SELECTOR)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPJump.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPJump.Btn"))
-+        .Options(BtnSelectorOptions().DefaultValue(BTN_CUSTOM_MODIFIER2).Tooltip("Button that makes Link jump."));
-+    AddWidget(path, "Jump Height: %.1f", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPJump.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPJump.Height"))
-+        .Options(FloatSliderOptions().Min(4.0f).Max(9.0f).DefaultValue(6.5f).Format("%.1f").Tooltip(
-+            "How high Link jumps. 6.5 is a natural hop."));
-+    AddWidget(path, "Living Animations", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPAnim.Enabled"))
++    path = { "Extra", "HUD", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Aiming and Map", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Better Aiming Reticle", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPReticle.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Clear crosshair for Bow, Slingshot, Boomerang and Hookshot:\n"
++                                           "ring with ticks and a center dot, turns red over enemies.\n"
++                                           "Replaces the small dot and shows it for the Bow/Slingshot too."));
++    AddWidget(path, "Show Link on Minimap", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPMap.ShowLink"))
++        .Options(CheckboxOptions().Tooltip("Shows where Link is on the minimap in real time, also in dungeons\n"
++                                           "without the Compass (chests and boss stay hidden).\n"
++                                           "The triangle becomes a modern marker with a view cone,\n"
++                                           "smaller on small maps."));
++    AddWidget(path, "Section: Health Bars", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Modern Enemy Health Bars", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPEnemyBars.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Thin health bars above enemies (Dark Souls style), with a yellow part\n"
++                                           "that shows the damage you just did. Shown for the locked-on target and\n"
++                                           "for enemies you hit in the last few seconds. Only bosses show their\n"
++                                           "name. Replaces SoH's bar."));
++    AddWidget(path, "Boss Bar and Slow Motion", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPBossBar.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Boss health bar with name, title at the start of the fight,\n"
++                                           "and a short slow motion at phase changes and on the final blow."));
++    AddWidget(path, "Mini-Boss Bars", WIDGET_CVAR_CHECKBOX)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPBossBar.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPBossBar.MiniBosses"))
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
-+            "Small motions computed in real time on top of the original animations:\n"
-+            "Link leans into turns, tips forward when he speeds up and back when he brakes,\n"
-+            "breathes when standing still, recoils when hit and squashes a little on hard\n"
-+            "landings. Epona (and Link with her) leans into turns at a gallop."));
-+    AddWidget(path, "Animation Strength: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPAnim.Enabled"), 1) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPAnim.Strength"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
-+            "How strong the extra motions are."));
-+    AddWidget(path, "Agile Epona (Torrent Style)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.Agile"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
-+            "Epona rides like Torrent in Elden Ring:\n"
-+            "- the stick points where you want to go on screen (camera relative);\n"
-+            "- steering follows small corrections too, sharper turns at full tilt;\n"
-+            "- quicker acceleration, and she stops soon after you let go;\n"
-+            "- pointing back swings her round instead of skidding or walking backwards;\n"
-+            "- quick pivot on the spot;\n"
-+            "- jump whenever you want with the button below (big leap when galloping),\n"
-+            "  with a little steering in the air."));
-+    AddWidget(path, "Epona Jump Button:", WIDGET_CVAR_BTN_SELECTOR)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Agile"), 1) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.JumpBtn"))
-+        .Options(BtnSelectorOptions().DefaultValue(BTN_R).Tooltip("Button that makes Epona jump while riding."));
-+    AddWidget(path, "Epona Boost+", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("More carrots for Epona and a longer sprint after each carrot."));
-+    AddWidget(path, "Carrots: %d", WIDGET_CVAR_SLIDER_INT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.Carrots"))
-+        .Options(IntSliderOptions().Min(6).Max(10).DefaultValue(8).Tooltip("The original game has 6."));
-+    AddWidget(path, "Sprint Length: %.1fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPEpona.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPEpona.SprintLength"))
-+        .Options(FloatSliderOptions().Min(1.0f).Max(3.0f).DefaultValue(1.8f).Format("%.1fx").Tooltip(
-+            "How long the burst of speed lasts after each carrot. 1.0 is the original game."));
-+    path = { "Extra", "Combat", SECTION_COLUMN_1 };
-+    AddWidget(path, "Section: Combat", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Hit-Stop on Sword Hits", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPHitStop.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Link and the enemy freeze for a split second (1/20 s) when a normal\n"
-+                                           "sword or stick hit lands: hits feel solid, like in modern action games."));
-+    AddWidget(path, "More Useful Magic", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPMagic.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("- The charged spin attack fills in about 1 second instead of 2.\n"
-+                                           "- Spinning the stick is recognised much more easily: about 3/4 of a\n"
-+                                           "  circle in under a second is enough.\n"
-+                                           "- Without enough magic a charged spin still comes out (normal spin)\n"
-+                                           "  instead of fizzling out.\n"
-+                                           "- Din's Fire comes out twice as fast; Din's Fire and Nayru's Love\n"
-+                                           "  cost half the magic."));
-+    AddWidget(path, "Heavy Hits", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPHeavy.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Strong attacks feel heavier: Biggoron's sword, hammer, jump attacks\n"
-+                                           "and spin attacks get a tiny freeze, camera shake, impact flash and\n"
-+                                           "shock wave. Normal sword slashes are not changed."));
-+    AddWidget(path, "Charged Attack Effects", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPCharged.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Spin attack with more impact:\n"
-+                                           "- glow that grows while you charge, burst when fully charged\n"
-+                                           "- shock wave and sparks when you release\n"
-+                                           "- big bright sword trail\n"
-+                                           "- tiny freeze, camera shake and impact flash when it hits"));
-+    AddWidget(path, "Impact Camera Shake: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPHeavy.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPCharged.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPHeavy.Shake"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
-+            "0 turns the camera shake off."));
-+    AddWidget(path, "Spin Attack Rework", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPSpin.Rework"))
-+        .Options(CheckboxOptions().Tooltip("While you charge the spin attack, light hits hurt you but no longer stop\n"
-+                                           "the charge (super armor). Heavy hits still interrupt it: bosses, heavy\n"
-+                                           "enemies like Iron Knuckle and Moblin, fire, ice, electricity, big damage\n"
-+                                           "and the red unblockable attacks.\n"
-+                                           "The spin now hits in a full circle around Link with the sword's reach,\n"
-+                                           "so every enemy close to you really gets hit."));
-+    AddWidget(path, "Chip Damage on Block", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPBlock.Chip"))
-+        .Options(CheckboxOptions().Tooltip("A normal block (not a perfect parry) still lets a little damage through:\n"
-+                                           "more against strong enemies, less with a better shield (Deku > Hylian >\n"
-+                                           "Mirror) and with the Goron tunic. At most half a heart before multipliers.\n"
-+                                           "Never on projectiles and attacks you are meant to block or reflect,\n"
-+                                           "and it can never kill you."));
-+    AddWidget(path, "Shield Clash", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPGuard.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Makes it obvious when an enemy blocks your weapon (shield, armor, sword):\n"
-+                                           "big flash and sparks, a shock wave on the shield, a deep metal clang,\n"
-+                                           "a short freeze, a camera jolt and a \"Blocked\" shield icon.\n"
-+                                           "Enemies that are guarding show a glint on the shield, so you can see\n"
-+                                           "they are covered before you swing: go around them or wait for an opening."));
-+    AddWidget(path, "Perfect Parry (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPParry.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Raise the shield just before a hit lands to parry perfectly:\n"
-+                                           "sparks, sound, the attacker is stunned and a red mark pulses on him.\n"
-+                                           "Press B within ~2 seconds for a Riposte: Link dashes at him, the blow\n"
-+                                           "freezes on impact, time slows down and the camera closes in.\n"
-+                                           "Big bonus damage, extra posture and some stamina back."));
-+    AddWidget(path, "Perfect Parry Window", WIDGET_CVAR_COMBOBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPParry.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPParry.Window"))
-+        .Options(ComboboxOptions()
-+                     .ComboMap({ { 0, "Generous (6 frames)" }, { 1, "Normal (4 frames)" }, { 2, "Hard (3 frames)" } })
-+                     .DefaultIndex(1)
-+                     .Tooltip("How precise the shield timing must be."));
-+    AddWidget(path, "Parry Impact: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .CVar(CVAR_ENHANCEMENT("HPParry.Impact"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
-+            "Screen shake when you block. A perfect parry also gets a short\n"
-+            "zoom punch and a split second of slow motion for the enemies.\n"
-+            "Also sets how much the camera closes in on Ripostes and Deathblows. 0 turns it off."));
-+    AddWidget(path, "HarkinianPad Progression", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPProg.Enabled"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
-+            "Every item really changes how you fight. The game starts harder and gets fairer as you grow:\n"
-+            "- Child (a bit easier): max stamina 78 with fast recovery, rolls cheaper and longer,\n"
-+            "  +1 frame of perfect parry, takes -15% damage; enemies are calmer.\n"
-+            "- Adult (a bit harder): max stamina 90, slower recovery, takes +15% damage; enemies\n"
-+            "  are more aggressive (with Aggressive Enemy AI). Strength upgrades +10 stamina each,\n"
-+            "  hearts a little more.\n"
-+            "- Shields: Deku blocks cost +30%, Hylian normal (heavy for a child), Mirror -25%\n"
-+            "  and +1 frame of perfect parry.\n"
-+            "- Tunics: Goron -15% damage and cheaper blocks, Zora faster stamina.\n"
-+            "- Boots: Iron slow and heavy (short rolls), Hover +1 dodge frame.\n"
-+            "- Swords: Kokiri x0.85 posture damage, Master x1.15, Giant's blade x1.5.\n"
-+            "- Double defence and double magic help stamina too.\n"
-+            "A banner tells you what every new item gives you."));
-+    AddWidget(path, "Upgrade Banners", WIDGET_CVAR_CHECKBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPProg.Enabled"), 1) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPProg.Toasts"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip("Show what each new item or upgrade gives you."));
-+    AddWidget(path, "Stamina (Blocking and Rolls)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPStamina.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Blocking is no longer free: every blocked hit and every lock-on roll\n"
-+                                           "uses stamina (gold bar under the hearts). Big enemies and heavy attacks drain\n"
-+                                           "much more. A perfect parry gives some back.\n"
-+                                           "With too little stamina the guard BREAKS: Link is knocked to the ground,\n"
-+                                           "the shield stays down for 2.5 seconds and stamina stays empty for a moment.\n"
-+                                           "It refills by itself (slower with the shield up)."));
-+    AddWidget(path, "Stamina Drain", WIDGET_CVAR_COMBOBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPStamina.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPStamina.Drain"))
-+        .Options(ComboboxOptions()
-+                     .ComboMap({ { 0, "Light" }, { 1, "Normal" }, { 2, "Heavy" } })
-+                     .DefaultIndex(1)
-+                     .Tooltip("How much stamina blocks and rolls cost."));
-+    AddWidget(path, "Roll While Locked On", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPLockRoll.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("While locked on, A + left/right/back rolls in that direction\n"
-+                                           "(instead of the side hop and backflip), with the roll's i-frames.\n"
-+                                           "Best together with \"Roll I-Frames\"."));
-+    path.column = SECTION_COLUMN_2;
-+    AddWidget(path, "Section: Lock-on", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Modern Lock-On (Elden Ring-style)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPLockMode.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Press Z to lock on and press again to release (toggle).\n"
-+                                           "Flick the right stick left/right to switch target.\n"
-+                                           "If the target dies you jump to the nearest enemy.\n"
-+                                           "The target's health bar is always shown."));
-+    AddWidget(path, "Better Z-Targeting", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPTargeting.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Lock-on catches targets more reliably:\n"
-+                                           "- targets in front of the camera count, not only in front of Link\n"
-+                                           "- wider angle (about 80 degrees instead of 60)\n"
-+                                           "- longer lock-on range and leash"));
-+    AddWidget(path, "Lock-On Range: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPTargeting.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPTargeting.Range"))
-+        .Options(FloatSliderOptions().Min(1.0f).Max(1.75f).DefaultValue(1.25f).Format("%.2fx"));
-+    AddWidget(path, "Enhanced Lock-On Reticle", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPLockOn.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Faster lock-on animation, glowing and pulsing reticle, "
-+                                           "floating target arrow."));
-+    path = { "Extra", "Graphics", SECTION_COLUMN_1 };
++            "Dark Link, Iron Knuckle, Dead Hand and Big Octo also get the bar at the bottom."));
++    path = { "Extra", "Effects", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Effects and particles", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Better Sword Trail", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPSwordTrail.Enabled"))
@@ -10241,7 +10539,7 @@ index 00000000..13e273f4
 +                              "- Original: close to the N64 look, warm sparks, light blue trail\n"
 +                              "- Soft: cool cyan and white, fewer but larger soft particles\n"
 +                              "- Very Bright: lots of light, saturated colors, many sparks"));
-+
++    path = { "Extra", "Effects", SECTION_COLUMN_2 };
 +    AddWidget(path, "Section: Atmosphere", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Zone Atmosphere", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPAtmosphere.Enabled"))
@@ -10259,219 +10557,8 @@ index 00000000..13e273f4
 +        .Options(CheckboxOptions().Tooltip("When Link dives the camera follows him under water instead of\n"
 +                                           "staying stuck at the surface. The wobble when entering the water\n"
 +                                           "is shorter and softer and the camera no longer shakes under water."));
-+    path = { "Extra", "Challenge", SECTION_COLUMN_1 };
-+    AddWidget(path, "Section: Difficulty", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Apply Souls Preset", WIDGET_BUTTON)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = HPCombat_SoulsPresetActive(); })
-+        .Callback([](WidgetInfo& info) { HPCombat_ApplySoulsPreset(); })
-+        .Options(ButtonOptions().Tooltip("Turns on the Souls difficulty with the default values below.\n"
-+                                         "Every part can then be changed one by one.\n"
-+                                         "Your old settings are saved and come back with Undo."));
-+    AddWidget(path, "Undo Souls Preset", WIDGET_BUTTON)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .Callback([](WidgetInfo& info) { HPCombat_RevertSoulsPreset(); });
-+    AddWidget(path, "Aggressive Enemy AI (Soulslike)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"))
-+        .Options(CheckboxOptions().Tooltip(
-+            "Enemies and bosses fight smarter, not just faster:\n"
-+            "- shorter, irregular pauses and erratic side steps\n"
-+            "- combos (Stalfos, Lizalfos, Wolfos, Gerudo, Iron Knuckle, Moblin, Volvagia, Ganon)\n"
-+            "- every boss and most common enemies attack sooner and more often\n"
-+            "- they rush in when you are knocked down or your guard is broken\n"
-+            "- some heavy attacks are UNBLOCKABLE: a red symbol appears above the enemy,\n"
-+            "  you must roll away (a block knocks you down)\n"
-+            "- bosses get more aggressive at 66% and 33% health, with feints and new patterns\n"
-+            "- groups no longer wait their turn: now and then an enemy you are not locked on\n"
-+            "  comes at you from the side or from behind (one at a time)\n"
-+            "- mixed attack rhythm: normal, delayed (slow wind-up, then a sudden strike) or quick,\n"
-+            "  so you cannot parry on autopilot. Stalfos, Lizalfos, Dinolfos, Wolfos, Stalchild,\n"
-+            "  Iron Knuckle (overhead slam), Gohma, Bongo Bongo's hands, Phantom Ganon's throws\n"
-+            "  and Ganondorf's light balls\n"
-+            "- Stalfos and Gerudo can strike back right after blocking your sword.\n"
-+            "Made to be played with Stamina, Perfect Parry and Roll While Locked On."));
-+    AddWidget(path, "Souls: Damage Taken", WIDGET_CVAR_COMBOBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("DamageMult"))
-+        .Options(ComboboxOptions()
-+                     .ComboMap({ { 0, "1x" }, { 1, "2x" }, { 2, "4x" }, { 3, "8x" }, { 4, "16x" } })
-+                     .DefaultIndex(1)
-+                     .Tooltip("How much more damage you take. 2x = double."));
-+    AddWidget(path, "Souls: No Hearts From Enemies and Pots", WIDGET_CVAR_CHECKBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("NoHeartDrops"))
-+        .Options(CheckboxOptions().Tooltip("No heart drops. Healing only from fairies, potions and the like."));
-+    AddWidget(path, "Souls: No Random Drops", WIDGET_CVAR_CHECKBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("NoRandomDrops"))
-+        .Options(CheckboxOptions().Tooltip("No random rupees, ammo or magic from enemies, grass and pots."));
-+    AddWidget(path, "Souls: Enemy Speed", WIDGET_CVAR_COMBOBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("HPSouls.EnemySpeed"))
-+        .Options(ComboboxOptions()
-+                     .ComboMap({ { 0, "1x" }, { 1, "1.25x" }, { 2, "1.5x" }, { 3, "1.75x" }, { 4, "2x" } })
-+                     .DefaultIndex(0)
-+                     .Tooltip("How fast regular enemies and mini-bosses move, attack and think.\n"
-+                              "Their whole behaviour runs faster (AI, attacks, animations and hitboxes stay in\n"
-+                              "sync) and the motion on screen is smoothed so it stays fluid at every speed.\n"
-+                              "Not during cutscenes. 1.5x is hard; 2x is very hard with Aggressive Enemy AI."));
-+    AddWidget(path, "Souls: Boss Speed", WIDGET_CVAR_COMBOBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("HPSouls.BossSpeed"))
-+        .Options(ComboboxOptions()
-+                     .ComboMap({ { 0, "1x" }, { 1, "1.25x" }, { 2, "1.5x" }, { 3, "1.75x" }, { 4, "2x" } })
-+                     .DefaultIndex(0)
-+                     .Tooltip("How fast the major bosses move, attack and think. Smoothed like the enemies."));
-+    AddWidget(path, "Tougher Enemies: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("HPSouls.EnemyHealth"))
-+        .Options(FloatSliderOptions().Min(1.0f).Max(4.0f).DefaultValue(1.5f).Format("%.2fx").Tooltip(
-+            "Enemy health multiplier (applies to enemies that appear after the change)."));
-+    AddWidget(path, "Shorter Invincibility After Hit", WIDGET_CVAR_CHECKBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = !HPCombat_SoulsPresetActive(); })
-+        .CVar(CVAR_ENHANCEMENT("HPSouls.ShortIFrames"))
-+        .Options(CheckboxOptions().Tooltip("After being hit you are invincible for less time."));
-+    AddWidget(path, "Invincibility After Hit: %d frames", WIDGET_CVAR_SLIDER_INT)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = !HPCombat_SoulsPresetActive() || CVarGetInteger(CVAR_ENHANCEMENT("HPSouls.ShortIFrames"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPSouls.IFrameCap"))
-+        .Options(IntSliderOptions().Min(0).Max(20).DefaultValue(10).Format("%d").Tooltip(
-+            "1 frame = 1/20 of a second. The original game gives 20."));
-+    path.column = SECTION_COLUMN_2;
-+    AddWidget(path, "Section: Posture", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Posture System (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPPosture.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Enemies and bosses have a posture bar. Perfect parries and sword hits\n"
-+                                           "fill it (wounded enemies fill faster and recover slower). When it is full\n"
-+                                           "the enemy is stunned, a red mark appears and pressing B performs a\n"
-+                                           "Deathblow: normal enemies die on the spot, bosses lose a big chunk of\n"
-+                                           "health. Works best with Perfect Parry.\n"
-+                                           "Sekiro-style posture bar at the bottom of the screen: it shows the\n"
-+                                           "posture of the locked-on enemy (or of the boss)."));
-+    AddWidget(path, "Posture Gain From Parry: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPPosture.ParryGain"))
-+        .Options(FloatSliderOptions().Min(0.5f).Max(3.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
-+            "Higher = fewer parries needed to break the posture."));
-+    AddWidget(path, "Stun Time: %d seconds", WIDGET_CVAR_SLIDER_INT)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPPosture.StunSeconds"))
-+        .Options(IntSliderOptions().Min(1).Max(8).DefaultValue(3).Format("%d"));
-+    AddWidget(path, "Boss Deathblow Damage: %d%%", WIDGET_CVAR_SLIDER_INT)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPPosture.Deathblow"))
-+        .Options(IntSliderOptions().Min(5).Max(60).DefaultValue(20).Format("%d%%").Tooltip(
-+            "How much of a boss's health a Deathblow takes away.\n"
-+            "Normal enemies always die from a Deathblow."));
-+    AddWidget(path, "Cinematic Executions", WIDGET_CVAR_CHECKBOX)
-+        .PreFunc([](WidgetInfo& info) {
-+            info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0 &&
-+                            CVarGetInteger(CVAR_ENHANCEMENT("HPParry.Enabled"), 0) == 0;
-+        })
-+        .CVar(CVAR_ENHANCEMENT("HPExec.Cinematic"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
-+            "Ripostes and deathblows in Sekiro style: Link thrusts the sword (the big finishing\n"
-+            "thrust for a deathblow), the camera cuts to the side for a moment and slowly turns,\n"
-+            "the enemy staggers back, then Link pulls the blade out and steps back.\n"
-+            "Not on bosses and not where the camera has no room."));
-+    path = { "Extra", "Navi", SECTION_COLUMN_1 };
-+    AddWidget(path, "Section: Navi", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Navi Info on Request", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPNaviInfo.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Press the button below to see what Navi sees: your target\n"
-+                                           "and how many enemies are near or left in the room."));
-+    AddWidget(path, "Navi Info Button:", WIDGET_CVAR_BTN_SELECTOR)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviInfo.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPNaviInfo.Btn"))
-+        .Options(BtnSelectorOptions().DefaultValue(BTN_DDOWN).Tooltip("Button that asks Navi for info."));
-+    AddWidget(path, "Navi Hint on Request", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPNaviHint.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Press the Navi button (C-Up, or L if \"Answer Navi Prompt with L\" is on)\n"
-+                                           "to hear Navi's advice for where you are right now, whenever you want,\n"
-+                                           "without waiting for her to flash. It is the game's own hint, no spoilers\n"
-+                                           "beyond what Navi normally says. Works again and again."));
-+    AddWidget(path, "Navi Guide (Vague Hints)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Press the Navi button and Navi gives a vague, spoiler-free hint about\n"
-+                                           "what is in front of you: the boss or enemy you are locked on to, the room\n"
-+                                           "(dark torches, switches, locked doors, suspicious walls, blocks, chests),\n"
-+                                           "how to think in this dungeon, or where to go next in the story.\n"
-+                                           "Press again for the next hint; after a full round hints get a bit clearer.\n"
-+                                           "The Navi button is a real controller button: by default Select/View/Share\n"
-+                                           "on a gamepad and N on the keyboard. Change it right here with \"Assign button\"."));
-+    AddWidget(path, "Navi Guide Bind", WIDGET_CUSTOM)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
-+        .CustomFunction([](WidgetInfo& info) { HPNaviGuide_DrawBindWidget(); });
-+    AddWidget(path, "Navi Guide Button:", WIDGET_CVAR_BTN_SELECTOR)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Btn"))
-+        .Options(BtnSelectorOptions().DefaultValue(0).Tooltip("Optional: also an N64 button (useful with touch controls).\n"
-+                                                              "Leave empty to use only the controller's Navi button."));
-+    AddWidget(path, "Navi Stays Quiet Until Asked", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPNaviHint.OnRequestOnly"))
-+        .Options(CheckboxOptions().Tooltip("Navi no longer flashes by herself to offer a hint.\n"
-+                                           "Her advice only comes when you ask for it.\n"
-+                                           "Best together with \"Navi Hint on Request\"."));
-+    path = { "Extra", "Challenge", SECTION_COLUMN_2 };
-+    AddWidget(path, "Section: Bosses", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Boss Bar and Slow Motion", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPBossBar.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Boss health bar with name, title at the start of the fight,\n"
-+                                           "and a short slow motion at phase changes and on the final blow."));
-+    AddWidget(path, "Mini-Boss Bars", WIDGET_CVAR_CHECKBOX)
-+        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPBossBar.Enabled"), 0) == 0; })
-+        .CVar(CVAR_ENHANCEMENT("HPBossBar.MiniBosses"))
-+        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
-+            "Dark Link, Iron Knuckle, Dead Hand and Big Octo also get the bar at the bottom."));
-+    AddWidget(path, "Boss Rematches (experimental)", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPRematch.Enabled"))
-+        .Options(CheckboxOptions().Tooltip(
-+            "Fight a boss you already defeated again, from this menu. Only bosses you beat are listed,\n"
-+            "only for Link's current age. Each win makes the next rematch harder (more damage taken,\n"
-+            "later the boss gets faster) and gives rupees plus a refill of hearts, magic and ammo.\n"
-+            "Nothing is written to your save file during a rematch, and your game is restored afterwards.\n"
-+            "If you lose, you just continue from where you started the rematch."));
-+    AddWidget(path, "Rematch wins", WIDGET_TEXT).PreFunc([](WidgetInfo& info) {
-+        info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPRematch.Enabled"), 0) == 0;
-+        info.name = HPTr("Rematches won: ") + std::to_string(HPRematch_Wins());
-+    });
-+    for (int bossIndex = 0; bossIndex < HPRematch_BossCount(); bossIndex++) {
-+        AddWidget(path, std::string("Rematch: ") + HPRematch_BossName(bossIndex), WIDGET_BUTTON)
-+            .PreFunc([bossIndex](WidgetInfo& info) {
-+                info.isHidden = !HPRematch_Available(bossIndex);
-+                info.name = HPTr("Rematch: ") + HPRematch_BossName(bossIndex);
-+            })
-+            .Callback([bossIndex](WidgetInfo& info) { HPRematch_Request(bossIndex); });
-+    }
-+
-+    // HarkinianPad graphics (Metal backend: iPad / Mac). Everything off until the master switch is on.
-+    path = { "Extra", "HUD", SECTION_COLUMN_2 };
-+    AddWidget(path, "Section: Aiming and Map", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Better Aiming Reticle", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPReticle.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Clear crosshair for Bow, Slingshot, Boomerang and Hookshot:\n"
-+                                           "ring with ticks and a center dot, turns red over enemies.\n"
-+                                           "Replaces the small dot and shows it for the Bow/Slingshot too."));
-+    AddWidget(path, "Show Link on Minimap", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPMap.ShowLink"))
-+        .Options(CheckboxOptions().Tooltip("Shows where Link is on the minimap in real time, also in dungeons\n"
-+                                           "without the Compass (chests and boss stay hidden).\n"
-+                                           "The triangle becomes a modern marker with a view cone,\n"
-+                                           "smaller on small maps."));
-+    AddWidget(path, "Section: Enemies", WIDGET_SEPARATOR_TEXT);
-+    AddWidget(path, "Modern Enemy Health Bars", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPEnemyBars.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Thin health bars above enemies (Dark Souls style), with a yellow part\n"
-+                                           "that shows the damage you just did. Shown for the locked-on target and\n"
-+                                           "for enemies you hit in the last few seconds. Only bosses show their\n"
-+                                           "name. Replaces SoH's bar."));
-+    AddWidget(path, "Light Hit Stun", WIDGET_CVAR_CHECKBOX)
-+        .CVar(CVAR_ENHANCEMENT("HPHitStun.Enabled"))
-+        .Options(CheckboxOptions().Tooltip("Enemies freeze for a split second when your sword hits them, so it is a\n"
-+                                           "little easier to chain hits. Bosses barely notice it, and an enemy\n"
-+                                           "can't be stunned again right away."));
-+    path = { "Extra", "Graphics", SECTION_COLUMN_2 };
-+    AddWidget(path, "Section: Graphics", WIDGET_SEPARATOR_TEXT);
++    path = { "Extra", "Graphics", SECTION_COLUMN_1 };
++    AddWidget(path, "Section: Image", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Native Retina Resolution", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.NativeRes"))
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
@@ -10521,6 +10608,16 @@ index 00000000..13e273f4
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Vignette"))
 +        .Options(FloatSliderOptions().Min(0.0f).Max(0.8f).DefaultValue(0.25f).Format("%.2f"));
++    AddWidget(path, "Sharpening (CAS)", WIDGET_CVAR_CHECKBOX)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.Sharpen"))
++        .Options(CheckboxOptions().Tooltip("Crisper textures without halos."));
++    AddWidget(path, "Sharpening Amount: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
++        .PreFunc(hpPostHidden)
++        .CVar(CVAR_ENHANCEMENT("HPGfx.SharpenAmount"))
++        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.3f).Format("%.2f"));
++    path = { "Extra", "Graphics", SECTION_COLUMN_2 };
++    AddWidget(path, "Section: Light and Detail", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Bloom (Glow)", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.Bloom"))
@@ -10551,14 +10648,6 @@ index 00000000..13e273f4
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
 +            "Removes the dark or coloured pixel outline around enlarged transparent textures\n"
 +            "(trees, grass, effects, sprites). Restart the game after changing it."));
-+    AddWidget(path, "Sharpening (CAS)", WIDGET_CVAR_CHECKBOX)
-+        .PreFunc(hpPostHidden)
-+        .CVar(CVAR_ENHANCEMENT("HPGfx.Sharpen"))
-+        .Options(CheckboxOptions().Tooltip("Crisper textures without halos."));
-+    AddWidget(path, "Sharpening Amount: %.2f", WIDGET_CVAR_SLIDER_FLOAT)
-+        .PreFunc(hpPostHidden)
-+        .CVar(CVAR_ENHANCEMENT("HPGfx.SharpenAmount"))
-+        .Options(FloatSliderOptions().Min(0.0f).Max(1.0f).DefaultValue(0.3f).Format("%.2f"));
 +    AddWidget(path, "Rim Light", WIDGET_CVAR_CHECKBOX)
 +        .PreFunc(hpPostHidden)
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.RimLight"))
@@ -10590,6 +10679,44 @@ index 00000000..13e273f4
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPGfx.Water"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPGfx.WaterStrength"))
 +        .Options(FloatSliderOptions().Min(0.2f).Max(2.0f).DefaultValue(1.0f).Format("%.2f"));
++    path = { "Extra", "Navi", SECTION_COLUMN_1 };
++    AddWidget(path, "Section: Navi", WIDGET_SEPARATOR_TEXT);
++    AddWidget(path, "Navi Info on Request", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPNaviInfo.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Press the button below to see what Navi sees: your target\n"
++                                           "and how many enemies are near or left in the room."));
++    AddWidget(path, "Navi Info Button:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviInfo.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPNaviInfo.Btn"))
++        .Options(BtnSelectorOptions().DefaultValue(BTN_DDOWN).Tooltip("Button that asks Navi for info."));
++    AddWidget(path, "Navi Hint on Request", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPNaviHint.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Press the Navi button (C-Up, or L if \"Answer Navi Prompt with L\" is on)\n"
++                                           "to hear Navi's advice for where you are right now, whenever you want,\n"
++                                           "without waiting for her to flash. It is the game's own hint, no spoilers\n"
++                                           "beyond what Navi normally says. Works again and again."));
++    AddWidget(path, "Navi Guide (Vague Hints)", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"))
++        .Options(CheckboxOptions().Tooltip("Press the Navi button and Navi gives a vague, spoiler-free hint about\n"
++                                           "what is in front of you: the boss or enemy you are locked on to, the room\n"
++                                           "(dark torches, switches, locked doors, suspicious walls, blocks, chests),\n"
++                                           "how to think in this dungeon, or where to go next in the story.\n"
++                                           "Press again for the next hint; after a full round hints get a bit clearer.\n"
++                                           "The Navi button is a real controller button: by default Select/View/Share\n"
++                                           "on a gamepad and N on the keyboard. Change it right here with \"Assign button\"."));
++    AddWidget(path, "Navi Guide Bind", WIDGET_CUSTOM)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
++        .CustomFunction([](WidgetInfo& info) { HPNaviGuide_DrawBindWidget(); });
++    AddWidget(path, "Navi Guide Button:", WIDGET_CVAR_BTN_SELECTOR)
++        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPNaviGuide.Enabled"), 0) == 0; })
++        .CVar(CVAR_ENHANCEMENT("HPNaviGuide.Btn"))
++        .Options(BtnSelectorOptions().DefaultValue(0).Tooltip("Optional: also an N64 button (useful with touch controls).\n"
++                                                              "Leave empty to use only the controller's Navi button."));
++    AddWidget(path, "Navi Stays Quiet Until Asked", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPNaviHint.OnRequestOnly"))
++        .Options(CheckboxOptions().Tooltip("Navi no longer flashes by herself to offer a hint.\n"
++                                           "Her advice only comes when you ask for it.\n"
++                                           "Best together with \"Navi Hint on Request\"."));
 +
 +    // Traduzione: avvolge il preFunc di ogni widget. A ogni frame imposta nome e tooltip
 +    // nella lingua scelta (italiano di default, ripiego sull'inglese se manca la voce).
@@ -10597,7 +10724,7 @@ index 00000000..13e273f4
 +    for (auto& column : sidebarKv.second.columnWidgets) {
 +        for (auto& widget : column) {
 +            if (widget.name.empty() || widget.name == "Language / Lingua" ||
-+                widget.name == "Modern Experience Info") {
++                widget.name == "Modern Experience Info" || widget.name == "Menu Guide") {
 +                continue;
 +            }
 +            const std::string enName = widget.name;
@@ -11809,7 +11936,7 @@ index b8f866ea..00f9d8db 100644
                  if (BossFd_IsFacingLink(this)) {
                      this->fireBreathTimer = 20;
 diff --git a/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c b/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c
-index 55dfe4d2..1c0e8240 100644
+index 55dfe4d2..a6301949 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Fd2/z_boss_fd2.c
 @@ -9,6 +9,7 @@
@@ -11890,7 +12017,7 @@ index 55dfe4d2..1c0e8240 100644
      this->actionFunc = BossFd2_ClawSwipe;
      this->fwork[FD2_END_FRAME] = Animation_GetLastFrame(&gHoleVolvagiaClawSwipeAnim);
 +    // HarkinianPad: dalla seconda fase l'artigliata a volte e' imparabile.
-+    if (this->actor.parent != NULL && HPAI_BossPhase(this->actor.parent) >= 1 && HPAI_Chance(0.5f)) {
++    if (this->actor.parent != NULL && HPAI_BossPhase(this->actor.parent) >= 1 && HPAI_PerilousRoll(0.5f)) {
 +        HPAI_Perilous(play, &this->actor, 6, 12);
 +    }
  }
@@ -11974,7 +12101,7 @@ index 58bd1b01..b0ec8d8c 100644
                              } else {
                                  this->unk_1C2 = 3;
 diff --git a/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c b/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c
-index fee03b75..fbdabd65 100644
+index fee03b75..03d3e61a 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Ganon2/z_boss_ganon2.c
 @@ -1,4 +1,5 @@
@@ -12006,7 +12133,7 @@ index fee03b75..fbdabd65 100644
          this->unk_194 = Animation_GetLastFrame(&gGanonRightSwordSwingAnim);
          this->unk_198 = (this->unk_194 - 15.0f) - 5.0f;
 +        // HarkinianPad: the second (right hand) swing is often unblockable (red warning).
-+        if (HPAI_Chance(0.5f)) {
++        if (HPAI_PerilousRoll(0.5f)) {
 +            HPAI_Perilous(play, &this->actor, (s16)CLAMP_MIN(this->unk_198 - 6.0f, 6.0f), 12);
 +        }
      }
@@ -12105,7 +12232,7 @@ index 8f7b9666..308cb46c 100644
  
  void BossGanondrof_Charge(BossGanondrof* this, PlayState* play) {
 diff --git a/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c b/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
-index f3b922d2..7e855d66 100644
+index f3b922d2..a23c95fe 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
 @@ -1,4 +1,5 @@
@@ -12154,7 +12281,7 @@ index f3b922d2..7e855d66 100644
      this->actionState = 0;
      this->framesUntilNextAction = 0;
 +    // HarkinianPad: from the second phase the claw strike is often unblockable (red warning).
-+    if ((HPAI_BossPhase(&this->actor) >= 1) && HPAI_Chance(0.5f)) {
++    if ((HPAI_BossPhase(&this->actor) >= 1) && HPAI_PerilousRoll(0.5f)) {
 +        HPAI_Perilous(NULL, &this->actor, 8, 10);
 +    }
  }
@@ -12222,7 +12349,7 @@ index a28fbabf..c2f87625 100644
                  this->tentSpeed = 0;
                  this->fwork[MO_TENT_SWING_RATE_X] = 0;
 diff --git a/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c b/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c
-index d293b156..4c80a598 100644
+index d293b156..176d4e5c 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c
 @@ -5,6 +5,7 @@
@@ -12258,7 +12385,7 @@ index d293b156..4c80a598 100644
      Audio_PlayActorSound2(&this->actor, NA_SE_EN_SHADEST_FLY_ATTACK);
      this->actionFunc = BossSst_HandSlam;
 +    // HarkinianPad: dalla seconda fase la manata dall'alto a volte e' imparabile.
-+    if ((sHead != NULL) && (HPAI_BossPhase(&sHead->actor) >= 1) && HPAI_Chance(0.45f)) {
++    if ((sHead != NULL) && (HPAI_BossPhase(&sHead->actor) >= 1) && HPAI_PerilousRoll(0.45f)) {
 +        HPAI_Perilous(NULL, &this->actor, 8, 20);
 +    }
  }
@@ -12729,7 +12856,7 @@ index 9c037ad6..5387bd67 100644
      this->speedXZ = 0.0f;
      this->actor.speedXZ = 0.0f;
 diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
-index b0bbb0eb..fc20e39e 100644
+index b0bbb0eb..22daacaa 100644
 --- a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
 +++ b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
 @@ -5,6 +5,7 @@
@@ -12846,7 +12973,7 @@ index b0bbb0eb..fc20e39e 100644
      EnGeldB_SetupAction(this, EnGeldB_SpinAttack);
 +    // HarkinianPad: the dashing spin is sometimes unblockable (red warning): a block means Link is
 +    // knocked down (no capture), a dodge is the answer.
-+    if (HPAI_Chance(0.35f)) {
++    if (HPAI_PerilousRoll(0.35f)) {
 +        HPAI_Perilous(NULL, &this->actor, 12, 14);
 +    }
  }
@@ -13152,7 +13279,7 @@ index 0659cac2..de585493 100644
          if (this->playerControlled == true) {
              EnHorse_RegenBoost(this, play);
 diff --git a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
-index 5c9ab5c3..af37222d 100644
+index 5c9ab5c3..acc0c18c 100644
 --- a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
 +++ b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
 @@ -5,6 +5,7 @@
@@ -13191,7 +13318,7 @@ index 5c9ab5c3..af37222d 100644
      Animation_Change(&this->skelAnime, &gIronKnuckleVerticalAttackAnim, 1.5f, 0.0f, frames, ANIMMODE_ONCE, -4.0f);
      EnIk_SetupAction(this, func_80A74EBC);
 +    // HarkinianPad: the overhead axe slam is often unblockable (red warning): roll away.
-+    if (HPAI_Chance(0.6f)) {
++    if (HPAI_PerilousRoll(0.6f)) {
 +        HPAI_Perilous(NULL, &this->actor, 11, 6);
 +        HPAI_TempoClear(&this->actor); // the red warning must match the real timing
 +    } else {
@@ -13496,7 +13623,7 @@ index c4e15cf8..500f72ef 100644
          this->collider.base.atFlags &= ~6;
          func_80AFD47C(this);
 diff --git a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
-index 0d1931da..78ecae82 100644
+index 0d1931da..042e8ba9 100644
 --- a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
 +++ b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
 @@ -5,6 +5,7 @@
@@ -13641,7 +13768,7 @@ index 0d1931da..78ecae82 100644
      EnTest_SetupAction(this, EnTest_Jumpslash);
      this->swordCollider.info.toucher.damage = 32;
 +    // HarkinianPad: the leaping slash is sometimes unblockable (red warning).
-+    if (HPAI_Chance(0.4f)) {
++    if (HPAI_PerilousRoll(0.4f)) {
 +        HPAI_Perilous(NULL, &this->actor, 10, 10);
 +    }
  
@@ -13763,7 +13890,7 @@ index 42bf5f7e..bee7b9d6 100644
      if (this->actor.params == WMT_SHADOWTAG) {
          if ((player->stateFlags1 & PLAYER_STATE1_FIRST_PERSON) || (player->stateFlags1 & PLAYER_STATE1_IN_WATER) ||
 diff --git a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
-index 9a3d0c68..90302670 100644
+index 9a3d0c68..8e1b65a1 100644
 --- a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 +++ b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 @@ -5,6 +5,7 @@
@@ -13918,7 +14045,7 @@ index 9a3d0c68..90302670 100644
      this->actor.world.rot.y = this->actor.shape.rot.y;
      EnWf_SetupAction(this, EnWf_SomersaultAndAttack);
 +    // HarkinianPad: the somersault that ends in a slash is sometimes unblockable (red warning).
-+    if (HPAI_Chance(0.35f)) {
++    if (HPAI_PerilousRoll(0.35f)) {
 +        HPAI_Perilous(NULL, &this->actor, 14, 24);
 +    }
  }
@@ -14152,7 +14279,7 @@ index 18fbd3f5..253990e9 100644
              }
              break;
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..2177cc2a 100644
+index 6dc2e125..34227347 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
 @@ -38,6 +38,26 @@
@@ -14484,7 +14611,23 @@ index 6dc2e125..2177cc2a 100644
      func_80838940(this, D_80853D4C[controlStickDirection][0], !(controlStickDirection & 1) ? 5.8f : 3.5f, play,
                    NA_SE_VO_LI_SWORD_N);
  
-@@ -9187,6 +9398,8 @@ s32 func_80842DF4(PlayState* play, Player* this) {
+@@ -6352,7 +6563,14 @@ s32 Player_ActionHandler_10(Player* this, PlayState* play) {
+                         Player_SetupRoll(this, play);
+                     }
+                 } else {
+-                    if ((Player_GetMeleeWeaponHeld(this) != 0) && Player_CanUpdateItems(this)) {
++                    if ((controlStickDirection == PLAYER_STICK_DIR_FORWARD) && HPCombat_TryLockRoll(play, this)) {
++                        // HarkinianPad extras: with "Roll While Locked On" stick forward + A rolls forward
++                        // too (the jump attack stays on A with the stick at rest).
++                        sHPLockRollStamp = play->gameplayFrames;
++                        Player_SetupRoll(this, play);
++                        this->stateFlags2 |= PLAYER_STATE2_DISABLE_ROTATION_Z_TARGET;
++                        this->linearVelocity = 6.0f;
++                    } else if ((Player_GetMeleeWeaponHeld(this) != 0) && Player_CanUpdateItems(this)) {
+                         func_8083BA90(play, this, PLAYER_MWA_JUMPSLASH_START, 5.0f, 5.0f);
+                     } else {
+                         Player_SetupRoll(this, play);
+@@ -9187,6 +9405,8 @@ s32 func_80842DF4(PlayState* play, Player* this) {
                          if (this->linearVelocity >= 0.0f) {
                              sp48 = func_80041F10(&play->colCtx, sp78, sp74);
  
@@ -14493,7 +14636,7 @@ index 6dc2e125..2177cc2a 100644
                              if (sp48 == 0xA) {
                                  CollisionCheck_SpawnShieldParticlesWood(play, &sp5C, &this->actor.projectedPos);
                              } else {
-@@ -9771,7 +9984,41 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9991,43 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -14515,28 +14658,30 @@ index 6dc2e125..2177cc2a 100644
 +        // measured in game frames (1/20 s), replaces the long vanilla window at the end of the roll.
 +        f32 rollSpeed = (this->skelAnime.playSpeed > 0.1f) ? this->skelAnime.playSpeed : 1.0f;
 +        f32 gameFrames = this->skelAnime.curFrame / rollSpeed;
-+        s32 window = CLAMP(CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Window"), 6), 3, 12);
-+        window = CLAMP(window + HPProg_RollIFrameBonus(), 2, 14); // child, boots and shield (progression)
++        // New key (default 10 frames, from the first frame of the roll): the old 6-frame window that started
++        // late felt unfair.
++        s32 window = CLAMP(CVarGetInteger(CVAR_ENHANCEMENT("HPRollIFrames.Frames"), 10), 4, 16);
++        window = CLAMP(window + HPProg_RollIFrameBonus(), 3, 18); // child, boots and shield (progression)
 +
-+        if (gameFrames < 2.0f) {
++        if (gameFrames < 1.0f) {
 +            sHPDodgeValid = true;
 +            sHPDodgeFlashShown = false;
 +        }
-+        if ((gameFrames >= 2.0f) && (gameFrames < 2.0f + window)) {
++        if ((gameFrames >= 0.0f) && (gameFrames < 1.0f + window)) {
 +            sHPDodgeStamp = play->gameplayFrames;
 +            // Truly invulnerable: a negative timer keeps the hurtbox (so the dodge is noticed) but blocks
 +            // every source of damage, even hits the dodge check above does not see.
 +            if ((this->invincibilityTimer <= 0) && (this->invincibilityTimer > -2)) {
 +                this->invincibilityTimer = -2;
 +            }
-+        } else if (gameFrames >= 2.0f + window) {
++        } else if (gameFrames >= 1.0f + window) {
 +            sHPDodgeStamp = play->gameplayFrames - 100;
 +        }
 +    } else if (LinkAnimation_OnFrame(&this->skelAnime, 8.0f)) {
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -9845,6 +10092,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9845,6 +10101,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
                  if ((speedTarget < 3.0f) || (this->controlStickDirections[this->controlStickDataIndex] != 0)) {
                      speedTarget = 3.0f;
                  }
@@ -14547,7 +14692,7 @@ index 6dc2e125..2177cc2a 100644
  
                  GameInteractor_Should(VB_PLAYER_ROLL_STEER, false, this, play, yawTarget);
                  func_8083DF68(this, speedTarget, this->actor.shape.rot.y);
-@@ -9952,7 +10203,8 @@ void func_80844DC8(Player* this, PlayState* play) {
+@@ -9952,7 +10212,8 @@ void func_80844DC8(Player* this, PlayState* play) {
  }
  
  void func_80844E3C(Player* this) {
@@ -14557,7 +14702,7 @@ index 6dc2e125..2177cc2a 100644
  }
  
  void Player_Action_80844E68(Player* this, PlayState* play) {
-@@ -12234,6 +12486,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -12234,6 +12495,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
                  input.cur.button &= ~(BTN_A | BTN_B | BTN_CUP);
                  input.press.button &= ~(BTN_A | BTN_B | BTN_CUP);
              }
@@ -14569,7 +14714,7 @@ index 6dc2e125..2177cc2a 100644
          }
  
          if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
-@@ -12319,6 +12576,7 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -12319,6 +12585,7 @@ void Player_Update(Actor* thisx, PlayState* play) {
          // Actor_PlaySfx_Flagged(&player->actor, NA_SE_EV_WIND_TRAP - SFX_FLAG);
      }
  
@@ -14577,7 +14722,7 @@ index 6dc2e125..2177cc2a 100644
      GameInteractor_ExecuteOnPlayerUpdate();
  }
  
-@@ -16610,3 +16868,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -16610,3 +16877,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)

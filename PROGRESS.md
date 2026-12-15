@@ -575,3 +575,28 @@ Modifiche in `z_en_horse.c`:
   ripetono), simbolo rosso sempre a tempo, contrattacchi una sola volta, collisori validi.
 - Strumenti: build Linux, compilazione iOS di tutti i 16 file toccati, cppcheck, clang-tidy (bugprone +
   analyzer): rimasti solo falsi allarmi già noti.
+
+## Meno "bullshit" nel combattimento, tasto Navi e menu Extra rifatto
+- **Tasto Navi**: il tasto stava nei bit alti dell'input e il gioco tagliava la pressione a 16 bit, quindi
+  non arrivava mai. Ora la pressione si legge dallo stato del tasto: funziona con qualsiasi tasto
+  assegnato (default Select/View/Share e N).
+- **Attacchi imparabili**: rari (opzione Spenti / Rari / Normali). Con "Rari" metà delle volte e almeno
+  12 s tra uno e l'altro (18 da bambino). Prima del colpo il nemico si ferma nella posa di carica con il
+  simbolo rosso (0,4 s, 0,25 s i boss, di più da bambino): c'è il tempo di vederlo e schivare.
+- **Capriola con l'aggancio**: anche in avanti (prima faceva l'attacco in salto; l'attacco in salto resta
+  con A e levetta ferma).
+- **Invincibilità della capriola**: 10 frame dal primo frame (prima 6 frame che partivano in ritardo),
+  regolabile 4-16; stivali di ferro -2 invece di -3.
+- **Danno attraverso la parata**: solo per armi da mischia, artigli e pugni (Stalfos, Lucertolo, Gerudo,
+  Nocca di Ferro, Moblin, Lupos, Stalchild, Link Oscuro, ReDead...). Mai più teschi di fuoco, Keese e cose
+  che vanno parate. Quantità regolabile.
+- **Stordimento leggero** tolto: congelava i nemici e li rendeva intoccabili, quindi era inutile.
+- **Ritmo dei nemici**: nuova "Aggressività dei nemici" (Calma / Equilibrata, default / Aggressiva =
+  quella di prima) per pause, attacchi ai fianchi, colpi rapidi e contrattacchi; nuova "Velocità di carica
+  dei nemici" (default 0,85x: più tempo per leggere il colpo, il fendente resta uguale).
+- Altre punizioni ammorbidite: guardia rotta 1,8 s senza scudo (prima 2,5), invincibilità dopo un colpo
+  del preset Souls 14 frame (prima 10, mai sotto 8: niente più colpi a catena in gruppo).
+- **Menu Extra** riorganizzato in pagine: Inizio (con una guida "dove trovare le cose"), Combattimento
+  (Attacco / Difesa), Schivata e aggancio, Nemici (IA, velocità, postura), Difficoltà (preset Souls,
+  progressione, rivincite), Movimento (Link / Epona), HUD, Effetti, Grafica (Immagine / Luce e dettagli),
+  Navi. Velocità di nemici e boss ora sempre visibili.
