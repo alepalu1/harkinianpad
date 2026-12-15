@@ -6752,10 +6752,10 @@ index 00000000..ca7aae45
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPRematch.cpp b/soh/soh/Enhancements/HarkinianPad/HPRematch.cpp
 new file mode 100644
-index 00000000..9eef233e
+index 00000000..a1dea670
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPRematch.cpp
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,262 @@
 +#include "HPRematch.h"
 +
 +#include <atomic>
@@ -6837,8 +6837,11 @@ index 00000000..9eef233e
 +}
 +
 +bool CanStart(PlayState* play) {
++    if (play == nullptr) {
++        return false;
++    }
 +    Player* player = GET_PLAYER(play);
-+    return play != nullptr && player != nullptr && play->transitionTrigger == TRANS_TRIGGER_OFF &&
++    return player != nullptr && play->transitionTrigger == TRANS_TRIGGER_OFF &&
 +           play->gameOverCtx.state == GAMEOVER_INACTIVE && play->csCtx.state == CS_STATE_IDLE &&
 +           play->pauseCtx.state == 0 && !Player_InBlockingCsMode(play, player) && gSaveContext.health > 0 &&
 +           !IsBossScene(play->sceneNum) && gSaveContext.fileNum != 0xFF && gSaveContext.fileNum != 0xFE;

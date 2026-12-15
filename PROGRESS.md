@@ -442,3 +442,14 @@ Modifiche in `z_en_horse.c`:
   - postura come in Sekiro: i nemici feriti la riempiono prima (fino a +30%) e la recuperano più piano (a vita
     bassa circa la metà); il recupero parte dopo 2,25 s;
   - testi del menu e italiano aggiornati.
+
+## Strumenti di lavoro e analisi automatica
+
+- Installati nel container di sviluppo: `ccache` (ricompilazioni più veloci), `cppcheck` e `clang-tidy` (ricerca
+  automatica di bug), `universal-ctags` (indice dei simboli: si trova una funzione senza leggere file interi).
+- Uno script unico fa la trafila con output minimo: build, controllo iOS dei soli file cambiati, lint, patch,
+  hash, controllo di sicurezza, commit e push.
+- Prima analisi di tutto il codice HarkinianPad:
+  - corretto `HPRematch.cpp` `CanStart`, che usava `play` prima di controllare che non fosse nullo;
+  - gli altri avvisi sono falsi allarmi (concatenazione di stringhe nelle macro CVar, `play` già controllato) o
+    arrotondamenti innocui.
