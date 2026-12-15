@@ -34,10 +34,10 @@ index 399e7f3d..7c728d2f 100644
 \ No newline at end of file
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..1522211d
+index 00000000..c03977b1
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,2509 @@
+@@ -0,0 +1,2804 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -84,11 +84,13 @@ index 00000000..1522211d
 +// Rallentatore: salta un aggiornamento su due congelando gli attori (freezeTimer = 1).
 +// ---------------------------------------------------------------------------------------------
 +int sSlowCalls = 0;       // quante chiamate dell'hook restano (1 chiamata = 2 frame di gioco)
++int sSlowTotal = 0;       // durata totale, per sfumare l'uscita dal rallentatore
 +bool sSlowIncludesPlayer = true;
 +
 +void StartSlowMo(int calls, bool includePlayer) {
 +    if (calls > sSlowCalls) {
 +        sSlowCalls = calls;
++        sSlowTotal = calls;
 +        sSlowIncludesPlayer = includePlayer;
 +    }
 +}
@@ -237,10 +239,12 @@ index 00000000..1522211d
 +            it = sPosture.erase(it);
 +            continue;
 +        }
-+        // Recupera lentamente se per 3 secondi non succede nulla.
-+        // Recupera se per 2 secondi non la riempi: servono parate ravvicinate.
-+        if (play->gameplayFrames > p.lastGain + 40 && p.value > 0.0f) {
-+            p.value = std::max(0.0f, p.value - 1.5f);
++        // Recupera se per oltre 2 secondi non la riempi: servono attacchi e parate ravvicinate.
++        // Come in Sekiro, un nemico ferito recupera la postura piu' piano (a vita bassa quasi la meta').
++        if (play->gameplayFrames > p.lastGain + 45 && p.value > 0.0f) {
++            const int maxH = std::max<int>({ 1, a->colChkInfo.health, static_cast<int>(GetActorMaximumHealth(a)) });
++            const float hp = std::clamp(static_cast<float>(a->colChkInfo.health) / maxH, 0.0f, 1.0f);
++            p.value = std::max(0.0f, p.value - 1.3f * (0.45f + 0.55f * hp));
 +        }
 +        ++it;
 +    }
@@ -710,6 +714,171 @@ index 00000000..1522211d
 +// ---------------------------------------------------------------------------------------------
 +// Hook per frame (giocatore)
 +// ---------------------------------------------------------------------------------------------
++// ---------------------------------------------------------------------------------------------
++// Riposta e colpo mortale (stile Dark Souls / Sekiro)
++// Quando un nemico e' esposto (postura rotta, o appena parato perfettamente) un segno rosso pulsa su
++// di lui. Premi B: Link scatta verso di lui e lo guarda, il colpo si ferma un istante all'impatto,
++// poi il tempo rallenta e torna normale piano, la camera stringe e un fendente luminoso taglia lo schermo.
++// ---------------------------------------------------------------------------------------------
++struct ExecState {
++    Actor* target = nullptr;
++    s16 id = -1;
++    u32 lungeStart = 0;
++    u32 lungeUntil = 0;
++} sExec;
++
++struct ExecFx {
++    double time = -10.0;  // tempo ImGui dell'impatto
++    Vec3f pos = {};
++    bool deathblow = false;
++    float angle = 0.0f;   // inclinazione del fendente a schermo
++    int zoomFrames = 0;   // frame di gioco rimasti allo zoom della camera
++    int zoomTotal = 0;
++    float zoomBase = 0.0f;
++    s16 zoomCam = -1;
++} sExecFx;
++
++bool ParryOn() {
++    return CVarGetInteger(HPC("HPParry.Enabled"), 0) != 0;
++}
++
++// Il nemico puo' subire una riposta o un colpo mortale adesso?
++bool ExecReady(PlayState* play, Actor* e) {
++    if (e == nullptr || e->update == nullptr || e->colChkInfo.health == 0 || HPFx_IsSpecialEnemy(e)) {
++        return false;
++    }
++    if (PostureOn() && PostureBroken(play, e)) {
++        return true;
++    }
++    return ParryOn() && e == sRiposteTarget && sRiposteUntil != 0 && play->gameplayFrames <= sRiposteUntil;
++}
++
++// Nemico esposto piu' adatto: quello agganciato, altrimenti il piu' vicino davanti a Link.
++Actor* ExecFindTarget(PlayState* play, Player* player) {
++    Actor* focus = player->focusActor;
++    if (focus != nullptr && ActorStillExists(play, focus) && ExecReady(play, focus) &&
++        focus->xyzDistToPlayerSq < 230.0f * 230.0f) {
++        return focus;
++    }
++    Actor* best = nullptr;
++    float bestD = 200.0f * 200.0f;
++    for (int cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS }) {
++        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
++            if (!ExecReady(play, a) || a->xyzDistToPlayerSq >= bestD) {
++                continue;
++            }
++            const s16 yaw = Math_Vec3f_Yaw(&player->actor.world.pos, &a->world.pos);
++            if (std::abs(static_cast<int>(static_cast<s16>(yaw - player->actor.shape.rot.y))) > 0x3800) { // ~80 gradi
++                continue;
++            }
++            best = a;
++            bestD = a->xyzDistToPlayerSq;
++        }
++    }
++    return best;
++}
++
++// Ogni frame: premendo B contro un nemico esposto Link scatta verso di lui (frenando alla fine) e lo
++// guarda, cosi' il colpo arriva sempre e sembra un'esecuzione, non un fendente qualunque.
++void ExecUpdate(PlayState* play, Player* player, Input* input) {
++    if (!(ParryOn() || PostureOn())) {
++        return;
++    }
++    const u32 now = play->gameplayFrames;
++    const bool busy = (player->stateFlags1 & (PLAYER_STATE1_ON_HORSE | PLAYER_STATE1_CLIMBING_LEDGE |
++                                              PLAYER_STATE1_HANGING_OFF_LEDGE | PLAYER_STATE1_IN_CUTSCENE |
++                                              PLAYER_STATE1_DEAD | PLAYER_STATE1_FIRST_PERSON |
++                                              PLAYER_STATE1_CARRYING_ACTOR | PLAYER_STATE1_IN_WATER)) != 0;
++    if (!busy && CHECK_BTN_ALL(input->press.button, BTN_B) && Player_GetMeleeWeaponHeld(player) != 0 &&
++        (player->actor.bgCheckFlags & 1)) {
++        Actor* t = ExecFindTarget(play, player);
++        if (t != nullptr) {
++            sExec.target = t;
++            sExec.id = t->id;
++            sExec.lungeStart = now;
++            sExec.lungeUntil = now + 7;
++        }
++    }
++    if (sExec.target == nullptr || now > sExec.lungeUntil) {
++        return;
++    }
++    Actor* t = sExec.target;
++    if (!ActorStillExists(play, t) || t->id != sExec.id || busy) {
++        sExec.target = nullptr;
++        return;
++    }
++    const s16 yaw = Math_Vec3f_Yaw(&player->actor.world.pos, &t->world.pos);
++    player->actor.shape.rot.y = player->actor.world.rot.y = player->yaw = yaw;
++    // Scatto con frenata: veloce all'inizio, morbido alla fine; si ferma alla portata della spada.
++    const float dx = t->world.pos.x - player->actor.world.pos.x;
++    const float dz = t->world.pos.z - player->actor.world.pos.z;
++    const float dist = std::sqrt(dx * dx + dz * dz);
++    const float reach = (LINK_IS_ADULT ? 58.0f : 44.0f) + std::clamp<float>(t->colChkInfo.cylRadius, 0.0f, 60.0f) * 0.6f;
++    const float k = 1.0f - static_cast<float>(now - sExec.lungeStart) / 7.0f; // 1 -> 0
++    const float step = std::min(dist - reach, 4.0f + 14.0f * k * k);
++    if (step > 0.5f && dist > 1.0f) {
++        player->actor.world.pos.x += dx / dist * step;
++        player->actor.world.pos.z += dz / dist * step;
++    }
++}
++
++// Zoom della camera durante l'esecuzione: stringe in fretta e poi si allarga piano. Gira su ogni frame
++// (anche quando Link e' fermo nel fermo-immagine), dopo l'aggiornamento della camera.
++void ExecCameraFrame() {
++    PlayState* play = gPlayState;
++    if (play == nullptr || sExecFx.zoomFrames <= 0 || sExecFx.zoomTotal <= 0) {
++        return;
++    }
++    Camera* cam = GET_ACTIVE_CAM(play);
++    if (cam == nullptr || play->activeCamera != sExecFx.zoomCam || play->csCtx.state != 0 ||
++        play->pauseCtx.state != 0) {
++        sExecFx.zoomFrames = 0;
++        return;
++    }
++    const float t = 1.0f - static_cast<float>(sExecFx.zoomFrames) / sExecFx.zoomTotal; // 0 -> 1
++    const float env = t < 0.2f ? (t / 0.2f) : 1.0f - (t - 0.2f) / 0.8f;                  // su veloce, giu' lento
++    // Stessa regolazione dell'impatto delle parate (0 = niente zoom).
++    const float depth = (sExecFx.deathblow ? 13.0f : 8.0f) * std::clamp(CVarGetFloat(HPC("HPParry.Impact"), 1.0f), 0.0f, 2.0f);
++    cam->fov = std::max(25.0f, sExecFx.zoomBase - depth * env * (2.0f - env));
++    sExecFx.zoomFrames--;
++}
++
++// L'impatto: fermo-immagine, rallentatore, zoom, fendente a schermo, suoni pesanti, scintille.
++void ExecImpact(PlayState* play, Player* player, Actor* e, const Vec3f& pos, bool deathblow) {
++    const bool boss = e->category == ACTORCAT_BOSS;
++    // Fermo-immagine: Link e il nemico restano fermi un istante sul colpo (il danno non si perde).
++    player->actor.freezeTimer = std::max<s16>(player->actor.freezeTimer, deathblow ? 5 : 4);
++    e->freezeTimer = std::max<s16>(e->freezeTimer, deathblow ? 7 : 5);
++    StartSlowMo(deathblow ? (boss ? 8 : 10) : 6, true);
++    // Link e' intoccabile per tutta l'esecuzione (come le riposte di Dark Souls).
++    if (player->invincibilityTimer > -(deathblow ? 30 : 20)) {
++        player->invincibilityTimer = -(deathblow ? 30 : 20);
++    }
++    Camera* cam = GET_ACTIVE_CAM(play);
++    if (cam != nullptr && play->csCtx.state == 0) {
++        sExecFx.zoomBase = sExecFx.zoomFrames > 0 ? sExecFx.zoomBase : cam->fov;
++        sExecFx.zoomTotal = sExecFx.zoomFrames = deathblow ? 34 : 24;
++        sExecFx.zoomCam = play->activeCamera;
++    }
++    sExecFx.time = ImGui::GetTime();
++    sExecFx.pos = pos;
++    sExecFx.deathblow = deathblow;
++    sExecFx.angle = (Rand_ZeroOne() < 0.5f ? -1.0f : 1.0f) * (0.35f + 0.25f * Rand_ZeroOne());
++    Vec3f burst = pos;
++    HPFx_ExecutionBurst(play, &burst, deathblow ? 1 : 0);
++    HPFx_ImpactShake(play, deathblow ? 5 : 3, deathblow ? 14 : 9);
++    static f32 sLow = 0.78f, sMid = 0.9f, sHigh = 1.15f;
++    Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE_HARD, &e->projectedPos, 4, &sMid, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultReverb);
++    Audio_PlaySfxGeneral(NA_SE_IT_HAMMER_HIT, &e->projectedPos, 4, &sLow, &gSfxDefaultFreqAndVolScale,
++                         &gSfxDefaultReverb);
++    if (deathblow) {
++        Audio_PlaySfxGeneral(NA_SE_IT_SHIELD_REFLECT_SW, &gSfxDefaultPos, 4, &sHigh, &gSfxDefaultFreqAndVolScale,
++                             &gSfxDefaultReverb);
++    }
++    sExec.target = nullptr;
++}
++
 +void OnPlayerUpdateCombat() {
 +    PlayState* play = gPlayState;
 +    if (play == nullptr) {
@@ -785,11 +954,20 @@ index 00000000..1522211d
 +
 +    StaminaUpdate(play, player);
 +    StunUpdate(play, player);
++    ExecUpdate(play, player, input);
 +
 +    // Rallentatore: ogni chiamata congela gli attori per un aggiornamento (meta' velocita').
 +    if (sSlowCalls > 0 && play->pauseCtx.state == 0) {
 +        sSlowCalls--;
++        // Uscita morbida: nell'ultimo terzo il tempo rallenta solo una chiamata su due (3/4 di velocita'),
++        // cosi' non si passa di colpo dal rallentatore alla velocita' piena.
++        static int sSlowTick = 0;
++        sSlowTick++;
++        const bool tail = sSlowTotal > 2 && sSlowCalls < sSlowTotal / 3;
 +        ForEachActor(play, [&](Actor* a) {
++            if (tail && (sSlowTick & 1)) {
++                return;
++            }
 +            if (a == &player->actor && !sSlowIncludesPlayer) {
 +                return;
 +            }
@@ -807,6 +985,8 @@ index 00000000..1522211d
 +                     CVarGetInteger(HPC("HPStamina.Enabled"), 0) || CVarGetInteger(HPC("HPEnemyBars.Enabled"), 0);
 +    COND_HOOK(OnPlayerUpdate, any, OnPlayerUpdateCombat);
 +    COND_HOOK(OnActorInit, CVarGetInteger(HPC("HPSouls.Enabled"), 0), OnActorInitSouls);
++    COND_HOOK(OnGameFrameUpdate, CVarGetInteger(HPC("HPParry.Enabled"), 0) || CVarGetInteger(HPC("HPPosture.Enabled"), 0),
++              ExecCameraFrame);
 +    COND_VB_SHOULD(VB_PLAYER_MODIFY_SWIM_SPEED, CVarGetInteger(HPC("HPSwimSprint.Enabled"), 0), {
 +        Player* player = va_arg(args, Player*);
 +        f32* value = va_arg(args, f32*);
@@ -1963,6 +2143,98 @@ index 00000000..1522211d
 +    dl->AddText(font, fs, tp, IM_COL32(255, 236, 170, static_cast<int>(255 * a)), txt);
 +}
 +
++// Segno del colpo mortale: un punto rosso che pulsa al centro del nemico esposto (postura rotta o
++// appena parato). Entra con un piccolo scatto e ha un alone che respira.
++void DrawExecMarks(ImDrawList* dl, ImGuiViewport* vp, float scale, PlayState* play) {
++    if (!(ParryOn() || PostureOn())) {
++        return;
++    }
++    static std::unordered_map<Actor*, double> sSince;
++    const double now = ImGui::GetTime();
++    for (int cat : { ACTORCAT_ENEMY, ACTORCAT_BOSS }) {
++        for (Actor* a = play->actorCtx.actorLists[cat].head; a != nullptr; a = a->next) {
++            if (!ExecReady(play, a) || a->xyzDistToPlayerSq > 700.0f * 700.0f) {
++                sSince.erase(a);
++                continue;
++            }
++            auto it = sSince.find(a);
++            if (it == sSince.end()) {
++                it = sSince.emplace(a, now).first;
++            }
++            ImVec2 c;
++            if (!WorldToScreen(play, a->focus.pos, vp, &c)) {
++                continue;
++            }
++            const float t = static_cast<float>(now - it->second);
++            const float pop = t < 0.18f ? 1.0f + 0.9f * (1.0f - t / 0.18f) : 1.0f;
++            const float breathe = 0.8f + 0.2f * std::sin(t * 9.0f);
++            const float r = 7.0f * scale * pop;
++            const bool deathblow = PostureOn() && PostureBroken(play, a);
++            const int g = deathblow ? 20 : 120; // colpo mortale rosso, riposta rosso-arancio
++            dl->AddCircleFilled(c, r * 3.2f * breathe, IM_COL32(255, g, 10, static_cast<int>(45 * breathe)), 32);
++            dl->AddCircleFilled(c, r * 2.0f, IM_COL32(255, g + 20, 20, static_cast<int>(110 * breathe)), 32);
++            dl->AddCircleFilled(c, r, IM_COL32(200, 0, 0, 240), 24);
++            dl->AddCircleFilled(c, r * 0.55f, IM_COL32(255, 200, 170, 255), 16);
++            dl->AddCircle(c, r * (1.6f + 0.5f * (1.0f - breathe)), IM_COL32(255, 230, 200, static_cast<int>(150 * breathe)),
++                          32, std::max(1.0f, 1.2f * scale));
++        }
++    }
++    if (sSince.size() > 64) {
++        sSince.clear();
++    }
++}
++
++// Effetti a schermo dell'esecuzione: lampo bianco brevissimo, bordi che si scuriscono (tensione),
++// un fendente luminoso che taglia il nemico e, per il colpo mortale, un anello rosso che esplode.
++void DrawExecutionFx(ImDrawList* dl, ImGuiViewport* vp, float scale, PlayState* play) {
++    const float t = static_cast<float>(ImGui::GetTime() - sExecFx.time);
++    const float dur = sExecFx.deathblow ? 1.1f : 0.8f;
++    if (t < 0.0f || t > dur) {
++        return;
++    }
++    const ImVec2 p0 = vp->Pos, p1(vp->Pos.x + vp->Size.x, vp->Pos.y + vp->Size.y);
++    // Lampo: 0,1 s.
++    if (t < 0.1f) {
++        const int a = static_cast<int>((sExecFx.deathblow ? 120 : 80) * (1.0f - t / 0.1f));
++        dl->AddRectFilled(p0, p1, IM_COL32(255, 250, 240, a));
++    }
++    // Vignetta: entra in fretta, esce piano.
++    const float v = t < 0.08f ? t / 0.08f : std::max(0.0f, 1.0f - (t - 0.08f) / (dur - 0.08f));
++    const int va = static_cast<int>((sExecFx.deathblow ? 170 : 120) * v);
++    const float band = vp->Size.y * 0.22f;
++    const ImU32 dark = IM_COL32(sExecFx.deathblow ? 30 : 0, 0, 0, va), clear = IM_COL32(0, 0, 0, 0);
++    dl->AddRectFilledMultiColor(p0, ImVec2(p1.x, p0.y + band), dark, dark, clear, clear);
++    dl->AddRectFilledMultiColor(ImVec2(p0.x, p1.y - band), p1, clear, clear, dark, dark);
++    dl->AddRectFilledMultiColor(p0, ImVec2(p0.x + band, p1.y), dark, clear, clear, dark);
++    dl->AddRectFilledMultiColor(ImVec2(p1.x - band, p0.y), p1, clear, dark, dark, clear);
++
++    ImVec2 c(vp->Pos.x + vp->Size.x * 0.5f, vp->Pos.y + vp->Size.y * 0.5f);
++    WorldToScreen(play, sExecFx.pos, vp, &c);
++    // Fendente: si apre in 0,06 s, poi si assottiglia e svanisce.
++    if (t < 0.45f) {
++        const float open = std::min(1.0f, t / 0.06f);
++        const float fade = t < 0.12f ? 1.0f : std::max(0.0f, 1.0f - (t - 0.12f) / 0.33f);
++        const float len = (sExecFx.deathblow ? 340.0f : 240.0f) * scale * (0.35f + 0.65f * open);
++        const float ang = sExecFx.angle;
++        const ImVec2 dir(std::cos(ang), std::sin(ang));
++        const ImVec2 a(c.x - dir.x * len, c.y - dir.y * len), b(c.x + dir.x * len, c.y + dir.y * len);
++        const float w = (sExecFx.deathblow ? 9.0f : 6.0f) * scale * (0.4f + 0.6f * fade);
++        const int r = 255, g = sExecFx.deathblow ? 40 : 170, bl = sExecFx.deathblow ? 30 : 60;
++        dl->AddLine(a, b, IM_COL32(r, g, bl, static_cast<int>(90 * fade)), w * 3.0f);
++        dl->AddLine(a, b, IM_COL32(r, g + 60, bl + 60, static_cast<int>(170 * fade)), w * 1.6f);
++        dl->AddLine(a, b, IM_COL32(255, 255, 255, static_cast<int>(255 * fade)), std::max(1.0f, w * 0.45f));
++    }
++    // Anello che esplode dal punto del colpo.
++    if (t < 0.5f) {
++        const float k = t / 0.5f;
++        const float ease = 1.0f - (1.0f - k) * (1.0f - k);
++        const float rr = (18.0f + (sExecFx.deathblow ? 150.0f : 90.0f) * ease) * scale;
++        const ImU32 col = sExecFx.deathblow ? IM_COL32(255, 40, 20, static_cast<int>(220 * (1.0f - k)))
++                                            : IM_COL32(255, 220, 140, static_cast<int>(200 * (1.0f - k)));
++        dl->AddCircle(c, rr, col, 64, std::max(1.0f, (5.0f - 4.0f * k) * scale));
++    }
++}
++
 +void DrawModernHud(ImDrawList* dl, ImGuiViewport* vp, float scale) {
 +    PlayState* play = gPlayState;
 +    if (play == nullptr || gSaveContext.gameMode != GAMEMODE_NORMAL || gSaveContext.healthCapacity <= 0) {
@@ -2129,6 +2401,8 @@ index 00000000..1522211d
 +            DrawModernHud(dl, vp, sc);
 +            if (play->pauseCtx.state == 0) {
 +                DrawParryFx(dl, vp, sc, play);
++                DrawExecMarks(dl, vp, sc, play);
++                DrawExecutionFx(dl, vp, sc, play);
 +                HPNaviGuide_Draw(dl, vp, sc, HudFont());
 +                HPProg_Draw(dl, vp, sc, HudFont());
 +            }
@@ -2303,9 +2577,9 @@ index 00000000..1522211d
 +        AddPosture(play, attacker, (boss ? 20.0f : 34.0f) * strength); // ~5 parate boss, ~3 nemici
 +    }
 +
-+    // Riposta: 1,5 secondi, solo contro chi hai parato e solo se ti sta davanti.
-+    sRiposteUntil = play->gameplayFrames + 30;
-+    sRiposteTarget = hostile ? attacker : nullptr;
++    // Riposta: 1,8 secondi, solo contro chi hai parato (un segno rosso pulsa su di lui).
++    sRiposteUntil = play->gameplayFrames + 36;
++    sRiposteTarget = (hostile && !HPFx_IsSpecialEnemy(attacker)) ? attacker : nullptr;
 +    return 1;
 +}
 +
@@ -2327,43 +2601,64 @@ index 00000000..1522211d
 +    sLastHitActor = e;
 +    sLastHitFrame = play->gameplayFrames;
 +    const bool boss = e->category == ACTORCAT_BOSS;
-+    Vec3f p = e->world.pos;
-+    p.y += 30.0f;
++    Player* pl = GET_PLAYER(play);
++    Vec3f p = e->focus.pos;
++    // Vita piena del nemico: per i boss quella vista dalla barra del boss, per gli altri quella salvata
++    // all'inizio (gia' moltiplicata dalla modalita' Souls).
++    const int maxH = std::max<int>({ 1, e->colChkInfo.health,
++                                     boss ? (sBoss.actor == e ? sBoss.maxHealth : 0)
++                                          : static_cast<int>(GetActorMaximumHealth(e)) });
++    auto cut = [&](int bonus) {
++        bonus = std::max(bonus, 1);
++        e->colChkInfo.health = static_cast<u8>(e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1);
++    };
 +
-+    // Colpo mortale: il nemico ha la postura rotta.
++    // Colpo mortale: il nemico ha la postura rotta. Un nemico normale muore sul colpo (gli resta 1 di vita
++    // e il fendente lo finisce con la sua animazione di morte); un boss perde una bella fetta di vita.
 +    if (PostureOn() && PostureBroken(play, e)) {
-+        const u8 bonus = static_cast<u8>(CVarGetInteger(HPC("HPPosture.Deathblow"), 15));
-+        e->colChkInfo.health = e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1;
-+        sPosture[e].brokenUntil = 0;
-+        sRiposteUntil = 0;
-+        HP_SpawnHitSparkles(play, &p);
-+        HP_SpawnHitSparkles(play, &p);
-+        HPFx_ImpactShake(play, 4, 12);
-+        StartSlowMo(6, true);
-+        return;
-+    }
-+    // Colpo normale: un po' di postura.
-+    if (PostureOn()) {
-+        AddPosture(play, e, boss ? 3.0f : 6.0f);
-+    }
-+    // Riposta dopo parata perfetta.
-+    bool facing = false;
-+    if (e == sRiposteTarget) {
-+        Player* pl = GET_PLAYER(play);
-+        const s16 diff = static_cast<s16>(Math_Vec3f_Yaw(&pl->actor.world.pos, &e->world.pos) - pl->actor.shape.rot.y);
-+        facing = std::abs(static_cast<int>(diff)) < 0x2800 && e->xyzDistToPlayerSq < 200.0f * 200.0f; // ~55 gradi
-+    }
-+    if (sRiposteUntil != 0 && play->gameplayFrames <= sRiposteUntil && facing &&
-+        CVarGetInteger(HPC("HPParry.Enabled"), 0)) {
-+        const u8 bonus = boss ? 3 : 6;
-+        e->colChkInfo.health = e->colChkInfo.health > bonus ? e->colChkInfo.health - bonus : 1;
++        if (boss) {
++            const int pct = std::clamp(CVarGetInteger(HPC("HPPosture.Deathblow"), 20), 5, 60);
++            cut(static_cast<int>(std::lround(maxH * pct / 100.0f)));
++        } else {
++            e->colChkInfo.health = 1;
++        }
++        Posture* ps = PostureFor(e);
++        ps->brokenUntil = 0;
++        ps->value = boss ? 35.0f : 0.0f; // il boss si rialza un po' scosso
++        sStun.erase(e); // fine dello stordimento: ora conta solo il fermo-immagine del colpo
 +        sRiposteUntil = 0;
 +        sRiposteTarget = nullptr;
-+        HP_SpawnHitSparkles(play, &p);
-+        HP_SpawnHitSparkles(play, &p);
-+        HPFx_ImpactShake(play, 3, 8);
-+        Audio_PlaySfxGeneral(NA_SE_IT_SWORD_STRIKE, &e->projectedPos, 4, &gSfxDefaultFreqAndVolScale,
-+                             &gSfxDefaultFreqAndVolScale, &gSfxDefaultReverb);
++        if (pl != nullptr) {
++            ExecImpact(play, pl, e, p, true);
++        }
++        if (StaminaOn()) {
++            sStamina = std::min(HPProg_StaminaMax(), sStamina + HPProg_StaminaMax() * 0.4f);
++        }
++        return;
++    }
++    // Riposta dopo parata perfetta: danno extra proporzionato alla vita del nemico, tanta postura e un po'
++    // di stamina restituita (premia chi para invece di scappare).
++    const bool riposte = ParryOn() && e == sRiposteTarget && sRiposteUntil != 0 && play->gameplayFrames <= sRiposteUntil &&
++                         e->xyzDistToPlayerSq < 230.0f * 230.0f;
++    if (riposte) {
++        cut(static_cast<int>(std::lround(maxH * (boss ? 0.08f : 0.35f))));
++        sRiposteUntil = 0;
++        sRiposteTarget = nullptr;
++        if (pl != nullptr) {
++            ExecImpact(play, pl, e, p, false);
++        }
++        if (StaminaOn()) {
++            sStamina = std::min(HPProg_StaminaMax(), sStamina + HPProg_StaminaMax() * 0.25f);
++        }
++        if (PostureOn()) {
++            AddPosture(play, e, boss ? 18.0f : 30.0f);
++        }
++        return;
++    }
++    // Colpo normale: un po' di postura (di piu' se il nemico e' gia' ferito, come in Sekiro).
++    if (PostureOn()) {
++        const float hp = std::clamp(static_cast<float>(e->colChkInfo.health) / maxH, 0.0f, 1.0f);
++        AddPosture(play, e, (boss ? 3.0f : 6.0f) * (1.3f - 0.3f * hp));
 +    }
 +}
 +
@@ -3187,10 +3482,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..34c3e7fc
+index 00000000..f065d38d
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,1506 @@
+@@ -0,0 +1,1554 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -4253,6 +4548,54 @@ index 00000000..34c3e7fc
 +    }
 +}
 +
++// Riposta (deathblow = 0) e colpo mortale (deathblow = 1): lampo grande, due anelli, una raffica di
++// scintille veloci e una scia di scintille lungo il taglio. Oro per la riposta, rosso per il colpo mortale.
++// Sempre visibile (anche con le particelle extra spente): e' il momento clou del combattimento.
++void HPFx_ExecutionBurst(PlayState* play, Vec3f* pos, s32 deathblow) {
++    const Color_RGBA8 core = deathblow ? (Color_RGBA8){ 255, 236, 220, 255 } : (Color_RGBA8){ 255, 246, 210, 255 };
++    const Color_RGBA8 edge = deathblow ? (Color_RGBA8){ 230, 20, 10, 0 } : (Color_RGBA8){ 255, 150, 30, 0 };
++    const Color_RGBA8 glow = deathblow ? (Color_RGBA8){ 255, 80, 60, 230 } : (Color_RGBA8){ 255, 220, 140, 220 };
++    HPFxParticle* p;
++    f32 slashYaw;
++    s32 i;
++    s32 n;
++
++    if ((play == NULL) || (pos == NULL)) {
++        return;
++    }
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, deathblow ? 9 : 7, 30.0f, deathblow ? 120.0f : 85.0f, glow, edge);
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 4, 18.0f, 40.0f, (Color_RGBA8){ 255, 255, 255, 255 }, edge);
++    p = HPFx_Spawn(pos, HPFX_TEX_RING, deathblow ? 12 : 9, 12.0f, deathblow ? 110.0f : 70.0f, glow, edge);
++    p->flags |= HPFX_FLAG_FLAT;
++    p = HPFx_Spawn(pos, HPFX_TEX_RING, deathblow ? 10 : 7, 8.0f, deathblow ? 80.0f : 50.0f, core, edge);
++
++    // Raffica di scintille in tutte le direzioni.
++    n = deathblow ? 26 : 16;
++    for (i = 0; i < n; i++) {
++        p = HPFx_Spawn(pos, HPFX_TEX_SPARK, 9 + (s16)(Rand_ZeroOne() * 9.0f), 5.0f, 2.0f, core, edge);
++        HPFx_RandomDir(&p->vel, 9.0f, deathblow ? 22.0f : 16.0f, 0.15f);
++        p->gravity = 0.7f;
++        p->drag = 0.86f;
++        p->flags |= HPFX_FLAG_STRETCH;
++    }
++    // Scia del taglio: scintille allineate su una diagonale che si allargano ai lati.
++    slashYaw = Rand_ZeroOne() * 2.0f * M_PI;
++    n = deathblow ? 14 : 9;
++    for (i = 0; i < n; i++) {
++        f32 t = ((f32)i / (n - 1)) * 2.0f - 1.0f; // -1 .. 1
++        Vec3f q = *pos;
++        q.x += cosf(slashYaw) * t * 45.0f;
++        q.z += sinf(slashYaw) * t * 45.0f;
++        q.y += t * 28.0f;
++        p = HPFx_Spawn(&q, HPFX_TEX_SPARK, 6 + (s16)(Rand_ZeroOne() * 4.0f), 4.0f, 1.0f, core, edge);
++        p->vel.x = cosf(slashYaw) * t * 6.0f + Rand_CenteredFloat(2.0f);
++        p->vel.z = sinf(slashYaw) * t * 6.0f + Rand_CenteredFloat(2.0f);
++        p->vel.y = t * 4.0f + Rand_CenteredFloat(2.0f);
++        p->drag = 0.80f;
++        p->flags |= HPFX_FLAG_STRETCH;
++    }
++}
++
 +void HPFx_ImpactShake(PlayState* play, s32 y, s32 countdown) {
 +    HPFx_Shake(play, y, countdown, HPFx_ShakeStrength());
 +}
@@ -4699,10 +5042,10 @@ index 00000000..34c3e7fc
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.h b/soh/soh/Enhancements/HarkinianPad/HPFx.h
 new file mode 100644
-index 00000000..47f69fec
+index 00000000..d0c18e1b
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,74 @@
 +#ifndef HARKINIANPAD_HPFX_H
 +#define HARKINIANPAD_HPFX_H
 +
@@ -4749,6 +5092,8 @@ index 00000000..47f69fec
 +s32 HPFx_KeepFrozenDamage(void);
 +s32 HPFx_IsChargedSpinActive(void);
 +void HPFx_ImpactShake(PlayState* play, s32 y, s32 countdown);
++// Big burst for a riposte (deathblow = 0) or a deathblow (deathblow = 1). Always shown.
++void HPFx_ExecutionBurst(PlayState* play, Vec3f* pos, s32 deathblow);
 +// Screen shake and short zoom punch for a block (perfect = 1 for a perfect parry).
 +void HPFx_ParryImpact(PlayState* play, s32 perfect);
 +
@@ -6708,7 +7053,7 @@ index 00000000..cd83478c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..51eedd86
+index 00000000..827248f3
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 @@ -0,0 +1,270 @@
@@ -6758,7 +7103,7 @@ index 00000000..51eedd86
 +        { "Charged Attack Effects", { "Effetti dell'attacco caricato", "Attacco rotante con più impatto:\n- bagliore che cresce mentre carichi, scoppio a carica completa\n- onda d'urto e scintille al rilascio\n- grande scia luminosa della spada\n- piccolo fermo, scossa della camera e lampo quando colpisce" } },
 +        { "Heavy Hits", { "Colpi pesanti", "I colpi forti si sentono più pesanti: spada di Biggoron, martello, attacchi dall'alto\ne attacchi rotanti hanno un piccolo fermo, scossa della camera, lampo e onda d'urto.\nI normali fendenti di spada non cambiano." } },
 +        { "Impact Camera Shake: %.2fx", { "Scossa della camera all'impatto: %.2fx", "0 spegne la scossa della camera." } },
-+        { "Perfect Parry (Sekiro-style)", { "Parata perfetta (stile Sekiro)", "Alza lo scudo un attimo prima del colpo per parare alla perfezione:\nscintille, suono, l'attaccante resta stordito e hai una breve finestra\nper contrattaccare con la spada con danno extra." } },
++        { "Perfect Parry (Sekiro-style)", { "Parata perfetta (stile Sekiro)", "Alza lo scudo un attimo prima del colpo per parare alla perfezione:\nscintille, suono, l'attaccante resta stordito e su di lui pulsa un segno rosso.\nPremi B entro circa 2 secondi per la Riposta: Link scatta verso di lui, il colpo\nsi ferma all'impatto, il tempo rallenta e la camera stringe.\nTanto danno extra, postura in più e un po' di stamina restituita." } },
 +        { "Perfect Parry Window", { "Finestra della parata perfetta", "Quanto deve essere preciso il tempismo dello scudo." } },
 +        { "Generous (6 frames)", { "Permissiva (6 frame)", nullptr } },
 +        { "Normal (4 frames)", { "Normale (4 frame)", nullptr } },
@@ -6778,10 +7123,10 @@ index 00000000..51eedd86
 +        { "Tougher Enemies: %.2fx", { "Nemici più resistenti: %.2fx", "Moltiplicatore della vita dei nemici (vale per i nemici che compaiono dopo il cambio)." } },
 +        { "Shorter Invincibility After Hit", { "Meno invincibilità dopo un colpo", "Dopo un colpo subito sei invincibile per meno tempo." } },
 +        { "Invincibility After Hit: %d frames", { "Invincibilità dopo un colpo: %d frame", "1 frame = 1/20 di secondo. Il gioco originale ne dà 20." } },
-+        { "Posture System (Sekiro-style)", { "Sistema di postura (stile Sekiro)", "Nemici e boss hanno una barra di postura. Parate perfette e colpi di spada\nla riempiono. Quando è piena il nemico resta stordito e il tuo colpo successivo\nè un Colpo mortale con grosso danno extra. Funziona meglio con la Parata perfetta.\nBarra della postura stile Sekiro in basso allo schermo: mostra la postura\ndel nemico agganciato (o del boss)." } },
++        { "Posture System (Sekiro-style)", { "Sistema di postura (stile Sekiro)", "Nemici e boss hanno una barra di postura. Parate perfette e colpi di spada\nla riempiono (i nemici feriti la riempiono prima e la recuperano più piano).\nQuando è piena il nemico resta stordito, appare un segno rosso e premendo B fai\nun Colpo mortale: i nemici normali muoiono subito, i boss perdono tanta vita.\nFunziona meglio con la Parata perfetta.\nBarra della postura stile Sekiro in basso allo schermo: mostra la postura\ndel nemico agganciato (o del boss)." } },
 +        { "Posture Gain From Parry: %.2fx", { "Postura per parata: %.2fx", "Più alto = servono meno parate per rompere la postura." } },
 +        { "Stun Time: %d seconds", { "Durata stordimento: %d secondi", nullptr } },
-+        { "Deathblow Damage: %d", { "Danno colpo mortale: %d", "Danno extra del primo colpo mentre il nemico è stordito." } },
++        { "Boss Deathblow Damage: %d%%", { "Danno colpo mortale ai boss: %d%%", "Quanta vita toglie un colpo mortale a un boss.\nI nemici normali muoiono sempre con un colpo mortale." } },
 +        { "Better Aiming Reticle", { "Mirino migliorato", "Mirino chiaro per arco, fionda, boomerang e rampino:\nanello con tacche e pallino al centro, diventa rosso sui nemici.\nSostituisce il piccolo pallino e compare anche con arco e fionda." } },
 +        { "Original", { "Originale", nullptr } },
 +        { "Modern", { "Moderno", nullptr } },
@@ -6798,7 +7143,7 @@ index 00000000..51eedd86
 +        { "Rematches won: ", { "Rivincite vinte: ", nullptr } },
 +        { "Rematch: ", { "Rivincita: ", nullptr } },
 +        { "Solid A/B/C Buttons", { "Bottoni A/B/C pieni", "I bottoni A, B e C originali sono semitrasparenti. Con questa opzione sono pieni,\nquindi la scena dietro non si vede più. Spariscono comunque insieme all'HUD." } },
-+        { "Parry Impact: %.2fx", { "Impatto delle parate: %.2fx", "Scossa dello schermo quando pari. La parata perfetta ha anche un breve\n\"pugno\" di zoom e un attimo di rallentatore per i nemici. 0 la spegne." } },
++        { "Parry Impact: %.2fx", { "Impatto delle parate: %.2fx", "Scossa dello schermo quando pari. La parata perfetta ha anche un breve\n\"pugno\" di zoom e un attimo di rallentatore per i nemici.\nRegola anche quanto stringe la camera su Riposte e Colpi mortali. 0 la spegne." } },
 +        { "Screen: ", { "Schermo: ", nullptr } },
 +        { "Game image: ", { "Immagine del gioco: ", nullptr } },
 +        { " (half resolution: blurry)", { " (metà risoluzione: sfocata)", nullptr } },
@@ -7312,10 +7657,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..62341d9f
+index 00000000..c6e6fe05
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,732 @@
+@@ -0,0 +1,738 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -7561,8 +7906,10 @@ index 00000000..62341d9f
 +    AddWidget(path, "Perfect Parry (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPParry.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Raise the shield just before a hit lands to parry perfectly:\n"
-+                                           "sparks, sound, the attacker is stunned and you get a short window\n"
-+                                           "to counter with the sword for bonus damage."));
++                                           "sparks, sound, the attacker is stunned and a red mark pulses on him.\n"
++                                           "Press B within ~2 seconds for a Riposte: Link dashes at him, the blow\n"
++                                           "freezes on impact, time slows down and the camera closes in.\n"
++                                           "Big bonus damage, extra posture and some stamina back."));
 +    AddWidget(path, "Perfect Parry Window", WIDGET_CVAR_COMBOBOX)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPParry.Enabled"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPParry.Window"))
@@ -7574,7 +7921,8 @@ index 00000000..62341d9f
 +        .CVar(CVAR_ENHANCEMENT("HPParry.Impact"))
 +        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
 +            "Screen shake when you block. A perfect parry also gets a short\n"
-+            "zoom punch and a split second of slow motion for the enemies. 0 turns it off."));
++            "zoom punch and a split second of slow motion for the enemies.\n"
++            "Also sets how much the camera closes in on Ripostes and Deathblows. 0 turns it off."));
 +    AddWidget(path, "HarkinianPad Progression", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPProg.Enabled"))
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
@@ -7765,8 +8113,10 @@ index 00000000..62341d9f
 +    AddWidget(path, "Posture System (Sekiro-style)", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPPosture.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Enemies and bosses have a posture bar. Perfect parries and sword hits\n"
-+                                           "fill it. When it is full the enemy is stunned and your next hit is a\n"
-+                                           "Deathblow with big bonus damage. Works best with Perfect Parry.\n"
++                                           "fill it (wounded enemies fill faster and recover slower). When it is full\n"
++                                           "the enemy is stunned, a red mark appears and pressing B performs a\n"
++                                           "Deathblow: normal enemies die on the spot, bosses lose a big chunk of\n"
++                                           "health. Works best with Perfect Parry.\n"
 +                                           "Sekiro-style posture bar at the bottom of the screen: it shows the\n"
 +                                           "posture of the locked-on enemy (or of the boss)."));
 +    AddWidget(path, "Posture Gain From Parry: %.2fx", WIDGET_CVAR_SLIDER_FLOAT)
@@ -7778,11 +8128,12 @@ index 00000000..62341d9f
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPPosture.StunSeconds"))
 +        .Options(IntSliderOptions().Min(1).Max(8).DefaultValue(3).Format("%d"));
-+    AddWidget(path, "Deathblow Damage: %d", WIDGET_CVAR_SLIDER_INT)
++    AddWidget(path, "Boss Deathblow Damage: %d%%", WIDGET_CVAR_SLIDER_INT)
 +        .PreFunc([](WidgetInfo& info) { info.isHidden = CVarGetInteger(CVAR_ENHANCEMENT("HPPosture.Enabled"), 0) == 0; })
 +        .CVar(CVAR_ENHANCEMENT("HPPosture.Deathblow"))
-+        .Options(IntSliderOptions().Min(5).Max(60).DefaultValue(15).Format("%d").Tooltip(
-+            "Extra damage of the first hit while the enemy is stunned."));
++        .Options(IntSliderOptions().Min(5).Max(60).DefaultValue(20).Format("%d%%").Tooltip(
++            "How much of a boss's health a Deathblow takes away.\n"
++            "Normal enemies always die from a Deathblow."));
 +    path = { "Extra", "Navi", SECTION_COLUMN_1 };
 +    AddWidget(path, "Section: Navi", WIDGET_SEPARATOR_TEXT);
 +    AddWidget(path, "Navi Info on Request", WIDGET_CVAR_CHECKBOX)

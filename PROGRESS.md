@@ -413,3 +413,32 @@ Modifiche in `z_en_horse.c`:
   - l'hit-stop non congela più i nemici su colpi parati o sui nemici speciali.
 - Controllo con `-Wall -Wextra` e avvisi extra (non inizializzati, formati, limiti di array) su tutti i file
   HarkinianPad e sui file del gioco modificati: nessun problema serio, solo avvisi innocui.
+
+## Rework della riposta e rifinitura del combattimento
+
+- **Segno del colpo mortale:** un punto rosso pulsante appare al centro del nemico esposto, cioè con la postura
+  rotta o appena parato perfettamente (`DrawExecMarks`).
+- **Scatto (lunge):** premendo B contro un nemico esposto Link si gira verso di lui e scatta per 7 frame, veloce
+  all'inizio e con una frenata, fermandosi alla portata della spada (`ExecUpdate`). Così il colpo arriva sempre.
+- **Impatto cinematico** (`ExecImpact`):
+  - fermo-immagine di Link e del nemico (il danno non si perde);
+  - rallentatore che sfuma;
+  - zoom della camera che stringe in fretta e si allarga piano, su ogni frame via `OnGameFrameUpdate`, regolato da
+    "Impatto delle parate";
+  - Link intoccabile per tutta l'esecuzione;
+  - suoni pesanti abbassati di tono;
+  - esplosione di particelle sempre visibile (`HPFx_ExecutionBurst`): oro per la riposta, rosso per il colpo
+    mortale, con una scia lungo il taglio.
+- **A schermo** (`DrawExecutionFx`): lampo di 0,1 s, bordi che si scuriscono, fendente luminoso inclinato che
+  attraversa il nemico, anello che esplode.
+- **Danni:**
+  - colpo mortale: i nemici normali muoiono sul colpo con la loro animazione; i boss perdono il 20% della vita
+    massima (regolabile 5–60%). Restituisce il 40% della stamina;
+  - riposta: danno pari al 35% della vita (8% per i boss), +30 di postura (+18 per i boss), 25% di stamina
+    restituita. La finestra sale a 1,8 s e non vale contro i nemici speciali.
+- **Rifinitura:**
+  - rallentatore con uscita morbida: nell'ultimo terzo il tempo va a 3/4 di velocità invece di tornare normale di
+    colpo;
+  - postura come in Sekiro: i nemici feriti la riempiono prima (fino a +30%) e la recuperano più piano (a vita
+    bassa circa la metà); il recupero parte dopo 2,25 s;
+  - testi del menu e italiano aggiornati.
