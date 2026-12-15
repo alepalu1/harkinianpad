@@ -453,3 +453,13 @@ Modifiche in `z_en_horse.c`:
   - corretto `HPRematch.cpp` `CanStart`, che usava `play` prima di controllare che non fosse nullo;
   - gli altri avvisi sono falsi allarmi (concatenazione di stringhe nelle macro CVar, `play` già controllato) o
     arrotondamenti innocui.
+
+## Animazioni vive (Link ed Epona)
+
+- Nuovo extra "Living Animations" (`HPAnim.Enabled`, **acceso di base su richiesta**) con intensità regolabile
+  0–2x in Extra.
+- Link si inclina nelle curve in base a velocità e sterzata, si piega in avanti quando accelera e indietro quando
+  frena; contraccolpo quando subisce danno; leggero "schiacciamento" all'atterraggio dopo una caduta; respiro
+  visibile quando sta fermo.
+- Epona si inclina in curva in modo fluido quando corre, e Link in sella segue l'inclinazione.
+- Disattivato in automatico durante filmati, dialoghi, arrampicate, nuoto, salti e prima persona.
