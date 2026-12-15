@@ -600,3 +600,23 @@ Modifiche in `z_en_horse.c`:
   (Attacco / Difesa), Schivata e aggancio, Nemici (IA, velocità, postura), Difficoltà (preset Souls,
   progressione, rivincite), Movimento (Link / Epona), HUD, Effetti, Grafica (Immagine / Luce e dettagli),
   Navi. Velocità di nemici e boss ora sempre visibili.
+
+## Parata, attacco in salto, mirini e stamina
+- **Stamina che non si ricaricava**: il contatore dei frame del gioco riparte da 0 a ogni cambio di scena;
+  "ricarica bloccata fino a" e "guardia rotta fino a" restavano nel futuro e la stamina (e lo scudo)
+  restavano bloccati anche per minuti. Ora si azzerano al cambio di scena e nessun blocco dura più di 3 s.
+  Ricarica con lo scudo alzato un po' più veloce (1,2 invece di 0,9), da esausto x0,85.
+- Stesso tipo di bug sistemato altrove: simboli rossi fantasma e attacchi ai fianchi bloccati dopo un cambio
+  di scena (IA), finestra della parata perfetta sempre aperta dopo un cambio di scena, mirino che poteva
+  restare a schermo.
+- **Scudo permissivo** (nuovo, acceso di base): con lo scudo alzato un colpo da davanti (fino a ~80 gradi di
+  lato) è parato anche se non tocca il quadrato dello scudo. L'arma del nemico rimbalza come in una parata
+  vera. Esclusi chi afferra (Wallmaster, Floormaster, Like Like, Mano Morta, Bongo Bongo) e gli imparabili.
+- **Parata perfetta**: finestra Permissiva 8 / Normale 6 / Difficile 4 frame (prima 6 / 4 / 3).
+- **Attacco in salto assistito** (nuovo, acceso di base): salto + B in aria fa sempre l'attacco in salto;
+  il balzo si gira verso il nemico agganciato o il più vicino davanti e copre la distanza giusta; zona di
+  colpo più larga davanti a Link mentre la lama scende (ogni nemico colpito una volta per attacco).
+- **Mirini**: il mirino di arco/fionda/rampino scorre fluido verso il punto (prima saltava a 20 Hz e
+  tornava al centro di colpo), appare e sparisce in dissolvenza, diventa rosso gradualmente sui nemici,
+  niente pulsazione. Mirino del lock-on senza pulsazione a scatti, alone più discreto, freccia che fluttua
+  piano.
