@@ -554,3 +554,11 @@ Modifiche in `z_en_horse.c`:
   - da bambino +1 frame di parata perfetta e la Spada Kokiri rompe la postura normalmente;
   - con l'IA aggressiva: da bambino pause più lunghe, meno combo/finte/contrattacchi/attacchi ai fianchi,
     simbolo rosso più lungo; da adulto il contrario.
+
+## Ritmo variabile degli attacchi esteso ad altri nemici e boss (IA aggressiva)
+- Ritmo scelto a caso a ogni attacco (normale, ritardato con carica lenta e colpo di scatto, rapido;
+  da bambino più spesso normale) ora anche per: Lupos (artigliata), Stalchild, Nocca di Ferro (colpo
+  d'ascia dall'alto, solo quando non è imparabile così il simbolo rosso resta preciso), Gohma (impennata
+  prima dell'affondo), mani di Bongo Bongo (pugno), lanci normali di Ganondorf spettrale (la luce sulla
+  lancia dura quanto la carica) e sfere di luce di Ganondorf (trattenute o lanciate prima).
+- Suoni e scosse legati a frame esatti convertiti in controlli che funzionano a qualsiasi velocità.

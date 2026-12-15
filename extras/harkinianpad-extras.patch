@@ -3935,10 +3935,10 @@ index 00000000..0193b2c2
 +                    size_t textBytes, size_t shownBytes, float alpha, float ease, double time);
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
 new file mode 100644
-index 00000000..2f6871b1
+index 00000000..956fed07
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,293 @@
 +#include "HPEnemyAI.h"
 +
 +#include <algorithm>
@@ -4132,6 +4132,20 @@ index 00000000..2f6871b1
 +    }
 +}
 +
++extern "C" void HPAI_TempoClear(Actor* actor) {
++    if (actor != nullptr) {
++        sTempo.erase(actor);
++    }
++}
++
++extern "C" s32 HPAI_TempoMode(Actor* actor) {
++    if (!HPAI_On() || actor == nullptr) {
++        return 0;
++    }
++    auto it = sTempo.find(actor);
++    return (it == sTempo.end() || it->second.id != actor->id) ? 0 : it->second.mode;
++}
++
 +extern "C" f32 HPAI_TempoSpeed(Actor* actor, f32 curFrame, f32 windupEnd, f32 base) {
 +    if (!HPAI_On() || actor == nullptr) {
 +        return base;
@@ -4220,10 +4234,10 @@ index 00000000..2f6871b1
 +}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
 new file mode 100644
-index 00000000..4fc4a736
+index 00000000..1c88405b
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,53 @@
 +#pragma once
 +// HarkinianPad: IA aggressiva dei nemici e dei boss (stile soulslike).
 +// Non sono moltiplicatori di velocita': ogni nemico ha decisioni nuove nel suo codice (combo, finte,
@@ -4260,6 +4274,10 @@ index 00000000..4fc4a736
 +// curFrame < windupEnd = caricamento, dopo = colpo. base = velocita' originale.
 +void HPAI_TempoStart(Actor* actor);
 +f32 HPAI_TempoSpeed(Actor* actor, f32 curFrame, f32 windupEnd, f32 base);
++// Attacco a ritmo normale (per gli attacchi imparabili, dove il simbolo rosso deve restare in tempo).
++void HPAI_TempoClear(Actor* actor);
++// Ritmo scelto per l'attacco in corso: 0 normale, 1 caricato, 2 rapido.
++s32 HPAI_TempoMode(Actor* actor);
 +// Contrattacco dopo una parata del nemico (scudo colpito da Link): vero con probabilita' p se l'IA e'
 +// attiva e Link e' vicino e davanti.
 +s32 HPAI_GuardCounter(Actor* actor, f32 p);
@@ -9121,7 +9139,7 @@ index 00000000..c9bf030c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..78698898
+index 00000000..1ba8df93
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 @@ -0,0 +1,281 @@
@@ -9245,7 +9263,7 @@ index 00000000..78698898
 +        { "Heavy", { "Pesante", nullptr } },
 +        { "Roll While Locked On", { "Capriola con l'aggancio", "Con l'aggancio attivo, A + sinistra/destra/indietro fa una capriola in quella direzione\n(al posto del salto laterale e del salto all'indietro), con l'invincibilità della capriola.\nMeglio insieme a \"Invincibilità nella capriola\"." } },
 +        { "Section: Enemies", { "Sezione: Nemici", nullptr } },
-+        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Volvagia, Ganon)\n- tutti i boss e quasi tutti i nemici comuni attaccano prima e più spesso\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi\n- i gruppi non aspettano più il loro turno: ogni tanto un nemico che non hai agganciato\n  ti attacca di lato o alle spalle (uno alla volta)\n- ritmo degli attacchi variabile (Stalfos, Lucertolo): normale, ritardato (carica lenta e\n  poi colpo improvviso) o rapido, così non puoi parare a memoria\n- Stalfos e Gerudo possono contrattaccare subito dopo aver parato la tua spada.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
++        { "Aggressive Enemy AI (Soulslike)", { "IA aggressiva dei nemici (stile soulslike)", "Nemici e boss combattono in modo più intelligente, non solo più veloce:\n- pause più brevi e irregolari, passi laterali imprevedibili\n- combo (Stalfos, Lucertolo, Lupos, Gerudo, Nocca di Ferro, Moblin, Volvagia, Ganon)\n- tutti i boss e quasi tutti i nemici comuni attaccano prima e più spesso\n- ti attaccano subito quando sei a terra o hai la guardia rotta\n- alcuni attacchi pesanti sono IMPARABILI: appare un simbolo rosso sopra il nemico,\n  devi schivare con la capriola (se pari finisci a terra)\n- i boss diventano più aggressivi al 66% e al 33% di vita, con finte e nuovi schemi\n- i gruppi non aspettano più il loro turno: ogni tanto un nemico che non hai agganciato\n  ti attacca di lato o alle spalle (uno alla volta)\n- ritmo degli attacchi variabile: normale, ritardato (carica lenta e poi colpo improvviso)\n  o rapido, così non puoi parare a memoria. Stalfos, Lucertolo, Dinolfos, Lupos, Stalchild,\n  Nocca di Ferro (colpo dall'alto), Gohma, le mani di Bongo Bongo, i lanci di Ganondorf\n  spettrale e le sfere di luce di Ganondorf\n- Stalfos e Gerudo possono contrattaccare subito dopo aver parato la tua spada.\nPensata per giocare con Stamina, Parata perfetta e Capriola con l'aggancio." } },
 +        { "Modern Enemy Health Bars", { "Barre vita dei nemici moderne", "Barre della vita sottili sopra i nemici (stile Dark Souls), con una parte gialla\nche mostra il danno appena fatto. Visibili per il bersaglio agganciato e per i\nnemici colpiti negli ultimi secondi. Solo i boss mostrano il nome.\nSostituiscono la barra di SoH." } },
 +        { "Mini-Boss Bars", { "Barra anche per i mini-boss", "Anche Link Oscuro, Nocca di Ferro, Mano Morta e Grande Octorok hanno la barra in basso." } },
 +        { "Stalfos", { "Stalfos", nullptr } },
@@ -9736,10 +9754,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..eccf0b88
+index 00000000..13e273f4
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,829 @@
+@@ -0,0 +1,831 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -10215,8 +10233,10 @@ index 00000000..eccf0b88
 +            "- bosses get more aggressive at 66% and 33% health, with feints and new patterns\n"
 +            "- groups no longer wait their turn: now and then an enemy you are not locked on\n"
 +            "  comes at you from the side or from behind (one at a time)\n"
-+            "- mixed attack rhythm (Stalfos, Lizalfos): normal, delayed (slow wind-up, then a\n"
-+            "  sudden strike) or quick, so you cannot parry on autopilot\n"
++            "- mixed attack rhythm: normal, delayed (slow wind-up, then a sudden strike) or quick,\n"
++            "  so you cannot parry on autopilot. Stalfos, Lizalfos, Dinolfos, Wolfos, Stalchild,\n"
++            "  Iron Knuckle (overhead slam), Gohma, Bongo Bongo's hands, Phantom Ganon's throws\n"
++            "  and Ganondorf's light balls\n"
 +            "- Stalfos and Gerudo can strike back right after blocking your sword.\n"
 +            "Made to be played with Stamina, Perfect Parry and Roll While Locked On."));
 +    AddWidget(path, "Souls: Damage Taken", WIDGET_CVAR_COMBOBOX)
@@ -11833,7 +11853,7 @@ index 55dfe4d2..1c0e8240 100644
      }
  }
 diff --git a/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c b/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c
-index 58bd1b01..98a7a345 100644
+index 58bd1b01..b0ec8d8c 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Ganon/z_boss_ganon.c
 @@ -1,4 +1,5 @@
@@ -11869,7 +11889,20 @@ index 58bd1b01..98a7a345 100644
  
              if ((s8)this->actor.colChkInfo.health >= 20) {
                  BossGanon_SetupChargeLightBall(this, play);
-@@ -4041,7 +4044,8 @@ void BossGanon_LightBall_Update(Actor* thisx, PlayState* play2) {
+@@ -2323,6 +2326,12 @@ void BossGanon_SetupChargeLightBall(BossGanon* this, PlayState* play) {
+     Animation_MorphToPlayOnce(&this->skelAnime, &gGanondorfChargeLightBallAnim, -3.0f);
+     this->actionFunc = BossGanon_ChargeLightBall;
+     this->timers[0] = 25;
++    // HarkinianPad: Ganondorf holds the ball back (feint) or throws it sooner, so the volley has no fixed beat.
++    if (HPAI_Chance(0.3f)) {
++        this->timers[0] += 10 + (s16)Rand_ZeroFloat(12.0f);
++    } else if (HPAI_Chance(0.25f)) {
++        this->timers[0] -= 6;
++    }
+ }
+ 
+ void BossGanon_ChargeLightBall(BossGanon* this, PlayState* play) {
+@@ -4041,7 +4050,8 @@ void BossGanon_LightBall_Update(Actor* thisx, PlayState* play2) {
                              // if ganondorf is 250 units away from link, at least 3 volleys are required
                              if ((ganondorf->actor.xyzDistToPlayerSq > 62500.0f) && (this->unk_1A4 < 3)) {
                                  this->unk_1C2 = 1;
@@ -11930,7 +11963,7 @@ index fee03b75..fbdabd65 100644
              func_808FFDB0(this, play);
          }
 diff --git a/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c b/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
-index 8f7b9666..280ebf25 100644
+index 8f7b9666..308cb46c 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Ganondrof/z_boss_ganondrof.c
 @@ -5,6 +5,7 @@
@@ -11977,7 +12010,31 @@ index 8f7b9666..280ebf25 100644
          this->work[GND_ACTION_STATE] = THROW_SLOW;
          this->work[GND_THROW_FRAME] = 1000;
          lightTime = 32;
-@@ -754,6 +758,8 @@ void BossGanondrof_SetupCharge(BossGanondrof* this, PlayState* play) {
+@@ -592,6 +596,13 @@ void BossGanondrof_SetupThrow(BossGanondrof* this, PlayState* play) {
+         this->work[GND_ACTION_STATE] = THROW_NORMAL;
+         this->work[GND_THROW_FRAME] = 25;
+         lightTime = 25;
++        // HarkinianPad: the normal throw also changes rhythm (held back, or snapped out quickly).
++        HPAI_TempoStart(&this->actor);
++        if (HPAI_TempoMode(&this->actor) == 1) {
++            lightTime = 60;
++        } else if (HPAI_TempoMode(&this->actor) == 2) {
++            lightTime = 19;
++        }
+     }
+ 
+     horseTemp = (EnfHG*)this->actor.child;
+@@ -603,6 +614,9 @@ void BossGanondrof_SetupThrow(BossGanondrof* this, PlayState* play) {
+ }
+ 
+ void BossGanondrof_Throw(BossGanondrof* this, PlayState* play) {
++    if (HPAI_On() && (this->work[GND_ACTION_STATE] == THROW_NORMAL)) {
++        this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 25.0f, 1.0f);
++    }
+     SkelAnime_Update(&this->skelAnime);
+     osSyncPrintf("this->fwork[GND_END_FRAME] = %d\n", (s16)this->fwork[GND_END_FRAME]);
+     osSyncPrintf("this->work[GND_SHOT_FRAME] = %d\n", this->work[GND_THROW_FRAME]);
+@@ -754,6 +768,8 @@ void BossGanondrof_SetupCharge(BossGanondrof* this, PlayState* play) {
      this->actionFunc = BossGanondrof_Charge;
      this->timers[0] = 20;
      this->work[GND_ACTION_STATE] = CHARGE_WINDUP;
@@ -11987,7 +12044,7 @@ index 8f7b9666..280ebf25 100644
  
  void BossGanondrof_Charge(BossGanondrof* this, PlayState* play) {
 diff --git a/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c b/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
-index f3b922d2..4414a1f2 100644
+index f3b922d2..7e855d66 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Goma/z_boss_goma.c
 @@ -1,4 +1,5 @@
@@ -12023,7 +12080,15 @@ index f3b922d2..4414a1f2 100644
  }
  
  /**
-@@ -575,6 +576,10 @@ void BossGoma_SetupFloorAttack(BossGoma* this) {
+@@ -557,6 +558,7 @@ void BossGoma_SetupFloorAttackPosture(BossGoma* this) {
+     Animation_Change(&this->skelanime, &gGohmaPrepareAttackAnim, 1.0f, 0.0f,
+                      Animation_GetLastFrame(&gGohmaPrepareAttackAnim), ANIMMODE_ONCE, -10.0f);
+     this->actionFunc = BossGoma_FloorAttackPosture;
++    HPAI_TempoStart(&this->actor); // HarkinianPad: random rhythm for the rear-up before the lunge
+ }
+ 
+ /**
+@@ -575,6 +577,10 @@ void BossGoma_SetupFloorAttack(BossGoma* this) {
      this->actionFunc = BossGoma_FloorAttack;
      this->actionState = 0;
      this->framesUntilNextAction = 0;
@@ -12034,6 +12099,18 @@ index f3b922d2..4414a1f2 100644
  }
  
  /**
+@@ -1265,6 +1271,11 @@ void BossGoma_Defeated(BossGoma* this, PlayState* play) {
+  * If the player backs off, cancel the attack, or attack.
+  */
+ void BossGoma_FloorAttackPosture(BossGoma* this, PlayState* play) {
++    if (HPAI_On()) {
++        // HarkinianPad: the rear-up before the lunge is sometimes held longer, sometimes cut short.
++        this->skelanime.playSpeed =
++            HPAI_TempoSpeed(&this->actor, this->skelanime.curFrame, this->skelanime.endFrame, 1.0f);
++    }
+     SkelAnime_Update(&this->skelanime);
+     Math_ApproachZeroF(&this->actor.speedXZ, 0.5f, 2.0f);
+ 
 diff --git a/soh/src/overlays/actors/ovl_Boss_Mo/z_boss_mo.c b/soh/src/overlays/actors/ovl_Boss_Mo/z_boss_mo.c
 index a28fbabf..c2f87625 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Mo/z_boss_mo.c
@@ -12084,7 +12161,7 @@ index a28fbabf..c2f87625 100644
                  this->tentSpeed = 0;
                  this->fwork[MO_TENT_SWING_RATE_X] = 0;
 diff --git a/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c b/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c
-index d293b156..bde6388b 100644
+index d293b156..4c80a598 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c
 +++ b/soh/src/overlays/actors/ovl_Boss_Sst/z_boss_sst.c
 @@ -5,6 +5,7 @@
@@ -12126,6 +12203,22 @@ index d293b156..bde6388b 100644
  }
  
  void BossSst_HandSlam(BossSst* this, PlayState* play) {
+@@ -1624,11 +1633,15 @@ void BossSst_HandSetupReadyPunch(BossSst* this) {
+     HAND_STATE(this) = HAND_PUNCH;
+     Animation_MorphToPlayOnce(&this->skelAnime, sHandPushoffPoses[this->actor.params], 10.0f);
+     this->actionFunc = BossSst_HandReadyPunch;
++    HPAI_TempoStart(&this->actor); // HarkinianPad: the hand may hover and wait, or punch sooner
+ }
+ 
+ void BossSst_HandReadyPunch(BossSst* this, PlayState* play) {
+     s32 inPosition = Math_ScaledStepToS(&this->actor.shape.rot.y, this->actor.yawTowardsPlayer, 0x400);
+ 
++    if (HPAI_On()) {
++        this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, this->skelAnime.endFrame, 1.0f);
++    }
+     if (SkelAnime_Update(&this->skelAnime) && inPosition) {
+         BossSst_HandSetupPunch(this);
+     }
 diff --git a/soh/src/overlays/actors/ovl_Boss_Tw/z_boss_tw.c b/soh/src/overlays/actors/ovl_Boss_Tw/z_boss_tw.c
 index 5ecaaf9b..75f0f10d 100644
 --- a/soh/src/overlays/actors/ovl_Boss_Tw/z_boss_tw.c
@@ -12998,7 +13091,7 @@ index 0659cac2..de585493 100644
          if (this->playerControlled == true) {
              EnHorse_RegenBoost(this, play);
 diff --git a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
-index 5c9ab5c3..1b9564d9 100644
+index 5c9ab5c3..af37222d 100644
 --- a/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
 +++ b/soh/src/overlays/actors/ovl_En_Ik/z_en_ik.c
 @@ -5,6 +5,7 @@
@@ -13032,18 +13125,41 @@ index 5c9ab5c3..1b9564d9 100644
          if (ABS(this->actor.yDistToPlayer) < 150.0f) {
              if ((play->gameplayFrames & 1)) {
                  func_80A74E2C(this);
-@@ -429,6 +443,10 @@ void func_80A74E2C(EnIk* this) {
+@@ -429,14 +443,21 @@ void func_80A74E2C(EnIk* this) {
      this->actor.speedXZ = 0.0f;
      Animation_Change(&this->skelAnime, &gIronKnuckleVerticalAttackAnim, 1.5f, 0.0f, frames, ANIMMODE_ONCE, -4.0f);
      EnIk_SetupAction(this, func_80A74EBC);
 +    // HarkinianPad: the overhead axe slam is often unblockable (red warning): roll away.
 +    if (HPAI_Chance(0.6f)) {
 +        HPAI_Perilous(NULL, &this->actor, 11, 6);
++        HPAI_TempoClear(&this->actor); // the red warning must match the real timing
++    } else {
++        HPAI_TempoStart(&this->actor); // HarkinianPad: random attack rhythm (normal, delayed, quick)
 +    }
  }
  
  void func_80A74EBC(EnIk* this, PlayState* play) {
-@@ -466,6 +484,10 @@ void func_80A7506C(EnIk* this) {
+     Vec3f sp2C;
+ 
+-    if (this->skelAnime.curFrame == 15.0f) {
++    if (HPAI_On() ? Animation_OnFrame(&this->skelAnime, 15.0f) : (this->skelAnime.curFrame == 15.0f)) {
+         Audio_PlayActorSound2(&this->actor, NA_SE_EN_IRONNACK_SWING_AXE);
+-    } else if (this->skelAnime.curFrame == 21.0f) {
++    } else if (HPAI_On() ? Animation_OnFrame(&this->skelAnime, 21.0f) : (this->skelAnime.curFrame == 21.0f)) {
+         sp2C.x = this->actor.world.pos.x + Math_SinS(this->actor.shape.rot.y + 0x6A4) * 70.0f;
+         sp2C.z = this->actor.world.pos.z + Math_CosS(this->actor.shape.rot.y + 0x6A4) * 70.0f;
+         sp2C.y = this->actor.world.pos.y;
+@@ -456,6 +477,9 @@ void func_80A74EBC(EnIk* this, PlayState* play) {
+         this->unk_2FE = 0;
+     }
+ 
++    if (HPAI_On()) {
++        this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 15.0f, 1.5f);
++    }
+     if (SkelAnime_Update(&this->skelAnime)) {
+         func_80A7506C(this);
+     }
+@@ -466,6 +490,10 @@ void func_80A7506C(EnIk* this) {
  
      this->unk_2FE = 0;
      this->animationTimer = (s8)frames;
@@ -13054,7 +13170,7 @@ index 5c9ab5c3..1b9564d9 100644
      this->unk_2F8 = 7;
      this->unk_2FF = this->unk_2FE;
      Animation_Change(&this->skelAnime, &gIronKnuckleAxeStuckAnim, 1.0f, 0.0f, frames, ANIMMODE_LOOP, -4.0f);
-@@ -532,6 +554,15 @@ void func_80A75260(EnIk* this, PlayState* play) {
+@@ -532,6 +560,15 @@ void func_80A75260(EnIk* this, PlayState* play) {
  void func_80A753D0(EnIk* this) {
      f32 frames = Animation_GetLastFrame(&gIronKnuckleRecoverFromHorizontalAttackAnim);
  
@@ -13274,7 +13390,7 @@ index b191e18a..d93ca7ad 100644
  }
  
 diff --git a/soh/src/overlays/actors/ovl_En_Skb/z_en_skb.c b/soh/src/overlays/actors/ovl_En_Skb/z_en_skb.c
-index c4e15cf8..b1335ab9 100644
+index c4e15cf8..500f72ef 100644
 --- a/soh/src/overlays/actors/ovl_En_Skb/z_en_skb.c
 +++ b/soh/src/overlays/actors/ovl_En_Skb/z_en_skb.c
 @@ -1,4 +1,5 @@
@@ -13292,6 +13408,32 @@ index c4e15cf8..b1335ab9 100644
      EnSkb_SetupAction(this, EnSkb_Advance);
  }
  
+@@ -305,6 +306,7 @@ void func_80AFD33C(EnSkb* this) {
+     this->collider.base.atFlags &= ~4;
+     this->actionState = 3;
+     this->actor.speedXZ = 0.0f;
++    HPAI_TempoStart(&this->actor); // HarkinianPad: random attack rhythm (normal, delayed, quick)
+     EnSkb_SetupAction(this, EnSkb_SetupAttack);
+ }
+ 
+@@ -313,11 +315,16 @@ void EnSkb_SetupAttack(EnSkb* this, PlayState* play) {
+ 
+     frameData = this->skelAnime.curFrame;
+     if (frameData == 3) {
+-        Audio_PlayActorSound2(&this->actor, NA_SE_EN_STALKID_ATTACK);
++        if (!HPAI_On() || Animation_OnFrame(&this->skelAnime, 3.0f)) {
++            Audio_PlayActorSound2(&this->actor, NA_SE_EN_STALKID_ATTACK);
++        }
+         this->setColliderAT = 1;
+     } else if (frameData == 6) {
+         this->setColliderAT = 0;
+     }
++    if (HPAI_On()) {
++        this->skelAnime.playSpeed = HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 3.0f, 0.6f);
++    }
+     if (this->collider.base.atFlags & 4) {
+         this->collider.base.atFlags &= ~6;
+         func_80AFD47C(this);
 diff --git a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c b/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
 index 0d1931da..78ecae82 100644
 --- a/soh/src/overlays/actors/ovl_En_Test/z_en_test.c
@@ -13560,7 +13702,7 @@ index 42bf5f7e..bee7b9d6 100644
      if (this->actor.params == WMT_SHADOWTAG) {
          if ((player->stateFlags1 & PLAYER_STATE1_FIRST_PERSON) || (player->stateFlags1 & PLAYER_STATE1_IN_WATER) ||
 diff --git a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
-index 9a3d0c68..a050ced6 100644
+index 9a3d0c68..90302670 100644
 --- a/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 +++ b/soh/src/overlays/actors/ovl_En_Wf/z_en_wf.c
 @@ -5,6 +5,7 @@
@@ -13657,7 +13799,27 @@ index 9a3d0c68..a050ced6 100644
                      EnWf_SetupBackflipAway(this);
                  } else {
                      EnWf_SetupWait(this);
-@@ -767,9 +779,12 @@ void EnWf_Slash(EnWf* this, PlayState* play) {
+@@ -729,6 +741,7 @@ void EnWf_SetupSlash(EnWf* this) {
+     this->actionTimer = 7;
+     this->skelAnime.endFrame = 20.0f;
+     this->actor.speedXZ = 0.0f;
++    HPAI_TempoStart(&this->actor); // HarkinianPad: random attack rhythm (normal, delayed, quick)
+ 
+     EnWf_SetupAction(this, EnWf_Slash);
+ }
+@@ -753,6 +766,11 @@ void EnWf_Slash(EnWf* this, PlayState* play) {
+         this->slashStatus = 0;
+     }
+ 
++    if (HPAI_On()) {
++        // Wind-up (claws raised) slower or quicker; the rest of the flurry at normal speed.
++        this->skelAnime.playSpeed =
++            (this->skelAnime.curFrame < 13.0f) ? HPAI_TempoSpeed(&this->actor, this->skelAnime.curFrame, 9.0f, 1.0f) : 1.0f;
++    }
+     if (((curFrame == 15) && !Actor_IsTargeted(play, &this->actor) &&
+          (!Actor_IsFacingPlayer(&this->actor, 0x2000) || (this->actor.xzDistToPlayer >= 100.0f))) ||
+         SkelAnime_Update(&this->skelAnime)) {
+@@ -767,9 +785,12 @@ void EnWf_Slash(EnWf* this, PlayState* play) {
              if (yawAngleDiff > 13000) {
                  this->unk_2E2 = 7;
              }
@@ -13672,7 +13834,7 @@ index 9a3d0c68..a050ced6 100644
          } else {
              this->actor.world.rot.y = this->actor.yawTowardsPlayer;
  
-@@ -856,7 +871,7 @@ void EnWf_SetupBackflipAway(EnWf* this) {
+@@ -856,7 +877,7 @@ void EnWf_SetupBackflipAway(EnWf* this) {
  
  void EnWf_BackflipAway(EnWf* this, PlayState* play) {
      if (SkelAnime_Update(&this->skelAnime)) {
@@ -13681,7 +13843,7 @@ index 9a3d0c68..a050ced6 100644
              (this->actor.xzDistToPlayer > 140.0f) && (Rand_ZeroOne() < 0.2f)) {
              EnWf_SetupRunAtPlayer(this, play);
          } else if ((play->gameplayFrames % 2) != 0) {
-@@ -946,7 +961,7 @@ void EnWf_Damaged(EnWf* this, PlayState* play) {
+@@ -946,7 +967,7 @@ void EnWf_Damaged(EnWf* this, PlayState* play) {
                  (this->actor.xzDistToPlayer < 120.0f)) {
                  EnWf_SetupSomersaultAndAttack(this);
              } else if (!EnWf_DodgeRanged(play, this)) {
@@ -13690,7 +13852,7 @@ index 9a3d0c68..a050ced6 100644
                      ((play->gameplayFrames % 8) != 0)) {
                      EnWf_SetupSlash(this);
                  } else if (Rand_ZeroOne() > 0.5f) {
-@@ -973,6 +988,10 @@ void EnWf_SetupSomersaultAndAttack(EnWf* this) {
+@@ -973,6 +994,10 @@ void EnWf_SetupSomersaultAndAttack(EnWf* this) {
      Audio_PlayActorSound2(&this->actor, NA_SE_EN_STAL_JUMP);
      this->actor.world.rot.y = this->actor.shape.rot.y;
      EnWf_SetupAction(this, EnWf_SomersaultAndAttack);
@@ -13701,7 +13863,7 @@ index 9a3d0c68..a050ced6 100644
  }
  
  void EnWf_SomersaultAndAttack(EnWf* this, PlayState* play) {
-@@ -990,7 +1009,7 @@ void EnWf_SomersaultAndAttack(EnWf* this, PlayState* play) {
+@@ -990,7 +1015,7 @@ void EnWf_SomersaultAndAttack(EnWf* this, PlayState* play) {
          this->actor.speedXZ = this->actor.velocity.y = 0.0f;
          this->actor.world.pos.y = this->actor.floorHeight;
  
@@ -13710,7 +13872,7 @@ index 9a3d0c68..a050ced6 100644
              EnWf_SetupSlash(this);
          } else {
              EnWf_SetupWait(this);
-@@ -1040,7 +1059,7 @@ void EnWf_Blocking(EnWf* this, PlayState* play) {
+@@ -1040,7 +1065,7 @@ void EnWf_Blocking(EnWf* this, PlayState* play) {
              } else {
                  s16 angleFacingLink = player->actor.shape.rot.y - this->actor.shape.rot.y;
  
@@ -13719,7 +13881,7 @@ index 9a3d0c68..a050ced6 100644
                      (((play->gameplayFrames % 2) != 0) || (ABS(angleFacingLink) < 0x38E0))) {
                      EnWf_SetupSlash(this);
                  } else {
-@@ -1119,7 +1138,7 @@ void EnWf_Sidestep(EnWf* this, PlayState* play) {
+@@ -1119,7 +1144,7 @@ void EnWf_Sidestep(EnWf* this, PlayState* play) {
  
      this->actor.world.rot.y = this->actor.shape.rot.y;
  
@@ -13728,7 +13890,7 @@ index 9a3d0c68..a050ced6 100644
          baseRange = 150.0f;
      }
  
-@@ -1165,7 +1184,7 @@ void EnWf_Sidestep(EnWf* this, PlayState* play) {
+@@ -1165,7 +1190,7 @@ void EnWf_Sidestep(EnWf* this, PlayState* play) {
  
                  this->actor.world.rot.y = this->actor.shape.rot.y;
  
