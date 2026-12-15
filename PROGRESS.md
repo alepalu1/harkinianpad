@@ -535,3 +535,22 @@ Modifiche in `z_en_horse.c`:
   - ritmo degli attacchi scelto a caso (Stalfos, Lucertolo): normale, ritardato (carica lenta e colpo
     improvviso) o rapido;
   - Stalfos e Gerudo possono contrattaccare subito dopo aver parato la spada di Link.
+
+## Spin attack, danno attraverso la parata, bilanciamento bambino/adulto
+- **Spin attack rinnovato** (`HPSpin.Rework`, spento di base, incluso nel preset Souls):
+  - mentre carichi, i colpi leggeri ti fanno danno (con scintille e lampeggio) ma non interrompono la
+    carica; la interrompono solo i colpi pesanti: boss, nemici pesanti (Nocca di Ferro, Moblin...),
+    fuoco/ghiaccio/elettricità/spinta, danni da 1,5 cuori in su e gli attacchi imparabili;
+  - durante la rotazione un'area circolare con la portata della spada (bambino 58, adulto 78, armi a due
+    mani 92) colpisce con lo stesso danno e lo stesso tipo della spada: ogni nemico vicino viene colpito.
+- **Danno attraverso la parata** (`HPBlock.Chip`, spento di base, incluso nel preset Souls): una parata
+  normale lascia passare un po' di danno, in base a quanto colpisce forte il nemico e allo scudo (Deku x1,5,
+  Hylia x1 / x1,15 da bambino, Specchio x0,65), poi tunica ed età; al massimo mezzo cuore prima dei
+  moltiplicatori. Mai con la parata perfetta, mai su proiettili e attacchi da rimandare indietro (noci,
+  rocce degli Octorok, sfere di Ganon e Ganondorf spettrale), e non può uccidere.
+- **Bambino un po' più facile, adulto un po' più difficile** (Progressione HarkinianPad):
+  - danni subiti: bambino -15% (prima +20%), adulto +15% (prima +10%);
+  - stamina: bambino 78 con ricarica x1,3, adulto 90 con ricarica x0,95;
+  - da bambino +1 frame di parata perfetta e la Spada Kokiri rompe la postura normalmente;
+  - con l'IA aggressiva: da bambino pause più lunghe, meno combo/finte/contrattacchi/attacchi ai fianchi,
+    simbolo rosso più lungo; da adulto il contrario.

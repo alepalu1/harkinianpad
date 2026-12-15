@@ -275,10 +275,10 @@ index 00000000..7770a219
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..9c71fa8d
+index 00000000..67f20643
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
-@@ -0,0 +1,3265 @@
+@@ -0,0 +1,3414 @@
 +#include "HPCombat.h"
 +#include "HPDraw.h"
 +#include "HPHudTex.h"
@@ -718,6 +718,8 @@ index 00000000..9c71fa8d
 +    { CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 1 }, // IA aggressiva (aggiunta in fondo: non sposta i valori salvati)
 +    { CVAR_ENHANCEMENT("HPSouls.EnemySpeed"), 0 }, // velocita' nemici (0 = 1x, si sceglie dal menu)
 +    { CVAR_ENHANCEMENT("HPSouls.BossSpeed"), 0 },  // velocita' boss
++    { CVAR_ENHANCEMENT("HPBlock.Chip"), 1 },       // un po' di danno anche parando (non la parata perfetta)
++    { CVAR_ENHANCEMENT("HPSpin.Rework"), 1 },      // spin attack con super armatura e colpo a cerchio
 +};
 +constexpr int kSoulsCount = sizeof(kSoulsPreset) / sizeof(kSoulsPreset[0]);
 +
@@ -3544,12 +3546,159 @@ index 00000000..9c71fa8d
 +    sBossWindow = std::make_shared<BossBarWindow>(CVAR_WINDOW("HPBossBar"), "HarkinianPad Boss Bar");
 +    return sBossWindow;
 +}
++
++// ---------------------------------------------------------------------------------------------
++// Spin attack rework ("HPSpin.Rework"): super armor against light hits while charging, and a full
++// circle of reach while spinning so every enemy around Link really gets hit.
++// ---------------------------------------------------------------------------------------------
++namespace {
++
++bool SpinReworkOn() {
++    return CVarGetInteger(HPC("HPSpin.Rework"), 0) != 0;
++}
++
++ColliderCylinderInit sSpinCylInit = {
++    { COLTYPE_NONE, AT_ON | AT_TYPE_PLAYER, AC_NONE, OC1_NONE, OC2_NONE, COLSHAPE_CYLINDER },
++    { ELEMTYPE_UNK2, { 0x00000100, 0x00, 0x01 }, { 0x00000000, 0x00, 0x00 }, TOUCH_ON | TOUCH_SFX_NORMAL,
++      BUMP_NONE, OCELEM_NONE },
++    { 60, 50, 0, { 0, 0, 0 } },
++};
++ColliderCylinder sSpinCyl;
++PlayState* sSpinPlay = nullptr;
++Actor* sSpinOwner = nullptr;
++
++void OnPlayerUpdateSpin() {
++    PlayState* play = gPlayState;
++    if (play == nullptr) {
++        return;
++    }
++    Player* player = GET_PLAYER(play);
++    if (player == nullptr || player->actor.category != ACTORCAT_PLAYER) {
++        return;
++    }
++    if (!(player->stateFlags2 & PLAYER_STATE2_SPIN_ATTACKING) || player->meleeWeaponState == 0 ||
++        player->actor.freezeTimer != 0) {
++        return;
++    }
++    if (sSpinPlay != play || sSpinOwner != &player->actor) {
++        Collider_InitCylinder(play, &sSpinCyl);
++        Collider_SetCylinder(play, &sSpinCyl, &player->actor, &sSpinCylInit);
++        sSpinPlay = play;
++        sSpinOwner = &player->actor;
++    }
++    // Same damage, damage type and hit effect as the sword in this exact frame.
++    const ColliderInfo& sword = player->meleeWeaponQuads[0].info;
++    sSpinCyl.info.toucher = sword.toucher;
++    sSpinCyl.info.elemType = sword.elemType;
++    sSpinCyl.info.toucherFlags = TOUCH_ON | TOUCH_SFX_NORMAL;
++    sSpinCyl.base.atFlags = AT_ON | AT_TYPE_PLAYER;
++    // Reach of the blade around Link.
++    s16 radius;
++    if (Player_HoldsTwoHandedWeapon(player)) {
++        radius = 92;
++    } else if (LINK_IS_ADULT) {
++        radius = 78;
++    } else {
++        radius = 58;
++    }
++    sSpinCyl.dim.radius = radius;
++    sSpinCyl.dim.height = LINK_IS_ADULT ? 55 : 42;
++    sSpinCyl.dim.yShift = 4;
++    Collider_UpdateCylinder(&player->actor, &sSpinCyl);
++    CollisionCheck_SetAT(play, &play->colChkCtx, &sSpinCyl.base);
++}
++
++void RegisterHPSpin() {
++    COND_HOOK(OnPlayerUpdate, SpinReworkOn(), OnPlayerUpdateSpin);
++}
++
++} // namespace
++
++static RegisterShipInitFunc hpSpinInit(RegisterHPSpin, { HPC("HPSpin.Rework") });
++
++extern "C" s32 HPCombat_SpinArmorLight(PlayState* play, Player* player, Actor* attacker, s32 damage, s32 hitEffect,
++                                       s32 knockbackType) {
++    (void)player;
++    if (!SpinReworkOn()) {
++        return 0;
++    }
++    // Heavy: fire/ice/electric/knock-back hits, being sent flying, big damage, bosses, heavy enemies
++    // (Iron Knuckle, Moblin...) and the red "unblockable" attacks.
++    if (hitEffect != 0 || knockbackType >= PLAYER_KNOCKBACK_LARGE || damage >= 24) {
++        return 0;
++    }
++    if (attacker != nullptr) {
++        if (attacker->category == ACTORCAT_BOSS || HPAI_Weight(attacker) >= 1.45f ||
++            HPAI_IsPerilous(play, attacker)) {
++            return 0;
++        }
++    }
++    return 1;
++}
++
++// ---------------------------------------------------------------------------------------------
++// Chip damage on a normal block ("HPBlock.Chip"): a little damage goes through the shield, scaled by
++// how hard the enemy hits and how good the shield is. Never on a perfect parry, never on projectiles
++// and attacks that must be blocked or reflected, and it never kills.
++// ---------------------------------------------------------------------------------------------
++extern "C" s32 HPCombat_ChipDamage(PlayState* play, Player* player) {
++    if (!CVarGetInteger(HPC("HPBlock.Chip"), 0) || play == nullptr || player == nullptr) {
++        return 0;
++    }
++    Actor* a = player->shieldQuad.base.ac;
++    ColliderInfo* at = player->shieldQuad.info.acHitInfo;
++    if (a == nullptr || at == nullptr || at->toucher.damage == 0) {
++        return 0;
++    }
++    if (a->category != ACTORCAT_ENEMY && a->category != ACTORCAT_BOSS) {
++        return 0; // arrows, rocks, nuts, magic balls...: the shield is the answer, no chip
++    }
++    switch (a->id) {
++        case ACTOR_EN_NUTSBALL: // Deku nut to send back
++        case ACTOR_EN_OKUTA:    // Octorok rock
++        case ACTOR_EN_DEKUNUTS:
++        case ACTOR_EN_DNS:
++        case ACTOR_EN_HINTNUTS:
++        case ACTOR_EN_FHG_FIRE: // Phantom Ganon's energy ball
++        case ACTOR_BOSS_GANONDROF:
++        case ACTOR_BOSS_GANON:
++            return 0;
++        default:
++            break;
++    }
++    float shield;
++    switch (CUR_EQUIP_VALUE(EQUIP_TYPE_SHIELD)) {
++        case 1: // Deku: light wood
++            shield = 1.5f;
++            break;
++        case 2: // Hylian: heavy for a child
++            shield = LINK_IS_ADULT ? 1.0f : 1.15f;
++            break;
++        case 3: // Mirror
++            shield = 0.65f;
++            break;
++        default:
++            shield = 1.5f;
++            break;
++    }
++    const float power = std::clamp(HPAI_Weight(a), 0.8f, 2.2f);
++    s32 chip = static_cast<s32>(std::lround(at->toucher.damage * 0.15f * power * shield));
++    chip = std::max(chip, 1);
++    chip <<= std::clamp(CVarGetInteger(CVAR_ENHANCEMENT("DamageMult"), 0), 0, 4);
++    chip = std::min(chip, 8); // at most half a heart, before tunic and age
++    s32 change = HPProg_ScaleDamage(-chip);
++    // Never lethal: the shield always saves Link's last bit of life.
++    if (gSaveContext.health + change < 1) {
++        change = 1 - gSaveContext.health;
++    }
++    return std::min(change, 0);
++}
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.h b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
 new file mode 100644
-index 00000000..ded08f0f
+index 00000000..a1954e66
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.h
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,75 @@
 +#pragma once
 +// HarkinianPad: combattimento (parata perfetta, riposta, schivata perfetta con rallentatore),
 +// aggancio moderno, preset difficolta' "Souls", info di Navi, barra del boss.
@@ -3568,6 +3717,11 @@ index 00000000..ded08f0f
 +void HPCombat_OnPlayerHit(PlayState* play, Collider* at, ColliderInfo* atInfo, Collider* ac);
 +// Chiamata da HPFx quando un nemico para un colpo di Link (scudo/armatura): segnale "Bloccato".
 +void HPCombat_OnGuard(Vec3f* hitPos);
++// Spin attack: 1 se il colpo ricevuto mentre Link carica e' leggero (lo subisce ma continua a caricare).
++s32 HPCombat_SpinArmorLight(PlayState* play, Player* player, Actor* attacker, s32 damage, s32 hitEffect,
++                            s32 knockbackType);
++// Parata normale: cambio di vita (negativo, mai mortale) che passa lo stesso attraverso lo scudo. 0 = niente.
++s32 HPCombat_ChipDamage(PlayState* play, Player* player);
 +// Chiamata da z_player.c quando la capriola schiva un colpo (invincibilita').
 +void HPCombat_OnDodge(PlayState* play);
 +// 1 se l'aggancio moderno e' attivo (toggle Z + stick destro per cambiare bersaglio).
@@ -3781,10 +3935,10 @@ index 00000000..0193b2c2
 +                    size_t textBytes, size_t shownBytes, float alpha, float ease, double time);
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
 new file mode 100644
-index 00000000..1538aa8e
+index 00000000..2f6871b1
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPEnemyAI.cpp
-@@ -0,0 +1,260 @@
+@@ -0,0 +1,279 @@
 +#include "HPEnemyAI.h"
 +
 +#include <algorithm>
@@ -3840,16 +3994,26 @@ index 00000000..1538aa8e
 +    return CVarGetInteger(CVAR_ENHANCEMENT("HPEnemyAI.Enabled"), 0) != 0;
 +}
 +
++// Eta' di Link: da bambino i nemici sono un po' piu' calmi, da adulto un po' piu' aggressivi.
++static bool HPAI_Adult() {
++    return gSaveContext.linkAge == LINK_AGE_ADULT;
++}
++
 +extern "C" s32 HPAI_Chance(f32 p) {
-+    return HPAI_On() && Rand_ZeroOne() < p;
++    if (!HPAI_On()) {
++        return 0;
++    }
++    p *= HPAI_Adult() ? 1.1f : 0.8f;
++    return Rand_ZeroOne() < std::min(p, 1.0f);
 +}
 +
 +extern "C" s16 HPAI_Wait(s16 vanilla) {
 +    if (!HPAI_On() || vanilla <= 1) {
 +        return vanilla;
 +    }
-+    // Tra il 35% e il 65% dell'attesa originale: piu' corta ma non prevedibile.
-+    const f32 k = 0.35f + 0.30f * Rand_ZeroOne();
++    // Piu' corta ma non prevedibile: da adulto tra il 32% e il 60% dell'attesa originale, da bambino
++    // tra il 45% e il 75%.
++    const f32 k = HPAI_Adult() ? (0.32f + 0.28f * Rand_ZeroOne()) : (0.45f + 0.30f * Rand_ZeroOne());
 +    return static_cast<s16>(std::max(1, static_cast<int>(vanilla * k + 0.5f)));
 +}
 +
@@ -3875,7 +4039,7 @@ index 00000000..1538aa8e
 +        return vanilla;
 +    }
 +    static const f32 kPhase[3] = { 0.70f, 0.55f, 0.40f };
-+    const f32 k = kPhase[HPAI_BossPhase(boss)] * (0.85f + 0.30f * Rand_ZeroOne());
++    const f32 k = kPhase[HPAI_BossPhase(boss)] * (0.85f + 0.30f * Rand_ZeroOne()) * (HPAI_Adult() ? 0.95f : 1.15f);
 +    return static_cast<s16>(std::max(1, static_cast<int>(vanilla * k + 0.5f)));
 +}
 +
@@ -3885,6 +4049,9 @@ index 00000000..1538aa8e
 +    }
 +    if (!HPAI_On() || play == nullptr || actor == nullptr) {
 +        return;
++    }
++    if (!HPAI_Adult()) {
++        warnFrames += 4; // da bambino il simbolo rosso resta un po' di piu': piu' tempo per scappare
 +    }
 +    Perilous& p = sPerilous[actor];
 +    p.id = actor->id;
@@ -3939,7 +4106,7 @@ index 00000000..1538aa8e
 +    if (f <= sFlank.until || f < sFlank.next) {
 +        return vanilla; // un altro sta gia' attaccando ai fianchi, o pausa tra un turno e l'altro
 +    }
-+    if (actor->xzDistToPlayer > 280.0f || Rand_ZeroOne() > 0.03f) {
++    if (actor->xzDistToPlayer > 280.0f || Rand_ZeroOne() > (HPAI_Adult() ? 0.035f : 0.02f)) {
 +        return vanilla;
 +    }
 +    sFlank.actor = actor;
@@ -3956,7 +4123,13 @@ index 00000000..1538aa8e
 +    Tempo& t = sTempo[actor];
 +    t.id = actor->id;
 +    const f32 r = Rand_ZeroOne();
-+    t.mode = !HPAI_On() ? 0 : (r < 0.45f ? 0 : (r < 0.75f ? 1 : 2));
++    if (!HPAI_On()) {
++        t.mode = 0;
++    } else if (HPAI_Adult()) {
++        t.mode = r < 0.4f ? 0 : (r < 0.72f ? 1 : 2);
++    } else {
++        t.mode = r < 0.6f ? 0 : (r < 0.85f ? 1 : 2); // da bambino piu' attacchi a ritmo normale
++    }
 +}
 +
 +extern "C" f32 HPAI_TempoSpeed(Actor* actor, f32 curFrame, f32 windupEnd, f32 base) {
@@ -3982,7 +4155,7 @@ index 00000000..1538aa8e
 +        !Actor_IsFacingPlayer(actor, 0x2800)) {
 +        return 0;
 +    }
-+    return Rand_ZeroOne() < p;
++    return Rand_ZeroOne() < p * (HPAI_Adult() ? 1.1f : 0.7f);
 +}
 +
 +extern "C" f32 HPAI_Weight(Actor* actor) {
@@ -7808,10 +7981,10 @@ index 00000000..bcc59d42
 +static RegisterShipInitFunc hpNaviGuideInit(RegisterHPNaviGuide, { HPC("HPNaviGuide.Enabled") });
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp b/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp
 new file mode 100644
-index 00000000..6a1f3a55
+index 00000000..c08063da
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPProgress.cpp
-@@ -0,0 +1,391 @@
+@@ -0,0 +1,395 @@
 +// HarkinianPad: progressione (statistiche dagli oggetti). Vedi HPProgress.h.
 +// Le statistiche si leggono dal salvataggio a ogni chiamata (niente stato da tenere in sincronia).
 +#include "HPProgress.h"
@@ -8035,7 +8208,7 @@ index 00000000..6a1f3a55
 +    if (!HPProg_Enabled() || !InSave()) {
 +        return 100.0f;
 +    }
-+    float m = LINK_IS_ADULT ? 90.0f : 70.0f;
++    float m = LINK_IS_ADULT ? 90.0f : 78.0f; // bambino: meno fiato, ma non troppo
 +    m += 10.0f * CUR_UPG_VALUE(UPG_STRENGTH);
 +    m += 1.5f * std::max(0, Hearts() - 3);
 +    return std::clamp(m, 60.0f, 150.0f);
@@ -8045,7 +8218,7 @@ index 00000000..6a1f3a55
 +    if (!HPProg_Enabled() || !InSave()) {
 +        return 1.0f;
 +    }
-+    float r = LINK_IS_ADULT ? 1.0f : 1.2f; // il bambino e' agile ma ha poco fiato
++    float r = LINK_IS_ADULT ? 0.95f : 1.3f; // il bambino recupera in fretta, l'adulto un po' meno
 +    if (Tunic() == 3) {
 +        r *= 1.25f;
 +    }
@@ -8104,7 +8277,11 @@ index 00000000..6a1f3a55
 +    if (!HPProg_Enabled() || !InSave()) {
 +        return 0;
 +    }
-+    return Shield() == 3 ? 1 : 0;
++    s32 b = Shield() == 3 ? 1 : 0;
++    if (!LINK_IS_ADULT) {
++        b += 1; // da bambino la parata perfetta perdona un frame in piu'
++    }
++    return b;
 +}
 +
 +extern "C" s32 HPProg_RollIFrameBonus(void) {
@@ -8132,7 +8309,7 @@ index 00000000..6a1f3a55
 +    }
 +    switch (Sword()) {
 +        case 1:
-+            return 0.85f;
++            return LINK_IS_ADULT ? 0.85f : 1.0f; // la Spada Kokiri da bambino rompe la guardia normalmente
 +        case 2:
 +            return 1.15f;
 +        case 3:
@@ -8149,7 +8326,7 @@ index 00000000..6a1f3a55
 +    if (!HPProg_Enabled() || !InSave() || healthChange >= 0) {
 +        return healthChange;
 +    }
-+    float m = LINK_IS_ADULT ? 1.1f : 1.2f;
++    float m = LINK_IS_ADULT ? 1.15f : 0.85f; // bambino piu' facile, adulto un po' piu' duro
 +    if (Tunic() == 2) {
 +        m *= 0.85f;
 +    } else if (Tunic() == 3) {
@@ -8944,10 +9121,10 @@ index 00000000..c9bf030c
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
 new file mode 100644
-index 00000000..7117944e
+index 00000000..78698898
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPStrings.cpp
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,281 @@
 +// HarkinianPad: tabella italiana del menu Extra. Le chiavi sono i nomi inglesi.
 +// Testi con accenti in UTF-8 (il font di Ship of Harkinian li disegna).
 +#include "HPStrings.h"
@@ -8978,6 +9155,8 @@ index 00000000..7117944e
 +        { "Blood", { "Sangue", "I nemici sanguinano quando i tuoi colpi fanno danno: le gocce volano nella direzione\ndel colpo e lasciano macchie a terra che svaniscono dopo qualche secondo. Molto di più\ncon riposte e colpi mortali.\nNon tutti sanguinano rosso: scheletri e mummie fanno polvere d'ossa, i fantasmi\nectoplasma viola, piante e meduse linfa verde, nemici corazzati e di pietra solo\nscintille, nemici di fuoco braci, Freezard schegge di ghiaccio." } },
 +        { "Blood Amount: %.2fx", { "Quantità di sangue: %.2fx", "Quante gocce fa ogni colpo." } },
 +        { "Smooth Swim Camera", { "Telecamera nuoto fluida", "Quando Link si tuffa la telecamera lo segue sott'acqua invece di restare\nferma in superficie. L'effetto onda quando entri in acqua è più breve e morbido\ne sott'acqua la telecamera non trema più." } },
++        { "Spin Attack Rework", { "Spin attack rinnovato", "Mentre carichi lo spin attack i colpi leggeri ti fanno danno ma non ti fermano\n(super armatura). I colpi pesanti lo interrompono ancora: boss, nemici pesanti come\nNocca di Ferro e Moblin, fuoco, ghiaccio, elettricità, danni grossi e gli attacchi\nimparabili col simbolo rosso.\nLo spin ora colpisce in un cerchio completo attorno a Link con la portata della spada,\ncosì tutti i nemici vicini vengono colpiti davvero." } },
++        { "Chip Damage on Block", { "Danno attraverso la parata", "Una parata normale (non perfetta) lascia passare un po' di danno:\ndi più contro i nemici forti, di meno con uno scudo migliore (Deku > Hylia > Specchio)\ne con la tunica Goron. Al massimo mezzo cuore prima dei moltiplicatori.\nMai sui proiettili e sugli attacchi che vanno parati o rimandati indietro,\ne non può mai ucciderti." } },
 +        { "Shield Clash", { "Impatto sugli scudi", "Si capisce subito quando un nemico para la tua arma (scudo, armatura, spada):\ngrande lampo e scintille, onda d'urto sullo scudo, clang metallico profondo,\nbreve fermo immagine, scossa della telecamera e icona \"Bloccato\".\nI nemici in guardia fanno brillare lo scudo, così vedi che sono coperti prima\ndi colpire: aggirali o aspetta un'apertura." } },
 +        { "Blood Stains", { "Macchie di sangue", "Le gocce lasciano macchie a terra (e una pozza dopo un colpo mortale)." } },
 +        { "Cinematic Executions", { "Esecuzioni cinematiche", "Riposte e colpi mortali in stile Sekiro: Link affonda la spada (la grande stoccata\nfinale per il colpo mortale), la telecamera stacca di lato per un istante e gira piano,\nil nemico barcolla all'indietro, poi Link estrae la lama e fa un passo indietro.\nNon sui boss e non dove la telecamera non ha spazio." } },
@@ -8986,7 +9165,7 @@ index 00000000..7117944e
 +        { "Navi Guide Button:", { "Tasto N64 per Navi (facoltativo):", "Facoltativo: anche un tasto N64 (utile con i comandi touch).\nLascia vuoto per usare solo il tasto Navi del controller." } },
 +        { "Roll I-Frames (Dark Souls Dodge)", { "Invincibilità nella capriola (stile Dark Souls)", "Schivata stile Dark Souls: una breve finestra di invincibilità appena inizia la capriola.\nCon il tempismo giusto l'attacco ti attraversa (niente danni, niente contraccolpo).\nCon il tempismo sbagliato vieni colpito. La comoda finestra di fine capriola del gioco originale viene tolta." } },
 +        { "Dodge Window: %d frames", { "Finestra di schivata: %d frame", "In questa finestra Link è del tutto invulnerabile: i colpi lo trapassano.\n1 frame = 1/20 di secondo. 6 = 0,3 s. 3 = molto difficile. 9-12 = vicino alla capriola media di Dark Souls.\nCon la Progressione HarkinianPad: bambino +2, stivali volanti +1, stivali di ferro -3,\nScudo Hylia da bambino -1." } },
-+        { "HarkinianPad Progression", { "Progressione HarkinianPad", "Ogni oggetto cambia davvero come combatti. Il gioco parte più duro e diventa più giusto man mano che cresci:\n- Bambino: stamina massima 70, capriole più economiche e lunghe, +20% di danni subiti.\n- Adulto: stamina massima 90, +10% di danni subiti. Ogni potenziamento della forza +10 stamina,\n  i cuori un po' di più.\n- Scudi: Deku parate +30% di stamina, Hylia normale (pesante da bambino), Specchio -25%\n  e +1 frame di parata perfetta.\n- Tuniche: Goron -15% danni e parate più economiche, Zora stamina più veloce.\n- Stivali: di ferro lenti e pesanti (capriole corte), volanti +1 frame di schivata.\n- Spade: Kokiri postura x0,85, Suprema x1,15, lama gigante x1,5.\n- Difesa doppia e magia doppia aiutano anche la stamina.\nUn banner ti dice cosa ti dà ogni oggetto nuovo." } },
++        { "HarkinianPad Progression", { "Progressione HarkinianPad", "Ogni oggetto cambia davvero come combatti. Il gioco parte più duro e diventa più giusto man mano che cresci:\n- Bambino (un po' più facile): stamina massima 78 che si ricarica in fretta, capriole più\n  economiche e lunghe, +1 frame di parata perfetta, -15% di danni subiti; nemici più calmi.\n- Adulto (un po' più difficile): stamina massima 90, ricarica più lenta, +15% di danni subiti;\n  nemici più aggressivi (con l'IA aggressiva). Ogni potenziamento della forza +10 stamina,\n  i cuori un po' di più.\n- Scudi: Deku parate +30% di stamina, Hylia normale (pesante da bambino), Specchio -25%\n  e +1 frame di parata perfetta.\n- Tuniche: Goron -15% danni e parate più economiche, Zora stamina più veloce.\n- Stivali: di ferro lenti e pesanti (capriole corte), volanti +1 frame di schivata.\n- Spade: Kokiri postura x0,85, Suprema x1,15, lama gigante x1,5.\n- Difesa doppia e magia doppia aiutano anche la stamina.\nUn banner ti dice cosa ti dà ogni oggetto nuovo." } },
 +        { "Upgrade Banners", { "Banner dei potenziamenti", "Mostra cosa ti dà ogni oggetto o potenziamento nuovo." } },
 +        { "Jump Button", { "Tasto di salto", "Salta quando vuoi mentre sei fermo, cammini o corri a terra.\nAssegna \"Modificatore 2\" nell'editor dei comandi, oppure scegli un altro tasto qui sotto." } },
 +        { "Jump Button Combination:", { "Tasto per saltare:", "Tasto che fa saltare Link." } },
@@ -9557,10 +9736,10 @@ index feec116a..1d2c8969 100644
      void AddMenuNetwork();
 diff --git a/soh/soh/SohGui/SohMenuExtra.cpp b/soh/soh/SohGui/SohMenuExtra.cpp
 new file mode 100644
-index 00000000..d05ace7b
+index 00000000..eccf0b88
 --- /dev/null
 +++ b/soh/soh/SohGui/SohMenuExtra.cpp
-@@ -0,0 +1,812 @@
+@@ -0,0 +1,829 @@
 +#include "SohMenu.h"
 +#include <unordered_map>
 +#include <soh/Enhancements/enhancementTypes.h>
@@ -9815,6 +9994,21 @@ index 00000000..d05ace7b
 +        .CVar(CVAR_ENHANCEMENT("HPHeavy.Shake"))
 +        .Options(FloatSliderOptions().Min(0.0f).Max(2.0f).DefaultValue(1.0f).Format("%.2fx").Tooltip(
 +            "0 turns the camera shake off."));
++    AddWidget(path, "Spin Attack Rework", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPSpin.Rework"))
++        .Options(CheckboxOptions().Tooltip("While you charge the spin attack, light hits hurt you but no longer stop\n"
++                                           "the charge (super armor). Heavy hits still interrupt it: bosses, heavy\n"
++                                           "enemies like Iron Knuckle and Moblin, fire, ice, electricity, big damage\n"
++                                           "and the red unblockable attacks.\n"
++                                           "The spin now hits in a full circle around Link with the sword's reach,\n"
++                                           "so every enemy close to you really gets hit."));
++    AddWidget(path, "Chip Damage on Block", WIDGET_CVAR_CHECKBOX)
++        .CVar(CVAR_ENHANCEMENT("HPBlock.Chip"))
++        .Options(CheckboxOptions().Tooltip("A normal block (not a perfect parry) still lets a little damage through:\n"
++                                           "more against strong enemies, less with a better shield (Deku > Hylian >\n"
++                                           "Mirror) and with the Goron tunic. At most half a heart before multipliers.\n"
++                                           "Never on projectiles and attacks you are meant to block or reflect,\n"
++                                           "and it can never kill you."));
 +    AddWidget(path, "Shield Clash", WIDGET_CVAR_CHECKBOX)
 +        .CVar(CVAR_ENHANCEMENT("HPGuard.Enabled"))
 +        .Options(CheckboxOptions().Tooltip("Makes it obvious when an enemy blocks your weapon (shield, armor, sword):\n"
@@ -9846,8 +10040,10 @@ index 00000000..d05ace7b
 +        .CVar(CVAR_ENHANCEMENT("HPProg.Enabled"))
 +        .Options(CheckboxOptions().DefaultValue(true).Tooltip(
 +            "Every item really changes how you fight. The game starts harder and gets fairer as you grow:\n"
-+            "- Child: max stamina 70, rolls cheaper and longer, takes +20% damage.\n"
-+            "- Adult: max stamina 90, takes +10% damage. Strength upgrades +10 stamina each,\n"
++            "- Child (a bit easier): max stamina 78 with fast recovery, rolls cheaper and longer,\n"
++            "  +1 frame of perfect parry, takes -15% damage; enemies are calmer.\n"
++            "- Adult (a bit harder): max stamina 90, slower recovery, takes +15% damage; enemies\n"
++            "  are more aggressive (with Aggressive Enemy AI). Strength upgrades +10 stamina each,\n"
 +            "  hearts a little more.\n"
 +            "- Shields: Deku blocks cost +30%, Hylian normal (heavy for a child), Mirror -25%\n"
 +            "  and +1 frame of perfect parry.\n"
@@ -13733,7 +13929,7 @@ index 18fbd3f5..253990e9 100644
              }
              break;
 diff --git a/soh/src/overlays/actors/ovl_player_actor/z_player.c b/soh/src/overlays/actors/ovl_player_actor/z_player.c
-index 6dc2e125..8e1384a2 100644
+index 6dc2e125..2177cc2a 100644
 --- a/soh/src/overlays/actors/ovl_player_actor/z_player.c
 +++ b/soh/src/overlays/actors/ovl_player_actor/z_player.c
 @@ -38,6 +38,26 @@
@@ -13936,7 +14132,7 @@ index 6dc2e125..8e1384a2 100644
      }
  
      return Health_ChangeBy(play, modifiedDamage);
-@@ -4766,6 +4885,18 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4766,6 +4885,44 @@ s32 func_808382DC(Player* this, PlayState* play) {
              Player_PlayVoiceSfx(this, NA_SE_VO_LI_TAKEN_AWAY);
              play->haltAllActors = true;
              Sfx_PlaySfxCentered(NA_SE_OC_ABYSS);
@@ -13952,10 +14148,36 @@ index 6dc2e125..8e1384a2 100644
 +                HP_SpawnDodgeSparkles(play, &this->actor.world.pos);
 +                HPCombat_OnDodge(play);
 +            }
++        } else if ((this->actor.category == ACTORCAT_PLAYER) &&
++                   (this->stateFlags1 & PLAYER_STATE1_CHARGING_SPIN_ATTACK) && (this->invincibilityTimer == 0) &&
++                   !(this->shieldQuad.base.acFlags & AC_BOUNCED) &&
++                   ((this->knockbackType != PLAYER_KNOCKBACK_NONE) || (this->cylinder.base.acFlags & AC_HIT)) &&
++                   HPCombat_SpinArmorLight(
++                       play, this, (this->cylinder.base.acFlags & AC_HIT) ? this->cylinder.base.ac : NULL,
++                       this->actor.colChkInfo.damage +
++                           ((this->knockbackType != PLAYER_KNOCKBACK_NONE) ? this->knockbackDamage : 0),
++                       (this->cylinder.base.acFlags & AC_HIT) ? this->actor.colChkInfo.acHitEffect : 0,
++                       this->knockbackType)) {
++            // HarkinianPad: while charging the spin attack a light hit hurts Link but doesn't stop him
++            // (super armor). Heavy hits still knock him out of the charge (see HPCombat_SpinArmorLight).
++            s32 hpDamage = this->actor.colChkInfo.damage +
++                           ((this->knockbackType != PLAYER_KNOCKBACK_NONE) ? this->knockbackDamage : 0);
++            Vec3f hpPos = this->actor.world.pos;
++
++            this->knockbackType = PLAYER_KNOCKBACK_NONE;
++            this->cylinder.base.acFlags &= ~AC_HIT;
++            Player_PlaySfx(this, NA_SE_PL_DAMAGE);
++            Player_PlayVoiceSfx(this, NA_SE_VO_LI_DAMAGE_S);
++            Player_RequestRumble(this, 120, 8, 100, 0);
++            func_80837B18(play, this, -hpDamage);
++            Player_SetIntangibility(this, 16);
++            hpPos.y += 30.0f;
++            HP_SpawnHitSparkles(play, &hpPos);
++            return 1;
          } else if ((this->knockbackType != PLAYER_KNOCKBACK_NONE) &&
                     ((this->knockbackType >= PLAYER_KNOCKBACK_LARGE) || (this->invincibilityTimer == 0))) {
              u8 knockbackResponse[] = {
-@@ -4794,6 +4925,24 @@ s32 func_808382DC(Player* this, PlayState* play) {
+@@ -4794,6 +4951,32 @@ s32 func_808382DC(Player* this, PlayState* play) {
                           (this->cylinder.info.atHit != NULL) && (this->cylinder.info.atHit->atFlags & 0x20000000))) {
  
                  Player_RequestRumble(this, 180, 20, 100, 0);
@@ -13976,11 +14198,19 @@ index 6dc2e125..8e1384a2 100644
 +                                      20);
 +                        return 1;
 +                    }
++                    if (hpBlock == 0) {
++                        // Normal block (not perfect): a little damage still goes through the shield.
++                        s32 hpChip = (this->actor.category == ACTORCAT_PLAYER) ? HPCombat_ChipDamage(play, this) : 0;
++
++                        if (hpChip < 0) {
++                            Health_ChangeBy(play, hpChip);
++                        }
++                    }
 +                }
  
                  if (!Player_IsChildWithHylianShield(this)) {
                      if (this->invincibilityTimer >= 0) {
-@@ -5921,7 +6070,7 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
+@@ -5921,7 +6104,7 @@ void func_8083AF44(PlayState* play, Player* this, s32 magicSpell) {
      //! When `MAGIC_STATE_CONSUME_SETUP` is set in `Player_Action_808507F4`, magic will eventually be
      //! consumed to a stale target value. If that stale target value is higher than the current
      //! magic value, it will be consumed to zero.
@@ -13989,7 +14219,7 @@ index 6dc2e125..8e1384a2 100644
  
      u8 isFastFarores = CVarGetInteger(CVAR_ENHANCEMENT("FastFarores"), 0) && this->itemAction == PLAYER_IA_FARORES_WIND;
  
-@@ -6143,6 +6292,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
+@@ -6143,6 +6326,19 @@ s32 Player_ActionHandler_Talk(Player* this, PlayState* play) {
      s32 forceTalkToNavi = false;
      s32 canTalkToLockOnWithCUp;
  
@@ -14009,7 +14239,7 @@ index 6dc2e125..8e1384a2 100644
      canTalkToLockOnWithCUp =
          (lockOnActor != NULL) &&
          (CHECK_FLAG_ALL(lockOnActor->flags, ACTOR_FLAG_ATTENTION_ENABLED | ACTOR_FLAG_TALK_WITH_C_UP) ||
-@@ -6319,6 +6481,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
+@@ -6319,6 +6515,21 @@ s32 Player_TryRoll(Player* this, PlayState* play) {
  }
  
  void func_8083BCD0(Player* this, PlayState* play, s32 controlStickDirection) {
@@ -14031,7 +14261,7 @@ index 6dc2e125..8e1384a2 100644
      func_80838940(this, D_80853D4C[controlStickDirection][0], !(controlStickDirection & 1) ? 5.8f : 3.5f, play,
                    NA_SE_VO_LI_SWORD_N);
  
-@@ -9187,6 +9364,8 @@ s32 func_80842DF4(PlayState* play, Player* this) {
+@@ -9187,6 +9398,8 @@ s32 func_80842DF4(PlayState* play, Player* this) {
                          if (this->linearVelocity >= 0.0f) {
                              sp48 = func_80041F10(&play->colCtx, sp78, sp74);
  
@@ -14040,7 +14270,7 @@ index 6dc2e125..8e1384a2 100644
                              if (sp48 == 0xA) {
                                  CollisionCheck_SpawnShieldParticlesWood(play, &sp5C, &this->actor.projectedPos);
                              } else {
-@@ -9771,7 +9950,41 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9771,7 +9984,41 @@ void Player_Action_Roll(Player* this, PlayState* play) {
      ocCollidedActor = NULL;
      animDone = LinkAnimation_Update(play, &this->skelAnime);
  
@@ -14083,7 +14313,7 @@ index 6dc2e125..8e1384a2 100644
          Player_SetInvulnerability(this, -10);
      }
  
-@@ -9845,6 +10058,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
+@@ -9845,6 +10092,10 @@ void Player_Action_Roll(Player* this, PlayState* play) {
                  if ((speedTarget < 3.0f) || (this->controlStickDirections[this->controlStickDataIndex] != 0)) {
                      speedTarget = 3.0f;
                  }
@@ -14094,7 +14324,7 @@ index 6dc2e125..8e1384a2 100644
  
                  GameInteractor_Should(VB_PLAYER_ROLL_STEER, false, this, play, yawTarget);
                  func_8083DF68(this, speedTarget, this->actor.shape.rot.y);
-@@ -9952,7 +10169,8 @@ void func_80844DC8(Player* this, PlayState* play) {
+@@ -9952,7 +10203,8 @@ void func_80844DC8(Player* this, PlayState* play) {
  }
  
  void func_80844E3C(Player* this) {
@@ -14104,7 +14334,7 @@ index 6dc2e125..8e1384a2 100644
  }
  
  void Player_Action_80844E68(Player* this, PlayState* play) {
-@@ -12234,6 +12452,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -12234,6 +12486,11 @@ void Player_Update(Actor* thisx, PlayState* play) {
                  input.cur.button &= ~(BTN_A | BTN_B | BTN_CUP);
                  input.press.button &= ~(BTN_A | BTN_B | BTN_CUP);
              }
@@ -14116,7 +14346,7 @@ index 6dc2e125..8e1384a2 100644
          }
  
          if (CVarGetFloat(CVAR_CHEAT("SpeedModifier.Value"), 1.0f) != 1.0f &&
-@@ -12319,6 +12542,7 @@ void Player_Update(Actor* thisx, PlayState* play) {
+@@ -12319,6 +12576,7 @@ void Player_Update(Actor* thisx, PlayState* play) {
          // Actor_PlaySfx_Flagged(&player->actor, NA_SE_EV_WIND_TRAP - SFX_FLAG);
      }
  
@@ -14124,7 +14354,7 @@ index 6dc2e125..8e1384a2 100644
      GameInteractor_ExecuteOnPlayerUpdate();
  }
  
-@@ -16610,3 +16834,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
+@@ -16610,3 +16868,69 @@ void Player_StartTalking(PlayState* play, Actor* actor) {
      F(sHeldItemButtonIsHeldDown)
  
  SHIP_SAVESTATE_DEFINE(Player, PLAYER_SHIP_SAVESTATE_FIELDS)
