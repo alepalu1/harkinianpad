@@ -1,0 +1,38 @@
+HarkinianPad per Mac (Apple Silicon: M1, M2, M3, M4...)
+=======================================================
+
+INSTALLAZIONE (una volta sola)
+1. Trascina "HarkinianPad" sulla cartella "Applications" qui accanto.
+2. Apri il Terminale (Cmd+Spazio, scrivi "Terminale") e incolla questa riga, poi Invio:
+
+   xattr -dr com.apple.quarantine /Applications/HarkinianPad.app
+
+   Serve perche' l'app non e' firmata da Apple: senza questo passo macOS dice
+   "danneggiata" o "impossibile verificare lo sviluppatore".
+
+   In alternativa: apri l'app una volta (macOS la blocca), poi vai in
+   Impostazioni di Sistema > Privacy e sicurezza > in fondo "Apri comunque".
+
+PRIMO AVVIO
+- L'app ti chiede la ROM di Ocarina of Time (la tua copia, .z64/.n64/.v64)
+  e crea da sola i dati di gioco. Ci vuole circa un minuto.
+- La ROM non e' inclusa e non va condivisa.
+
+COMANDI
+- Funziona con tastiera o con controller (Xbox, PlayStation, Switch Pro, ecc.).
+- Menu di Ship of Harkinian: tasto Esc sulla tastiera.
+- Tutte le aggiunte HarkinianPad stanno nella scheda "Extra" del menu.
+  Extra > Inizio > "Attiva Esperienza moderna" le accende tutte insieme.
+- Il tasto per la nuova Navi si assegna in Impostazioni > Controlli (riga "Navi").
+
+SALVATAGGI E IMPOSTAZIONI
+- In ~/Library/Application Support/com.shipofharkinian.soh
+  (Finder > Vai > Vai alla cartella... e incolla il percorso).
+
+AGGIORNARE
+- Scarica il nuovo DMG, trascina di nuovo l'app su Applications ("Sostituisci"),
+  ripeti il comando del passo 2. I salvataggi restano.
+
+PROBLEMI
+- Si chiude subito: rifai il comando del passo 2.
+- Schermo nero o grafica strana: menu Extra > Grafica, spegni gli effetti uno alla volta.

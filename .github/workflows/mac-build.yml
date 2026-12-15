@@ -2,7 +2,7 @@
 #
 # Build PRIVATO di HarkinianPad per Mac (Apple Silicon): Ship of Harkinian con
 # gli stessi "HarkinianPad Extras" della versione iPad (stessa patch, stesso hash fissato).
-# Esce un .dmg NON firmato, caricato come Artifact del repository privato.
+# Esce un .dmg (firma ad-hoc, app "HarkinianPad.app" + LEGGIMI), caricato come Artifact privato.
 #
 # Sicurezza (come la build iPad):
 #  - Solo azioni ufficiali GitHub, fissate a commit SHA immutabili.
@@ -67,7 +67,7 @@ jobs:
           git clone --depth 1 --branch release-2.32.10 https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL2-src"
           git -C "$RUNNER_TEMP/SDL2-src" rev-parse HEAD
           cmake -S "$RUNNER_TEMP/SDL2-src" -B "$RUNNER_TEMP/SDL2-build" -GNinja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl2" \
             -DCMAKE_INSTALL_NAME_DIR="$RUNNER_TEMP/sdl2/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
             -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF
@@ -84,7 +84,7 @@ jobs:
           git clone --depth 1 --branch release-2.2.0 https://github.com/libsdl-org/SDL_net.git "$RUNNER_TEMP/SDL2_net-src"
           git -C "$RUNNER_TEMP/SDL2_net-src" rev-parse HEAD
           cmake -S "$RUNNER_TEMP/SDL2_net-src" -B "$RUNNER_TEMP/SDL2_net-build" -GNinja \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl2" \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl2" \
             -DSDL2_DIR="$RUNNER_TEMP/sdl2/lib/cmake/SDL2" \
@@ -148,6 +148,7 @@ jobs:
           cmake --no-warn-unused-cli -H. -Bbuild-cmake -GNinja \
             -DCMAKE_BUILD_TYPE:STRING=Release \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/sdl2;$(brew --prefix)" \
             -DSDL2_DIR="$RUNNER_TEMP/sdl2/lib/cmake/SDL2" \
             -DCMAKE_CXX_FLAGS=-DFMT_CONSTEVAL=constexpr
@@ -168,19 +169,17 @@ jobs:
             echo "L'eseguibile usa una SDL che non e' quella compilata qui" >&2; exit 1
           fi
 
-      - name: Impacchetta DMG
+      - name: Impacchetta DMG (facile da installare)
         working-directory: sources/Shipwright
         run: |
           set -euo pipefail
           # Spotlight che indicizza il disco appena creato impedisce a hdiutil di smontarlo
-          sudo mdutil -a -i off || true
+          sudo -n mdutil -a -i off || true
           (cd build-cmake && cpack)
-          mkdir -p "$RUNNER_TEMP/mac"
           DMG="$(find . -name '*.dmg' -not -path './build-cmake/_CPack_Packages/*' | head -n 1)"
           [ -n "$DMG" ] || { echo "Nessun .dmg prodotto" >&2; exit 1; }
-          cp "$DMG" "$RUNNER_TEMP/mac/HarkinianPad-Mac.dmg"
-          cd "$RUNNER_TEMP/mac"
-          shasum -a 256 HarkinianPad-Mac.dmg > HarkinianPad-Mac.dmg.sha256
+          "$GITHUB_WORKSPACE/scripts/package-mac.sh" "$DMG" "$RUNNER_TEMP/mac"
+          cp "$GITHUB_WORKSPACE/extras/LEGGIMI-Mac.txt" "$RUNNER_TEMP/mac/LEGGIMI.txt"
           {
             echo "HarkinianPad Extras incluse in questo DMG"
             echo "patch: $EXTRAS_PATCH"
@@ -188,8 +187,8 @@ jobs:
             echo "patch grafica: $LUS_PATCH"
             echo "sha256 grafica: $LUS_SHA256"
             echo "commit: $GITHUB_SHA"
-          } > EXTRAS.txt
-          cat HarkinianPad-Mac.dmg.sha256 EXTRAS.txt
+          } > "$RUNNER_TEMP/mac/EXTRAS.txt"
+          cat "$RUNNER_TEMP/mac/EXTRAS.txt"
 
       - name: Controllo assenza ROM nel pacchetto
         run: |
@@ -222,6 +221,7 @@ jobs:
             ${{ runner.temp }}/mac/HarkinianPad-Mac.dmg
             ${{ runner.temp }}/mac/HarkinianPad-Mac.dmg.sha256
             ${{ runner.temp }}/mac/EXTRAS.txt
+            ${{ runner.temp }}/mac/LEGGIMI.txt
           if-no-files-found: error
           compression-level: 0
           retention-days: 3

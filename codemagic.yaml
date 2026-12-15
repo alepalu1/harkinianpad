@@ -121,3 +121,143 @@ workflows:
     artifacts:
       - out/ShipOfHarkinian.ipa
       - out/ShipOfHarkinian.ipa.sha256
+
+  # Build PRIVATA per Mac (Apple Silicon): stesse patch e stessi hash della build iPad.
+  # Esce HarkinianPad-Mac.dmg: dentro c'e' HarkinianPad.app (firma ad-hoc), il collegamento ad
+  # Applications e LEGGIMI.txt con i 2 passi di installazione. Nessuna ROM nel pacchetto.
+  mac-build:
+    name: Private Mac build (DMG + extras)
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 16.4
+      vars:
+        EXTRAS_PATCH: extras/harkinianpad-extras.patch
+        EXTRAS_SHA256: 1d3edc1d7771896ed8fefb4ef6e43037bdd50928abedd04aa546823590e89590
+        LUS_PATCH: extras/harkinianpad-lus.patch
+        LUS_SHA256: c28d99e2182c8788ea236f3792aa1a3c42f8379045a91992247f635e19f48817
+    scripts:
+      - name: Controlli di sicurezza del repository
+        script: |
+          set -euo pipefail
+          scripts/check-repo-safety.sh
+          python3 -m unittest -v tests/source_verification_test.py
+      - name: Strumenti di build
+        script: |
+          set -euo pipefail
+          # SDL2 NON da brew (oggi e' sdl2-compat, che vuole SDL3): la compiliamo sotto.
+          brew install ninja cmake pkgconf libpng glew tinyxml2 nlohmann-json libzip opusfile libvorbis libogg opus
+          xcodebuild -version
+      - name: SDL2 vera (2.32.10) e SDL2_net (2.2.0)
+        script: |
+          set -euo pipefail
+          HPT="$HOME/hp-tmp"; mkdir -p "$HPT"
+          git clone --depth 1 --branch release-2.32.10 https://github.com/libsdl-org/SDL.git "$HPT/SDL2-src"
+          cmake -S "$HPT/SDL2-src" -B "$HPT/SDL2-build" -GNinja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_INSTALL_PREFIX="$HPT/sdl2" \
+            -DCMAKE_INSTALL_NAME_DIR="$HPT/sdl2/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TESTS=OFF
+          cmake --build "$HPT/SDL2-build"
+          cmake --install "$HPT/SDL2-build"
+          if otool -L "$HPT/sdl2/lib/libSDL2-2.0.0.dylib" | grep -qi sdl3; then
+            echo "SDL2 compilato dipende da SDL3: non va bene" >&2; exit 1
+          fi
+          git clone --depth 1 --branch release-2.2.0 https://github.com/libsdl-org/SDL_net.git "$HPT/SDL2_net-src"
+          cmake -S "$HPT/SDL2_net-src" -B "$HPT/SDL2_net-build" -GNinja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_INSTALL_PREFIX="$HPT/sdl2" \
+            -DCMAKE_PREFIX_PATH="$HPT/sdl2" \
+            -DSDL2_DIR="$HPT/sdl2/lib/cmake/SDL2" \
+            -DCMAKE_INSTALL_NAME_DIR="$HPT/sdl2/lib" -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
+            -DBUILD_SHARED_LIBS=ON
+          cmake --build "$HPT/SDL2_net-build"
+          cmake --install "$HPT/SDL2_net-build"
+          if otool -L "$HPT/sdl2/lib/libSDL2_net-2.0.dylib" | grep -i 'libSDL2-2.0' | grep -vq "$HPT"; then
+            echo "SDL2_net deve usare la nostra SDL2" >&2; exit 1
+          fi
+      - name: Sorgenti originali - verifica
+        script: |
+          set -euo pipefail
+          scripts/clone-sources.sh
+          scripts/verify-sources.py
+      - name: Applica HarkinianPad Extras (hash fissato)
+        script: |
+          set -euo pipefail
+          echo "$EXTRAS_SHA256  $EXTRAS_PATCH" | shasum -a 256 -c -
+          git -C sources/Shipwright apply --check "$CM_BUILD_DIR/$EXTRAS_PATCH"
+          git -C sources/Shipwright apply "$CM_BUILD_DIR/$EXTRAS_PATCH"
+          echo "$LUS_SHA256  $LUS_PATCH" | shasum -a 256 -c -
+          git -C sources/Shipwright/libultraship apply --check "$CM_BUILD_DIR/$LUS_PATCH"
+          git -C sources/Shipwright/libultraship apply "$CM_BUILD_DIR/$LUS_PATCH"
+      - name: Test di debug degli shader grafici (compilatore Metal)
+        script: |
+          set -euo pipefail
+          OUT="$HOME/hp-tmp/hp-shaders"
+          mkdir -p "$OUT"
+          clang++ -std=c++17 -Wall -Werror -Wno-unused-variable \
+            -I sources/Shipwright/libultraship/src/fast/backends \
+            extras/hp-shader-check.cpp -o "$OUT/hp-shader-check"
+          "$OUT/hp-shader-check" "$OUT" sources/Shipwright/libultraship/src/fast/shaders/metal/default.shader.metal
+          if ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain || true
+          fi
+          if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            for f in "$OUT"/*.metal; do
+              xcrun -sdk macosx metal -c "$f" -o "${f%.metal}.air"
+            done
+            echo "Shader HarkinianPad: compilazione OK"
+          else
+            echo "Compilatore Metal non disponibile: salto il test (l'app compila lo shader all'avvio)"
+          fi
+      - name: Configura e compila (Release, arm64)
+        script: |
+          set -euo pipefail
+          HPT="$HOME/hp-tmp"
+          cd sources/Shipwright
+          cmake --no-warn-unused-cli -H. -Bbuild-cmake -GNinja \
+            -DCMAKE_BUILD_TYPE:STRING=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_PREFIX_PATH="$HPT/sdl2;$(brew --prefix)" \
+            -DSDL2_DIR="$HPT/sdl2/lib/cmake/SDL2" \
+            -DCMAKE_CXX_FLAGS=-DFMT_CONSTEVAL=constexpr
+          set +e
+          cmake --build build-cmake -j 2>&1 | tee "$CM_BUILD_DIR/build-mac.log"
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          if [ "$STATUS" -ne 0 ]; then
+            echo ""
+            echo "################ RIASSUNTO ERRORI (guarda qui) ################"
+            grep -nE "error:|fatal error:|Undefined symbols|ld: |FAILED" "$CM_BUILD_DIR/build-mac.log" | head -40 || true
+            echo "################ FINE RIASSUNTO ################"
+            exit "$STATUS"
+          fi
+          BIN="$(find build-cmake/soh -maxdepth 1 -type f -name 'soh-macos' | head -n 1)"
+          otool -L "$BIN" | grep -i sdl
+          if otool -L "$BIN" | grep -i sdl | grep -vq "$HPT/sdl2"; then
+            echo "L'eseguibile usa una SDL che non e' quella compilata qui" >&2; exit 1
+          fi
+      - name: Impacchetta DMG (facile da installare)
+        script: |
+          set -euo pipefail
+          sudo -n mdutil -a -i off || true
+          cd sources/Shipwright
+          (cd build-cmake && cpack)
+          DMG="$(find . -name '*.dmg' -not -path './build-cmake/_CPack_Packages/*' | head -n 1)"
+          [ -n "$DMG" ] || { echo "Nessun .dmg prodotto" >&2; exit 1; }
+          "$CM_BUILD_DIR/scripts/package-mac.sh" "$DMG" "$CM_BUILD_DIR/out-mac"
+          cp "$CM_BUILD_DIR/extras/LEGGIMI-Mac.txt" "$CM_BUILD_DIR/out-mac/LEGGIMI.txt"
+      - name: Rimuovi la patch e ricontrolla i sorgenti originali
+        script: |
+          set -euo pipefail
+          git -C sources/Shipwright/libultraship apply -R "$CM_BUILD_DIR/$LUS_PATCH"
+          git -C sources/Shipwright apply -R "$CM_BUILD_DIR/$EXTRAS_PATCH"
+          git -C sources/Shipwright diff --quiet --ignore-submodules=all
+          git -C sources/Shipwright/libultraship diff --quiet
+          echo "Sorgenti originali ripristinati"
+    artifacts:
+      - out-mac/HarkinianPad-Mac.dmg
+      - out-mac/HarkinianPad-Mac.dmg.sha256
+      - out-mac/LEGGIMI.txt
+      - build-mac.log

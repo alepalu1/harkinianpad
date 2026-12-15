@@ -629,3 +629,10 @@ Modifiche in `z_en_horse.c`:
 - Filtro dei colpi (spin e attacco in salto): esce subito per tutto ciò che non è di Link, così non pesa
   sulle collisioni di ogni frame.
 - Controlli: build Linux, compilazione iOS, cppcheck, clang-tidy (bugprone + analyzer): solo avvisi già noti.
+
+## Build Mac facile da installare
+- Nuovo workflow Codemagic `mac-build` (stesse patch/hash dell'iPad, Xcode 16.4, M2). Resta anche quello GitHub.
+- `scripts/package-mac.sh`: dal DMG di cpack crea `HarkinianPad-Mac.dmg` con `HarkinianPad.app`, link ad Applications,
+  `LEGGIMI.txt` (`extras/LEGGIMI-Mac.txt`); firma ad-hoc verificata (`codesign --strict`), controllo librerie
+  (solo dentro l'app o di sistema), arm64, nessuna ROM. Target macOS 13.0 per SDL/SDL_net/gioco.
+- Controllo sintassi del percorso macOS da Linux: `$P/macchk/run.sh <file>` (stub Apple + metal-cpp vero). 77 file modificati: 0 errori.
