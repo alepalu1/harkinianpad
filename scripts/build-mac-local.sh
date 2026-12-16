@@ -108,9 +108,10 @@ fi
 
 # --- 6. Pacchetto -------------------------------------------------------------------
 say "6/7 Pacchetto DMG"
-rm -f "$BUILD"/*.dmg
+# cpack scrive il DMG in sources/Shipwright/_packages (CPACK_OUTPUT_FILE_PREFIX di Shipwright).
+rm -rf "$SW/_packages" "$BUILD"/*.dmg
 (cd "$BUILD" && cpack)
-DMG="$(find "$BUILD" -maxdepth 1 -name '*.dmg' | head -n 1)"
+DMG="$(find "$SW/_packages" "$BUILD" -maxdepth 2 -name '*.dmg' -not -path '*/_CPack_Packages/*' 2>/dev/null | head -n 1)"
 [ -n "$DMG" ] || die "cpack non ha prodotto il DMG"
 scripts/package-mac.sh "$DMG" "$ROOT/dist"
 
