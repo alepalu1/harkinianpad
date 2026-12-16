@@ -58,6 +58,13 @@ if find "$APP" \( -iname '*.z64' -o -iname '*.n64' -o -iname '*.v64' -o -iname '
     echo "Trovata una ROM o dati di gioco nell'app" >&2; exit 1
 fi
 
+# Nome visibile in Dock/Launchpad/Finder: "HarkinianPad" (non "Ship of Harkinian"), cosi' non si confonde
+# con un Ship of Harkinian originale gia' installato. Il bundle id resta quello: stessi salvataggi.
+PLIST="$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName HarkinianPad' "$PLIST"
+/usr/libexec/PlistBuddy -c 'Delete :CFBundleDisplayName' "$PLIST" 2>/dev/null || true
+/usr/libexec/PlistBuddy -c 'Add :CFBundleDisplayName string HarkinianPad' "$PLIST"
+
 # Firma ad-hoc di tutto il pacchetto (le librerie copiate da cpack perdono la firma originale).
 xattr -cr "$APP"
 codesign --force --deep --sign - --timestamp=none "$APP"
