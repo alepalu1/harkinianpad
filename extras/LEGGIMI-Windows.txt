@@ -1,0 +1,51 @@
+HarkinianPad per PC Windows (64 bit, Windows 10 o 11)
+=====================================================
+
+INSTALLAZIONE
+1. Estrai lo ZIP in una cartella tua, ad esempio Documenti\HarkinianPad
+   (tasto destro sullo ZIP > "Estrai tutto"). Non serve installare niente.
+2. Apri soh.exe.
+   Se Windows dice "Windows ha protetto il PC": clicca "Ulteriori informazioni" > "Esegui comunque".
+   Succede perche' l'app non e' firmata, non perche' sia pericolosa.
+
+TUTTO QUELLO CHE USA IL GIOCO STA IN QUESTA CARTELLA (accanto a soh.exe):
+  Save\                   salvataggi
+  shipofharkinian.json    impostazioni (comprese quelle del menu Extra)
+  mods\                   mod e pacchetti di texture (.o2r / .otr)
+  oot.o2r / oot-mq.o2r    dati di gioco creati dalla TUA ROM
+
+PORTARE TUTTO DAL MAC (cosi' non serve la ROM sul PC)
+Sul Mac, nel Finder: Vai > Vai alla cartella... e incolla
+  ~/Library/Application Support/com.shipofharkinian.soh
+Copia questi elementi (chiavetta USB, AirDrop su iPhone e poi cavo, cloud tuo...) e mettili
+nella cartella di soh.exe sul PC, sostituendo se chiede:
+  - la cartella Save
+  - shipofharkinian.json
+  - la cartella mods (se c'e')
+  - oot.o2r (e oot-mq.o2r se c'e')
+Con oot.o2r copiato, al primo avvio il gioco NON chiede la ROM.
+I file sono tuoi e restano sui tuoi dispositivi: non condividerli con altri.
+
+Senza il Mac: al primo avvio il gioco chiede la tua ROM (.z64/.n64/.v64) e crea oot.o2r da solo.
+
+COMANDI
+- Tastiera o controller (Xbox va subito; PlayStation e Switch Pro anche).
+- Menu: tasto Esc. Le aggiunte HarkinianPad sono nella scheda "Extra".
+  Extra > Inizio > "Attiva Esperienza moderna" le accende tutte insieme.
+- Il tasto per la nuova Navi si assegna in Impostazioni > Controlli (riga "Navi").
+
+DIFFERENZA RISPETTO A MAC/IPAD
+- Tutte le meccaniche (combattimento, parata, nemici, stamina, Navi, Epona, HUD, effetti,
+  sangue, riposte...) ci sono uguali.
+- Gli effetti di post-processing della scheda Extra > Grafica (bloom, colori, nitidezza,
+  acqua animata, luce di contorno) esistono solo su Mac/iPad (grafica Metal): su Windows
+  quelle opzioni non cambiano niente.
+
+AGGIORNARE
+- Estrai il nuovo ZIP in una cartella nuova e copiaci dentro Save, shipofharkinian.json,
+  mods e oot.o2r dalla cartella vecchia.
+
+PROBLEMI
+- Manca VCRUNTIME / MSVCP: non dovrebbe succedere (e' tutto incluso), ma in caso installa
+  "Microsoft Visual C++ Redistributable x64" dal sito Microsoft.
+- Schermo nero: menu (Esc) > Impostazioni > Grafica > "Renderer API": prova OpenGL, poi riavvia il gioco.

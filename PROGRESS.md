@@ -638,3 +638,12 @@ Modifiche in `z_en_horse.c`:
 - Controllo sintassi del percorso macOS da Linux: `$P/macchk/run.sh <file>` (stub Apple + metal-cpp vero). 77 file modificati: 0 errori.
 - Build locale sul Mac dell'utente: `scripts/build-mac-local.sh [--install]` (Homebrew + strumenti Xcode; SDL in
   `~/Library/Caches/harkinianpad-build`, build in `build-mac/`, uscita `dist/HarkinianPad-Mac.dmg`; rilanciabile).
+
+## Build Windows (portatile)
+- `.github/workflows/windows-build.yml` (sorgente `extras/windows-build.yml`, copiato da hp.sh ship): job Linux con verifica
+  completa dei sorgenti, poi windows-2025 + Visual Studio + vcpkg automatico di Shipwright; `_CL_=/WX-` (avvisi MSVC non fatali).
+  Uscita: Artifact `HarkinianPad-Windows-N` (cartella con soh.exe, soh.o2r, LEGGIMI). Salvataggi accanto a soh.exe (portatile).
+- Correzioni per MSVC: `__attribute__` -> `ALIGNED8` in HPFx.c, variabile `near` (macro di windows.h) -> `nearby`, cast
+  double/float espliciti. Bug trovato: alpha delle scintille nello stile "molto luminoso" superava 255 -> `HPFx_A8` con clamp.
+- Controllo approssimato degli avvisi MSVC da Linux: `$P/winchk/run.sh <file>` (solo righe aggiunte).
+- Il post-processing Metal (Extra > Grafica) non esiste su DirectX/OpenGL.

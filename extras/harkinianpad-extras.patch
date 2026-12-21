@@ -275,7 +275,7 @@ index 00000000..7770a219
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 new file mode 100644
-index 00000000..d903d446
+index 00000000..b02f7f55
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPCombat.cpp
 @@ -0,0 +1,3740 @@
@@ -960,17 +960,17 @@ index 00000000..d903d446
 +        msg += ". ";
 +    }
 +
-+    int alive = 0, near = 0;
++    int alive = 0, nearby = 0;
 +    for (Actor* a = play->actorCtx.actorLists[ACTORCAT_ENEMY].head; a != nullptr; a = a->next) {
 +        if (IsHostileAlive(a)) {
 +            alive++;
 +            if (a->xyzDistToPlayerSq < 400.0f * 400.0f) {
-+                near++;
++                nearby++;
 +            }
 +        }
 +    }
-+    if (near > 0) {
-+        msg += "Attenzione: " + std::to_string(near) + (near == 1 ? " nemico vicino. " : " nemici vicini. ");
++    if (nearby > 0) {
++        msg += "Attenzione: " + std::to_string(nearby) + (nearby == 1 ? " nemico vicino. " : " nemici vicini. ");
 +    }
 +    if (alive == 0) {
 +        msg += "Stanza: nessun nemico rimasto.";
@@ -4890,10 +4890,10 @@ index 00000000..8aa0a8ea
 +#endif
 diff --git a/soh/soh/Enhancements/HarkinianPad/HPFx.c b/soh/soh/Enhancements/HarkinianPad/HPFx.c
 new file mode 100644
-index 00000000..a6d5c164
+index 00000000..f194a9db
 --- /dev/null
 +++ b/soh/soh/Enhancements/HarkinianPad/HPFx.c
-@@ -0,0 +1,2211 @@
+@@ -0,0 +1,2216 @@
 +// HarkinianPad extras: particle system and procedural textures.
 +//
 +// The textures are generated at run time from small math formulas (soft glow, spark streak,
@@ -4991,7 +4991,7 @@ index 00000000..a6d5c164
 +// z_skin_matrix.c (not in functions.h): Y * X * Z rotation, i.e. roll first, then yaw.
 +void SkinMatrix_SetRotateYXZ(MtxF* mf, s16 x, s16 y, s16 z);
 +
-+static u8 sHPFxTex[HPFX_TEX_MAX][HPFX_TEX_DIM * HPFX_TEX_DIM * 2] __attribute__((aligned(8))); // IA16: I, A
++static u8 sHPFxTex[HPFX_TEX_MAX][HPFX_TEX_DIM * HPFX_TEX_DIM * 2] ALIGNED8; // IA16: I, A
 +static u8 sHPFxTexReady = false;
 +static HPFxParticle sHPFxParticles[HPFX_MAX_PARTICLES];
 +static s32 sHPFxEpoch = 1;
@@ -5283,8 +5283,8 @@ index 00000000..a6d5c164
 +}
 +
 +static void HPFx_RandomDir(Vec3f* out, f32 speedMin, f32 speedMax, f32 upBias) {
-+    f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
-+    f32 pitch = (Rand_ZeroOne() - 0.5f + upBias) * M_PI;
++    f32 yaw = Rand_ZeroOne() * 2.0f * (f32)M_PI;
++    f32 pitch = (Rand_ZeroOne() - 0.5f + upBias) * (f32)M_PI;
 +    f32 speed = speedMin + Rand_ZeroOne() * (speedMax - speedMin);
 +
 +    out->x = cosf(pitch) * cosf(yaw) * speed;
@@ -5524,6 +5524,11 @@ index 00000000..a6d5c164
 +// ---------------------------------------------------------------------------------------------
 +// Spawners
 +
++// Alpha scaled by the palette brightness, clamped: the "very bright" style goes past 255.
++static u8 HPFx_A8(f32 a) {
++    return (u8)(a < 0.0f ? 0.0f : (a > 255.0f ? 255.0f : a));
++}
++
 +static Color_RGBA8 HPFx_Alpha(Color_RGBA8 c, u8 a) {
 +    c.a = a;
 +    return c;
@@ -5540,7 +5545,7 @@ index 00000000..a6d5c164
 +    }
 +
 +    // Quick flash where the hit lands.
-+    HPFx_Spawn(pos, HPFX_TEX_GLOW, 5, 14.0f * pal->size, 30.0f * pal->size, HPFx_Alpha(pal->glow, 200 * pal->bright),
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 5, 14.0f * pal->size, 30.0f * pal->size, HPFx_Alpha(pal->glow, HPFx_A8(200 * pal->bright)),
 +               pal->sparkEdge);
 +
 +    // Sparks flying out, stretched along their motion.
@@ -5625,7 +5630,7 @@ index 00000000..a6d5c164
 +        return;
 +    }
 +
-+    HPFx_Spawn(pos, HPFX_TEX_GLOW, 6, 60.0f * pal->size, 110.0f * pal->size, HPFx_Alpha(pal->glow, 220 * pal->bright),
++    HPFx_Spawn(pos, HPFX_TEX_GLOW, 6, 60.0f * pal->size, 110.0f * pal->size, HPFx_Alpha(pal->glow, HPFx_A8(220 * pal->bright)),
 +               pal->sparkEdge);
 +
 +    p = HPFx_Spawn(pos, HPFX_TEX_RING, 10, 20.0f, 140.0f * pal->size, HPFx_Alpha(pal->ring, 200), pal->sparkEdge);
@@ -6091,7 +6096,7 @@ index 00000000..a6d5c164
 +    s32 n;
 +
 +    HPFx_Spawn(pos, HPFX_TEX_GLOW, 6, 22.0f * level * pal->size, 52.0f * level * pal->size,
-+               HPFx_Alpha(pal->glow, 230 * pal->bright), pal->sparkEdge);
++               HPFx_Alpha(pal->glow, HPFx_A8(230 * pal->bright)), pal->sparkEdge);
 +    p = HPFx_Spawn(pos, HPFX_TEX_RING, 9, 10.0f, 46.0f * level * pal->size, HPFx_Alpha(pal->ring, 210), pal->sparkEdge);
 +    p->flags |= HPFX_FLAG_FLAT;
 +    p->pos.y -= 8.0f;
@@ -6138,7 +6143,7 @@ index 00000000..a6d5c164
 +        p->flags |= HPFX_FLAG_STRETCH;
 +    }
 +    // Scia del taglio: scintille allineate su una diagonale che si allargano ai lati.
-+    slashYaw = Rand_ZeroOne() * 2.0f * M_PI;
++    slashYaw = Rand_ZeroOne() * 2.0f * (f32)M_PI;
 +    n = deathblow ? 14 : 9;
 +    for (i = 0; i < n; i++) {
 +        f32 t = ((f32)i / (n - 1)) * 2.0f - 1.0f; // -1 .. 1
@@ -6581,12 +6586,12 @@ index 00000000..a6d5c164
 +
 +        // Soft aura that grows while charging.
 +        HPFx_Spawn(&center, HPFX_TEX_GLOW, 3, (14.0f + 16.0f * c) * pal->size, (20.0f + 22.0f * c) * pal->size,
-+                   HPFx_Alpha(pal->glow, (60 + 110 * c) * pal->bright), pal->sparkEdge);
++                   HPFx_Alpha(pal->glow, HPFx_A8((60 + 110 * c) * pal->bright)), pal->sparkEdge);
 +
 +        // Light gathering toward Link.
 +        if (Rand_ZeroOne() < (0.3f + 0.6f * c) * pal->count * 0.6f) {
 +            Vec3f start;
-+            f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
++            f32 yaw = Rand_ZeroOne() * 2.0f * (f32)M_PI;
 +            f32 r = 40.0f + Rand_ZeroOne() * 25.0f;
 +            f32 h = Rand_CenteredFloat(30.0f);
 +
@@ -6603,7 +6608,7 @@ index 00000000..a6d5c164
 +        if ((c >= 0.85f) && !sFullShown) {
 +            sFullShown = true;
 +            HPFx_Spawn(&center, HPFX_TEX_GLOW, 7, 20.0f * pal->size, 55.0f * pal->size,
-+                       HPFx_Alpha(pal->glow, 230 * pal->bright), pal->sparkEdge);
++                       HPFx_Alpha(pal->glow, HPFx_A8(230 * pal->bright)), pal->sparkEdge);
 +            p = HPFx_Spawn(&player->actor.world.pos, HPFX_TEX_RING, 10, 10.0f, 60.0f * pal->size,
 +                           HPFx_Alpha(pal->ring, 210), pal->sparkEdge);
 +            p->pos.y += 2.0f;
@@ -6622,10 +6627,10 @@ index 00000000..a6d5c164
 +        p->pos.y += 3.0f;
 +        p->flags |= HPFX_FLAG_FLAT;
 +        HPFx_Spawn(&center, HPFX_TEX_GLOW, 6, 30.0f * pal->size, 70.0f * pal->size,
-+                   HPFx_Alpha(pal->glow, 200 * pal->bright), pal->sparkEdge);
++                   HPFx_Alpha(pal->glow, HPFx_A8(200 * pal->bright)), pal->sparkEdge);
 +
 +        for (i = 0; i < n; i++) {
-+            f32 yaw = (i + Rand_ZeroOne()) * (2.0f * M_PI / n);
++            f32 yaw = (i + Rand_ZeroOne()) * (2.0f * (f32)M_PI / n);
 +            f32 speed = 7.0f + Rand_ZeroOne() * 4.0f;
 +
 +            p = HPFx_Spawn(&center, HPFX_TEX_SPARK, 9 + (s16)(Rand_ZeroOne() * 5.0f), 4.0f * pal->size,
@@ -6685,7 +6690,7 @@ index 00000000..a6d5c164
 +static void HPFx_SpawnAmbient(Player* player, u8 tex, s16 life, f32 size, Color_RGBA8 prim, Color_RGBA8 env, u8 flags) {
 +    Vec3f pos;
 +    HPFxParticle* p;
-+    f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
++    f32 yaw = Rand_ZeroOne() * 2.0f * (f32)M_PI;
 +    f32 r = 40.0f + Rand_ZeroOne() * 240.0f;
 +
 +    pos.x = player->actor.world.pos.x + cosf(yaw) * r;
@@ -6740,7 +6745,7 @@ index 00000000..a6d5c164
 +        if (Rand_ZeroOne() < 0.035f * intensity) {
 +            Vec3f pos;
 +            HPFxParticle* p;
-+            f32 yaw = Rand_ZeroOne() * 2.0f * M_PI;
++            f32 yaw = Rand_ZeroOne() * 2.0f * (f32)M_PI;
 +            f32 r = 40.0f + Rand_ZeroOne() * 220.0f;
 +
 +            pos.x = player->actor.world.pos.x + cosf(yaw) * r;

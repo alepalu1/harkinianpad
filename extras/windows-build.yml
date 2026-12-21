@@ -1,0 +1,174 @@
+# .github/workflows/windows-build.yml
+#
+# Build PRIVATA di HarkinianPad per PC Windows (64 bit): Ship of Harkinian con gli stessi
+# "HarkinianPad Extras" di iPad e Mac (stesse patch, stessi hash fissati).
+# Esce HarkinianPad-Windows.zip (cartella portatile: si estrae e si avvia soh.exe), caricato
+# come Artifact del repository privato. Nessuna ROM e nessun dato di gioco nel pacchetto.
+#
+# Sicurezza (come le build iPad/Mac):
+#  - Solo azioni ufficiali GitHub, fissate a commit SHA immutabili.
+#  - Nessun secret, nessun certificato, permessi di sola lettura.
+#  - Sorgenti originali verificati hash-per-hash PRIMA della patch; le patch si applicano
+#    solo se il loro SHA-256 coincide con quello fissato.
+#
+# Da lanciare SOLO dal repository privato (Actions -> Private Windows build -> Run workflow).
+
+name: Private Windows build (portable ZIP + extras)
+
+on:
+  workflow_dispatch: # solo avvio manuale
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-windows-build
+  cancel-in-progress: true
+
+jobs:
+  safety:
+    name: Controlli di sicurezza del repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout (no credenziali persistenti)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+      - name: Controlli
+        run: |
+          set -euo pipefail
+          scripts/check-repo-safety.sh
+          python3 -m unittest -v tests/source_verification_test.py
+      - name: Sorgenti originali - verifica completa (file per file)
+        run: |
+          set -euo pipefail
+          scripts/clone-sources.sh
+          scripts/verify-sources.py
+
+  build:
+    name: Windows x64 portable ZIP
+    needs: safety
+    runs-on: windows-2025
+    timeout-minutes: 180
+
+    env:
+      EXTRAS_PATCH: extras/harkinianpad-extras.patch
+      # Deve coincidere con l'hash della build iPad (shasum -a 256 della patch).
+      EXTRAS_SHA256: 3083d2edd25e7d5edffd459a6bfaa52ac758b9e43dc4bfd873ae89557804c949
+      LUS_PATCH: extras/harkinianpad-lus.patch
+      LUS_SHA256: c28d99e2182c8788ea236f3792aa1a3c42f8379045a91992247f635e19f48817
+      # Gli avvisi del compilatore Microsoft restano avvisi (Shipwright usa /WX): una conversione
+      # innocua non deve far fallire tutta la build. _CL_ viene aggiunto IN FONDO alla riga di cl.exe.
+      _CL_: /WX-
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Git senza conversione dei fine riga (le patch e gli hash vogliono LF)
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.eol lf
+          git config --global core.longpaths true
+
+      - name: Checkout (no credenziali persistenti)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: false
+          persist-credentials: false
+
+      - name: Sorgenti originali - stessi commit verificati nel job "safety"
+        run: |
+          set -euo pipefail
+          PY="$(command -v python3 || command -v python)"
+          git submodule update --init --recursive -- sources/Shipwright
+          # Su Windows i permessi dei file non esistono: invece del confronto file per file (gia' fatto
+          # su Linux) controlliamo che ogni sorgente sia ESATTAMENTE al commit fissato e senza modifiche.
+          "$PY" - <<'PY'
+          import json, subprocess, sys
+          lock = json.load(open("sources.lock.json"))
+          for c in lock["components"]:
+              head = subprocess.check_output(["git", "-C", c["path"], "rev-parse", "HEAD"], text=True).strip()
+              dirty = subprocess.check_output(["git", "-C", c["path"], "-c", "core.filemode=false", "status",
+                                               "--porcelain", "--ignore-submodules=all", "--untracked-files=no"], text=True).strip()
+              if head != c["commit"] or dirty:
+                  sys.exit(f"{c['name']}: sorgenti non conformi (HEAD {head}, modifiche: {bool(dirty)})")
+              print(f"{c['name']}: {head} ok")
+          PY
+
+      - name: Applica HarkinianPad Extras (hash fissato)
+        run: |
+          set -euo pipefail
+          echo "$EXTRAS_SHA256  $EXTRAS_PATCH" | sha256sum -c -
+          git -C sources/Shipwright apply --check "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
+          git -C sources/Shipwright apply "$GITHUB_WORKSPACE/$EXTRAS_PATCH"
+          echo "$LUS_SHA256  $LUS_PATCH" | sha256sum -c -
+          git -C sources/Shipwright/libultraship apply --check "$GITHUB_WORKSPACE/$LUS_PATCH"
+          git -C sources/Shipwright/libultraship apply "$GITHUB_WORKSPACE/$LUS_PATCH"
+          git -C sources/Shipwright status --short | head -5
+
+      - name: Configura (Release, x64, Visual Studio; dipendenze da vcpkg)
+        working-directory: sources/Shipwright
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-windows -A x64 -DCMAKE_BUILD_TYPE:STRING=Release
+
+      - name: Compila (genera anche soh.o2r senza ROM)
+        working-directory: sources/Shipwright
+        run: |
+          set -uo pipefail
+          cmake --build build-windows --config Release --parallel 2>&1 | tee "$RUNNER_TEMP/build-windows.log"
+          STATUS=${PIPESTATUS[0]}
+          if [ "$STATUS" -ne 0 ]; then
+            echo ""
+            echo "################ RIASSUNTO ERRORI (guarda qui) ################"
+            grep -nE " error [A-Z]+[0-9]+|fatal error|LINK : fatal|unresolved external" "$RUNNER_TEMP/build-windows.log" | head -40 || true
+            echo "################ FINE RIASSUNTO ################"
+            exit "$STATUS"
+          fi
+
+      - name: Impacchetta ZIP portatile
+        working-directory: sources/Shipwright
+        run: |
+          set -euo pipefail
+          (cd build-windows && cpack -C Release)
+          ZIP="$(find _packages build-windows -maxdepth 1 -name '*.zip' 2>/dev/null | head -n 1)"
+          [ -n "$ZIP" ] || { echo "cpack non ha prodotto lo ZIP" >&2; exit 1; }
+          OUT="$RUNNER_TEMP/win/HarkinianPad"
+          mkdir -p "$OUT"
+          7z x "$ZIP" -o"$OUT" -y >/dev/null
+          [ -f "$OUT/soh.exe" ] || { echo "soh.exe mancante nel pacchetto" >&2; ls -R "$OUT" | head -40; exit 1; }
+          [ -f "$OUT/soh.o2r" ] || { echo "soh.o2r mancante nel pacchetto" >&2; exit 1; }
+          if find "$OUT" \( -iname '*.z64' -o -iname '*.n64' -o -iname '*.v64' -o -iname 'oot.o2r' -o -iname 'oot-mq.o2r' \) | grep -q .; then
+            echo "Trovata una ROM o dati di gioco nel pacchetto" >&2; exit 1
+          fi
+          cp "$GITHUB_WORKSPACE/extras/LEGGIMI-Windows.txt" "$OUT/LEGGIMI.txt"
+          {
+            echo "HarkinianPad Extras incluse"
+            echo "patch: $EXTRAS_PATCH sha256: $EXTRAS_SHA256"
+            echo "patch grafica: $LUS_PATCH sha256: $LUS_SHA256"
+            echo "commit: $GITHUB_SHA"
+          } > "$OUT/EXTRAS.txt"
+          ls "$OUT"
+
+      - name: Carica Artifact privato
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: HarkinianPad-Windows-${{ github.run_number }}
+          path: ${{ runner.temp }}/win
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Carica il log se la build fallisce
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-windows-log-${{ github.run_number }}
+          path: ${{ runner.temp }}/build-windows.log
+          if-no-files-found: ignore
+          retention-days: 3
