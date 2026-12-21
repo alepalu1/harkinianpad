@@ -59,7 +59,8 @@ if (-not (PatchesOk)) {
     # Il progetto e' stato scaricato con i fine riga di Windows: lo riscarichiamo dal git locale con quelli giusti.
     Say 'Sistemo i fine riga del progetto (scaricato in formato Windows)'
     RunGit config core.autocrlf false
-    RunGit rm --cached -r -q .
+    # Senza indice git riscrive TUTTI i file dal suo archivio interno, con i fine riga originali.
+    Remove-Item -Force (Join-Path $ROOT '.git\index') -ErrorAction SilentlyContinue
     RunGit reset --hard -q
     if (-not (PatchesOk)) { Die 'le patch non corrispondono agli hash fissati: fai "git pull" e rilancia' }
 }
