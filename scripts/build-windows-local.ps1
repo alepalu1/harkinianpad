@@ -26,6 +26,14 @@ $env:GIT_CONFIG_VALUE_0 = 'false'
 Say '1/7 Controllo strumenti'
 if (-not [Environment]::Is64BitOperatingSystem) { Die 'serve Windows a 64 bit' }
 if (-not (Get-Command git.exe -ErrorAction SilentlyContinue)) { Die "manca Git: winget install --id Git.Git -e  (poi chiudi e riapri PowerShell)" }
+# Python 3 serve a libultraship durante la configurazione. "python" del Microsoft Store (alias vuoto) non vale.
+$py = Get-Command python.exe, py.exe -ErrorAction SilentlyContinue |
+    Where-Object { $_.Source -notmatch 'WindowsApps' } | Select-Object -First 1
+if (-not $py) {
+    Die ("manca Python 3. Installalo con:`n  winget install --id Python.Python.3.12 -e`n" +
+         "poi CHIUDI e RIAPRI PowerShell e rilancia lo script.")
+}
+Write-Host "Python: $($py.Source)"
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 $vs = $null
 if (Test-Path $vswhere) {
