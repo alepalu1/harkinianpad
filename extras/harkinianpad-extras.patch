@@ -9897,6 +9897,25 @@ index b40e2c2d..4e162d53 100644
 \ No newline at end of file
 +                                     { CVAR_ENHANCEMENT("BowReticle"), CVAR_ENHANCEMENT("BoomerangReticle"), CVAR_ENHANCEMENT("HPReticle.Enabled") });
 \ No newline at end of file
+diff --git a/soh/soh/Enhancements/ModPackImport.cpp b/soh/soh/Enhancements/ModPackImport.cpp
+index d8411103..4edff3a9 100644
+--- a/soh/soh/Enhancements/ModPackImport.cpp
++++ b/soh/soh/Enhancements/ModPackImport.cpp
+@@ -52,7 +52,13 @@ void ValidateArchive(const fs::path& path) {
+ #ifdef INCLUDE_MPQ_SUPPORT
+     else if (Extension(path) == ".otr") {
+         HANDLE archive = nullptr;
+-        if (!SFileOpenArchive(path.string().c_str(), 0, MPQ_OPEN_READ_ONLY, &archive))
++#if defined(_WIN32) && defined(UNICODE)
++        // HarkinianPad: on Windows soh is built with UNICODE, so StormLib's TCHAR is wchar_t.
++        const std::wstring archivePath = path.wstring();
++#else
++        const std::string archivePath = path.string();
++#endif
++        if (!SFileOpenArchive(archivePath.c_str(), 0, MPQ_OPEN_READ_ONLY, &archive))
+             throw std::runtime_error("Invalid OTR archive.");
+         bool valid = false;
+         HANDLE list = nullptr;
 diff --git a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp b/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp
 index 72f238e6..645d57f8 100644
 --- a/soh/soh/Enhancements/QoL/ReworkedTargeting.cpp

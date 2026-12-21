@@ -57,7 +57,7 @@ jobs:
     env:
       EXTRAS_PATCH: extras/harkinianpad-extras.patch
       # Deve coincidere con l'hash della build iPad (shasum -a 256 della patch).
-      EXTRAS_SHA256: 3083d2edd25e7d5edffd459a6bfaa52ac758b9e43dc4bfd873ae89557804c949
+      EXTRAS_SHA256: 00086e108840f3045751c2e5e0b76565847eb4e34de5408a7953e8f7d329ce8b
       LUS_PATCH: extras/harkinianpad-lus.patch
       LUS_SHA256: c28d99e2182c8788ea236f3792aa1a3c42f8379045a91992247f635e19f48817
       # Gli avvisi del compilatore Microsoft restano avvisi (Shipwright usa /WX): una conversione
