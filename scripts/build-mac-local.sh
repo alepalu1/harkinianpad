@@ -65,15 +65,12 @@ say "3/7 Sorgenti originali"
 SW=sources/Shipwright
 BUILD="$ROOT/build-mac"
 if [ -e "$SW/.git" ]; then
-    # Rilancio: togli le patch della volta prima e controlla che i file originali siano intatti.
-    if git -C "$SW/libultraship" apply -R --check "$ROOT/$LUS_PATCH" >/dev/null 2>&1; then
-        git -C "$SW/libultraship" apply -R "$ROOT/$LUS_PATCH"
-    fi
-    if git -C "$SW" apply -R --check "$ROOT/$EXTRAS_PATCH" >/dev/null 2>&1; then
-        git -C "$SW" apply -R "$ROOT/$EXTRAS_PATCH"
-    fi
-    git -C "$SW" diff --quiet --ignore-submodules=all && git -C "$SW/libultraship" diff --quiet ||
-        die "i sorgenti in $SW sono stati modificati a mano: cancella la cartella sources/Shipwright e rilancia"
+    # Rilancio: riporta i sorgenti esattamente al commit fissato, senza le patch della volta prima
+    # (funziona anche se nel frattempo le patch sono cambiate con "git pull").
+    for d in "$SW/libultraship" "$SW"; do
+        git -C "$d" reset --hard -q
+        git -C "$d" clean -fdq -e _packages
+    done
     echo "Sorgenti gia' presenti e intatti."
 else
     scripts/clone-sources.sh

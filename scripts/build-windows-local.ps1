@@ -77,10 +77,14 @@ if (-not (PatchesOk)) {
 Say '2/7 Sorgenti originali (Ship of Harkinian, libultraship, Torch)'
 $SW = 'sources\Shipwright'
 if (Test-Path "$SW\.git") {
-    & git.exe -C "$SW\libultraship" apply -R --check "$ROOT\$LUS" 2>$null
-    if ($LASTEXITCODE -eq 0) { RunGit -C "$SW\libultraship" apply -R "$ROOT\$LUS" }
-    & git.exe -C $SW apply -R --check "$ROOT\$EXTRAS" 2>$null
-    if ($LASTEXITCODE -eq 0) { RunGit -C $SW apply -R "$ROOT\$EXTRAS" }
+    # Rilancio: riporta i sorgenti esattamente al commit fissato, senza le patch della volta prima
+    # (funziona anche se nel frattempo le patch sono cambiate con "git pull").
+    foreach ($d in @("$SW\libultraship", $SW)) {
+        if (Test-Path "$d\.git") {
+            RunGit -C $d reset --hard -q
+            RunGit -C $d clean -fdq -e _packages
+        }
+    }
 }
 RunGit submodule update --init --recursive -- sources/Shipwright
 $lock = Get-Content sources.lock.json -Raw | ConvertFrom-Json
