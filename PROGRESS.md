@@ -647,3 +647,6 @@ Modifiche in `z_en_horse.c`:
   double/float espliciti. Bug trovato: alpha delle scintille nello stile "molto luminoso" superava 255 -> `HPFx_A8` con clamp.
 - Controllo approssimato degli avvisi MSVC da Linux: `$P/winchk/run.sh <file>` (solo righe aggiunte).
 - Il post-processing Metal (Extra > Grafica) non esiste su DirectX/OpenGL.
+- Build locale sul PC dell'utente: `scripts/build-windows-local.ps1` (PowerShell; VS Build Tools + Git; corregge da solo i
+  fine riga CRLF; build in `build-windows/`, uscita `dist\HarkinianPad\soh.exe` + collegamento sul Desktop; rilanciabile,
+  non tocca Save/json/mods/oot.o2r). Sintassi verificata con pwsh 7.4.
