@@ -650,3 +650,5 @@ Modifiche in `z_en_horse.c`:
 - Build locale sul PC dell'utente: `scripts/build-windows-local.ps1` (PowerShell; VS Build Tools + Git; corregge da solo i
   fine riga CRLF; build in `build-windows/`, uscita `dist\HarkinianPad\soh.exe` + collegamento sul Desktop; rilanciabile,
   non tocca Save/json/mods/oot.o2r). Sintassi verificata con pwsh 7.4.
+- `scripts/import-ipad.ps1`: porta Save/mods/impostazioni/oot.o2r dallo ZIP dell'iPad accanto a soh.exe (trova ZIP e
+  sottocartella, copia di sicurezza in `dist\backup-DATA`). Provato con pwsh 7 su Linux, non su Windows.
