@@ -13154,16 +13154,17 @@ index baa85499..3376f2ab 100644
      this->actor.gravity = -1.0f;
      this->actionFunc = EnFloormas_Land;
 diff --git a/soh/src/overlays/actors/ovl_En_Fz/z_en_fz.c b/soh/src/overlays/actors/ovl_En_Fz/z_en_fz.c
-index 9c037ad6..5387bd67 100644
+index 9c037ad6..9da51364 100644
 --- a/soh/src/overlays/actors/ovl_En_Fz/z_en_fz.c
 +++ b/soh/src/overlays/actors/ovl_En_Fz/z_en_fz.c
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
  #include "z_en_fz.h"
 +#include "soh/Enhancements/HarkinianPad/HPEnemyAI.h"
++#include "soh/ObjectExtension/ActorMaximumHealth.h"
  #include "objects/object_fz/object_fz.h"
  #include "soh/frame_interpolation.h"
  #include "soh/Enhancements/game-interactor/GameInteractor_Hooks.h"
-@@ -410,7 +411,7 @@ void EnFz_SetupWait(EnFz* this) {
+@@ -410,7 +412,7 @@ void EnFz_SetupWait(EnFz* this) {
      this->state = 0;
      this->unusedNum2 = 0;
      this->unusedNum1 = 0;
@@ -13172,7 +13173,7 @@ index 9c037ad6..5387bd67 100644
      this->actionFunc = EnFz_Wait;
      this->actor.world.pos.x = this->posOrigin.x;
      this->actor.world.pos.y = this->posOrigin.y;
-@@ -445,7 +446,7 @@ void EnFz_Appear(EnFz* this, PlayState* play) {
+@@ -445,7 +447,7 @@ void EnFz_Appear(EnFz* this, PlayState* play) {
  
  void EnFz_SetupAimForMove(EnFz* this) {
      this->state = 1;
@@ -13181,7 +13182,7 @@ index 9c037ad6..5387bd67 100644
      this->updateBgInfo = true;
      this->isFreezing = true;
      this->actor.flags |= ACTOR_FLAG_ATTENTION_ENABLED;
-@@ -477,7 +478,7 @@ void EnFz_MoveTowardsPlayer(EnFz* this, PlayState* play) {
+@@ -477,7 +479,7 @@ void EnFz_MoveTowardsPlayer(EnFz* this, PlayState* play) {
  
  void EnFz_SetupAimForFreeze(EnFz* this) {
      this->state = 1;
@@ -13190,6 +13191,24 @@ index 9c037ad6..5387bd67 100644
      this->actionFunc = EnFz_AimForFreeze;
      this->speedXZ = 0.0f;
      this->actor.speedXZ = 0.0f;
+@@ -728,6 +730,17 @@ void EnFz_Draw(Actor* thisx, PlayState* play) {
+ 
+     OPEN_DISPS(play->state.gfxCtx);
+ 
++    // HarkinianPad: the Souls difficulty raises enemy health (6 -> 9 by default), which gave a negative index and
++    // crashed the game as soon as a Freezard was drawn. Use the share of health left, and always stay in range.
++    {
++        s32 hpMaxHealth = GetActorMaximumHealth(&this->actor);
++
++        if (hpMaxHealth > 6) {
++            index = (6 - ((this->actor.colChkInfo.health * 6 + hpMaxHealth - 1) / hpMaxHealth)) >> 1;
++        }
++        index = CLAMP(index, 0, 2);
++    }
++
+     if (this->actor.colChkInfo.health == 0) {
+         index = 2;
+     }
 diff --git a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c b/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c
 index b0bbb0eb..22daacaa 100644
 --- a/soh/src/overlays/actors/ovl_En_GeldB/z_en_geldb.c

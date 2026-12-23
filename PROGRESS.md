@@ -652,3 +652,8 @@ Modifiche in `z_en_horse.c`:
   non tocca Save/json/mods/oot.o2r). Sintassi verificata con pwsh 7.4.
 - `scripts/import-ipad.ps1`: porta Save/mods/impostazioni/oot.o2r dallo ZIP dell'iPad accanto a soh.exe (trova ZIP e
   sottocartella, copia di sicurezza in `dist\backup-DATA`). Provato con pwsh 7 su Linux, non su Windows.
+
+## Crash nella Caverna di Ghiaccio (Freezard)
+- Il preset Souls alza la vita dei nemici (6 -> 9): `EnFz_Draw` calcolava l'indice del modello come `(6 - vita) >> 1` = -2 e
+  leggeva fuori dalla tabella -> crash appena un Freezard veniva disegnato. Ora usa la vita in proporzione al massimo, sempre
+  fra 0 e 2. Cercati altri nemici che usano la vita come indice: solo Flare Dancer, gia' limitato nel codice originale.
